@@ -1,0 +1,399 @@
+import { createHash, randomUUID } from "node:crypto";
+import { NotificationError } from "./errors.js";
+import { createDefaultTemplates, CRITICAL_CATEGORIES } from "./templates.js";
+import {
+  CHANNELS, defaultPreferences, validatePreferences,
+  isQuietTime, quietHoursEnd,
+} from "./preferences.js";
+import { validateDestination } from "./providers.js";
+import { createRetryPolicy } from "./retry.js";
+import { MemoryStore } from "./store.js";
+
+/**
+ * Notification / mail queue.
+ *
+ * Delivery state machine (per channel):
+ *   queued -> sending -> sent -> delivered | bounced   (receipt only)
+ *   queued -> suppressed     (preference opt-out, recorded honestly)
+ *   queued -> no_provider    (no adapter configured; NOT sent, requeueable)
+ *   queued -> failed         (permanent error / missing destination)
+ *   sending -> queued        (retryable error, backoff via nextAttemptAt)
+ *   sending -> failed        (attempts exhausted = dead letter)
+ *   queued|no_provider -> cancelled
+ *   in_app: queued -> delivered, only after the inbox write succeeds
+ *           (the inbox store is the system of record, so that IS delivery).
+ *
+ * "delivered" for email/sms/push is set ONLY by recordReceipt() with a
+ * matching providerMessageId. Provider acceptance is "sent", nothing more.
+ */
+export const DELIVERY_STATUSES = Object.freeze([
+  "queued", "sending", "sent", "delivered", "bounced",
+  "suppressed", "no_provider", "failed", "cancelled",
+]);
+const TERMINAL = new Set(["delivered", "bounced", "suppressed", "failed", "cancelled"]);
+
+function stableStringify(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+  return `{${Object.keys(value).sort()
+    .map((k) => `${JSON.stringify(k)}:${stableStringify(value[k])}`).join(",")}}`;
+}
+const payloadHash = (v) => createHash("sha256").update(stableStringify(v)).digest("hex");
+
+export class NotificationService {
+  constructor({
+    store = new MemoryStore(),
+    templates = createDefaultTemplates(),
+    providers = {},               // { email, sms, push } adapters; absent = no provider
+    retryPolicy = createRetryPolicy(),
+    dedupeWindowMs = 10 * 60 * 1000,
+    providerTimeoutMs = 15000,
+    clock = () => new Date(),
+    random = Math.random,
+    idGen = randomUUID,
+  } = {}) {
+    this.store = store;
+    this.templates = templates;
+    this.providers = { ...providers };
+    this.retryPolicy = retryPolicy;
+    this.dedupeWindowMs = dedupeWindowMs;
+    this.providerTimeoutMs = providerTimeoutMs;
+    this.clock = clock;
+    this.random = random;
+    this.idGen = idGen;
+    this.killSwitch = { global: false, channels: Object.fromEntries(CHANNELS.map((c) => [c, false])) };
+  }
+
+  // ---- kill-switch ------------------------------------------------------
+  /** Stop dispatch (globally or per channel). Queued work is kept, not
+   *  dropped and not fake-sent; it resumes when the switch is released. */
+  setKillSwitch({ channel = null, enabled }) {
+    if (typeof enabled !== "boolean")
+      throw new NotificationError("INVALID_REQUEST", "enabled must be boolean");
+    if (channel === null) this.killSwitch.global = enabled;
+    else if (CHANNELS.includes(channel)) this.killSwitch.channels[channel] = enabled;
+    else throw new NotificationError("INVALID_REQUEST", `unknown channel: ${channel}`);
+    return structuredClone(this.killSwitch);
+  }
+  isKilled(channel) {
+    return this.killSwitch.global || this.killSwitch.channels[channel] === true;
+  }
+  /** Configure/replace a provider adapter at runtime (e.g. after ops
+   *  adds credentials). Pair with requeueNoProvider(). */
+  setProvider(channel, adapter) {
+    if (!["email", "sms", "push"].includes(channel))
+      throw new NotificationError("INVALID_REQUEST", `no external provider for channel: ${channel}`);
+    if (adapter !== null && typeof adapter?.send !== "function")
+      throw new NotificationError("INVALID_REQUEST", "adapter must expose send()");
+    if (adapter === null) delete this.providers[channel];
+    else this.providers[channel] = adapter;
+  }
+
+  // ---- preferences ------------------------------------------------------
+  #prefsKey(tenantId, userId) { return `${tenantId}:${userId}`; }
+  getPreferences(tenantId, userId) {
+    return structuredClone(
+      this.store.preferences.get(this.#prefsKey(tenantId, userId)) ?? defaultPreferences());
+  }
+  setPreferences(tenantId, userId, input) {
+    if (!tenantId || !userId)
+      throw new NotificationError("INVALID_REQUEST", "tenantId and userId are required");
+    const next = validatePreferences(input, this.getPreferences(tenantId, userId));
+    this.store.preferences.set(this.#prefsKey(tenantId, userId), next);
+    return structuredClone(next);
+  }
+
+  // ---- enqueue ----------------------------------------------------------
+  enqueue({
+    tenantId, userId, templateId, vars = {}, channels = ["in_app"],
+    locale = null, category = null, destinations = {},
+    idempotencyKey = null, dedupeKey = null,
+    priority = 0, scheduledFor = null,
+  } = {}) {
+    if (!tenantId || !userId || !templateId)
+      throw new NotificationError("INVALID_REQUEST", "tenantId, userId and templateId are required");
+    if (!Array.isArray(channels) || channels.length === 0)
+      throw new NotificationError("INVALID_REQUEST", "channels must be a non-empty array");
+    const uniqueChannels = [...new Set(channels)];
+    for (const c of uniqueChannels)
+      if (!CHANNELS.includes(c))
+        throw new NotificationError("INVALID_REQUEST", `unknown channel: ${c}`);
+    if (!Number.isInteger(priority))
+      throw new NotificationError("INVALID_REQUEST", "priority must be an integer");
+
+    const prefs = this.getPreferences(tenantId, userId);
+    const effectiveLocale = locale ?? prefs.locale;
+    const rendered = this.templates.render(templateId, effectiveLocale, vars);
+    const effectiveCategory = category ?? rendered.category;
+    if (!["security", "transactional", "learning", "social", "marketing"].includes(effectiveCategory))
+      throw new NotificationError("INVALID_REQUEST", `unknown category: ${effectiveCategory}`);
+    const critical = CRITICAL_CATEGORIES.includes(effectiveCategory);
+
+    const now = this.clock();
+    let dueAt = scheduledFor ? new Date(scheduledFor) : now;
+    if (Number.isNaN(dueAt.getTime()))
+      throw new NotificationError("INVALID_REQUEST", "scheduledFor must be a valid date");
+    const hash = payloadHash({ tenantId, userId, templateId, vars, channels: uniqueChannels,
+      locale: effectiveLocale, category: effectiveCategory, destinations });
+
+    // Idempotency: same key + same payload replays the original;
+    // same key + different payload is a caller bug, surfaced loudly.
+    if (idempotencyKey) {
+      const prior = this.store.idempotency.get(`${tenantId}:${idempotencyKey}`);
+      if (prior) {
+        if (prior.payloadHash !== hash)
+          throw new NotificationError("IDEMPOTENCY_CONFLICT",
+            "idempotencyKey was already used with a different payload");
+        return { ...this.#view(prior.notificationId), duplicate: true };
+      }
+    }
+    // Dedupe: same dedupeKey inside the window suppresses a repeat
+    // (e.g. double-tapped "resend" with fresh idempotency keys).
+    if (dedupeKey) {
+      const prior = this.store.dedupe.get(`${tenantId}:${dedupeKey}`);
+      if (prior && now.getTime() - prior.at < this.dedupeWindowMs)
+        return { ...this.#view(prior.notificationId), deduped: true };
+    }
+
+    const notification = {
+      id: this.idGen(), tenantId, userId, templateId,
+      category: effectiveCategory, locale: effectiveLocale,
+      vars: structuredClone(vars), rendered,
+      idempotencyKey, dedupeKey, priority, createdAt: now.toISOString(),
+    };
+    this.store.notifications.set(notification.id, notification);
+    if (idempotencyKey)
+      this.store.idempotency.set(`${tenantId}:${idempotencyKey}`,
+        { notificationId: notification.id, payloadHash: hash });
+    if (dedupeKey)
+      this.store.dedupe.set(`${tenantId}:${dedupeKey}`,
+        { notificationId: notification.id, at: now.getTime() });
+
+    const deferredByQuiet = !critical && isQuietTime(prefs.quietHours, dueAt);
+    if (deferredByQuiet) dueAt = quietHoursEnd(prefs.quietHours, dueAt);
+
+    for (const channel of uniqueChannels) {
+      const delivery = {
+        id: this.idGen(), notificationId: notification.id, tenantId, userId,
+        channel, status: "queued", reason: null,
+        destination: channel === "in_app" ? userId : (destinations[channel] ?? null),
+        attempts: 0, nextAttemptAt: dueAt.toISOString(),
+        provider: null, providerMessageId: null,
+        sentAt: null, deliveredAt: null, readAt: null, lastError: null,
+        createdAt: now.toISOString(), updatedAt: now.toISOString(),
+      };
+      if (!critical && (prefs.channels[channel] === false
+          || prefs.categories[effectiveCategory] === false)) {
+        delivery.status = "suppressed";
+        delivery.reason = prefs.channels[channel] === false
+          ? "channel_opt_out" : "category_opt_out";
+      } else if (channel !== "in_app" && !delivery.destination) {
+        delivery.status = "failed";
+        delivery.reason = "missing_destination";
+        delivery.lastError = `no ${channel} destination supplied`;
+      } else if (deferredByQuiet) {
+        delivery.reason = "quiet_hours";
+      }
+      this.store.deliveries.set(delivery.id, delivery);
+    }
+    return { ...this.#view(notification.id), duplicate: false, deduped: false };
+  }
+
+  #view(notificationId) {
+    const notification = this.store.notifications.get(notificationId);
+    if (!notification)
+      throw new NotificationError("NOT_FOUND", `unknown notification: ${notificationId}`);
+    return {
+      notification: structuredClone(notification),
+      deliveries: this.store.deliveriesOf(notificationId).map((d) => structuredClone(d)),
+    };
+  }
+  getNotification(id) { return this.#view(id); }
+
+  // ---- dispatch ---------------------------------------------------------
+  async processQueue({ limit = 100 } = {}) {
+    const now = this.clock();
+    const due = [...this.store.deliveries.values()]
+      .filter((d) => d.status === "queued" && new Date(d.nextAttemptAt) <= now)
+      .sort((a, b) => {
+        const pa = this.store.notifications.get(a.notificationId).priority;
+        const pb = this.store.notifications.get(b.notificationId).priority;
+        return pb - pa || a.createdAt.localeCompare(b.createdAt);
+      })
+      .slice(0, limit);
+    const summary = { considered: due.length, sent: 0, delivered: 0, failed: 0,
+      retried: 0, noProvider: 0, skippedKillSwitch: 0, deferredQuietHours: 0 };
+    for (const delivery of due) {
+      if (delivery.status !== "queued") continue; // claimed by a parallel run
+      if (this.isKilled(delivery.channel)) { summary.skippedKillSwitch++; continue; }
+      const notification = this.store.notifications.get(delivery.notificationId);
+      const critical = CRITICAL_CATEGORIES.includes(notification.category);
+      const prefs = this.getPreferences(delivery.tenantId, delivery.userId);
+      if (!critical && isQuietTime(prefs.quietHours, now)) {
+        delivery.nextAttemptAt = quietHoursEnd(prefs.quietHours, now).toISOString();
+        delivery.reason = "quiet_hours";
+        delivery.updatedAt = now.toISOString();
+        summary.deferredQuietHours++;
+        continue;
+      }
+      delivery.status = "sending"; // synchronous claim before any await
+      delivery.updatedAt = now.toISOString();
+      try {
+        if (delivery.channel === "in_app") {
+          // Inbox write IS the delivery; only now may we say delivered.
+          delivery.status = "delivered";
+          delivery.deliveredAt = now.toISOString();
+          delivery.reason = null;
+          summary.delivered++;
+        } else {
+          const adapter = this.providers[delivery.channel];
+          if (!adapter) throw new NotificationError("NO_PROVIDER",
+            `no ${delivery.channel} provider is configured; message was NOT sent`);
+          validateDestination(delivery.channel, delivery.destination);
+          const result = await this.#withTimeout(adapter.send({
+            deliveryId: delivery.id, notificationId: notification.id,
+            destination: delivery.destination, rendered: notification.rendered,
+          }));
+          delivery.status = "sent"; // accepted by provider, NOT delivered
+          delivery.provider = result.provider;
+          delivery.providerMessageId = result.providerMessageId;
+          delivery.sentAt = this.clock().toISOString();
+          delivery.reason = null;
+          summary.sent++;
+        }
+        delivery.attempts++;
+        this.#logAttempt(delivery, "ok", null);
+      } catch (err) {
+        delivery.attempts++;
+        delivery.lastError = String(err?.message ?? err);
+        this.#logAttempt(delivery, "error", err);
+        if (err?.code === "NO_PROVIDER") {
+          delivery.status = "no_provider";
+          delivery.reason = "no_provider_configured";
+          summary.noProvider++;
+        } else if (this.retryPolicy.isRetryable(err)
+            && delivery.attempts < this.retryPolicy.maxAttempts) {
+          delivery.status = "queued";
+          delivery.reason = "retry_scheduled";
+          delivery.nextAttemptAt = new Date(this.clock().getTime()
+            + this.retryPolicy.delayFor(delivery.attempts, this.random)).toISOString();
+          summary.retried++;
+        } else {
+          delivery.status = "failed";
+          delivery.reason = delivery.attempts >= this.retryPolicy.maxAttempts
+            && this.retryPolicy.isRetryable(err) ? "attempts_exhausted" : "permanent_failure";
+          summary.failed++;
+        }
+      }
+      delivery.updatedAt = this.clock().toISOString();
+    }
+    return summary;
+  }
+
+  async #withTimeout(promise) {
+    let timer;
+    try {
+      return await Promise.race([promise, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new NotificationError("PROVIDER_TIMEOUT",
+          `provider exceeded ${this.providerTimeoutMs}ms`, { retryable: true })),
+          this.providerTimeoutMs);
+      })]);
+    } finally { clearTimeout(timer); }
+  }
+
+  #logAttempt(delivery, outcome, err) {
+    this.store.attempts.push({
+      deliveryId: delivery.id, attempt: delivery.attempts, outcome,
+      errorCode: err?.code ?? null,
+      error: err ? String(err.message ?? err) : null,
+      at: this.clock().toISOString(),
+    });
+  }
+
+  /** Move no_provider deliveries back to queued once a provider exists. */
+  requeueNoProvider({ channel = null } = {}) {
+    let count = 0;
+    for (const d of this.store.deliveries.values()) {
+      if (d.status !== "no_provider") continue;
+      if (channel && d.channel !== channel) continue;
+      if (!this.providers[d.channel]) continue; // still nothing to send with
+      d.status = "queued";
+      d.reason = null;
+      d.attempts = 0;
+      d.nextAttemptAt = this.clock().toISOString();
+      d.updatedAt = d.nextAttemptAt;
+      count++;
+    }
+    return count;
+  }
+
+  cancel(notificationId) {
+    const view = this.#view(notificationId);
+    let cancelled = 0;
+    for (const d of this.store.deliveriesOf(notificationId)) {
+      if (d.status === "queued" || d.status === "no_provider") {
+        d.status = "cancelled";
+        d.reason = "cancelled_by_caller";
+        d.updatedAt = this.clock().toISOString();
+        cancelled++;
+      }
+    }
+    if (cancelled === 0)
+      throw new NotificationError("NOT_CANCELLABLE",
+        `no queued delivery to cancel (statuses: ${view.deliveries.map((d) => d.status).join(",")})`);
+    return { ...this.#view(notificationId), cancelled };
+  }
+
+  // ---- provider receipts: the ONLY path to delivered/bounced ------------
+  recordReceipt({ deliveryId, providerMessageId, status, at = null }) {
+    if (!["delivered", "bounced", "failed"].includes(status))
+      throw new NotificationError("INVALID_RECEIPT", `bad receipt status: ${status}`);
+    const delivery = this.store.deliveries.get(deliveryId);
+    if (!delivery)
+      throw new NotificationError("NOT_FOUND", `unknown delivery: ${deliveryId}`);
+    if (delivery.channel === "in_app")
+      throw new NotificationError("INVALID_RECEIPT", "in_app deliveries take no provider receipt");
+    if (!delivery.providerMessageId || delivery.providerMessageId !== providerMessageId)
+      throw new NotificationError("RECEIPT_MISMATCH",
+        "receipt providerMessageId does not match the sent message");
+    if (delivery.status === status) return { delivery: structuredClone(delivery), duplicate: true };
+    if (delivery.status !== "sent")
+      throw new NotificationError("INVALID_RECEIPT",
+        `cannot apply "${status}" receipt to a delivery in status "${delivery.status}"`);
+    delivery.status = status;
+    const when = at ? new Date(at) : this.clock();
+    if (status === "delivered") delivery.deliveredAt = when.toISOString();
+    delivery.updatedAt = this.clock().toISOString();
+    return { delivery: structuredClone(delivery), duplicate: false };
+  }
+
+  // ---- in-app inbox -----------------------------------------------------
+  listInbox(tenantId, userId, { unreadOnly = false, limit = 50 } = {}) {
+    return [...this.store.deliveries.values()]
+      .filter((d) => d.channel === "in_app" && d.tenantId === tenantId
+        && d.userId === userId && d.status === "delivered"
+        && (!unreadOnly || !d.readAt))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, limit)
+      .map((d) => {
+        const n = this.store.notifications.get(d.notificationId);
+        return { deliveryId: d.id, notificationId: n.id, templateId: n.templateId,
+          category: n.category, subject: n.rendered.subject, body: n.rendered.body,
+          createdAt: d.createdAt, deliveredAt: d.deliveredAt, readAt: d.readAt };
+      });
+  }
+  unreadCount(tenantId, userId) {
+    return this.listInbox(tenantId, userId, { unreadOnly: true, limit: Infinity }).length;
+  }
+  markRead(tenantId, userId, notificationId) {
+    const delivery = this.store.deliveriesOf(notificationId)
+      .find((d) => d.channel === "in_app" && d.tenantId === tenantId && d.userId === userId);
+    if (!delivery || delivery.status !== "delivered")
+      throw new NotificationError("NOT_FOUND", "no delivered in-app notification for this user");
+    if (!delivery.readAt) delivery.readAt = this.clock().toISOString();
+    return structuredClone(delivery);
+  }
+
+  stats() { return this.store.stats(); }
+  isTerminal(status) { return TERMINAL.has(status); }
+}
