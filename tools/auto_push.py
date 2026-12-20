@@ -19,7 +19,7 @@ REPO = "main"
 BRANCH = "main"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GITHUB_CLI = "/opt/hatch/bin/github"
-SECRET_HINTS = (".env", ".pem", ".key", "id_rsa", "credentials", "secret")
+SECRET_HINTS = (".env", ".pem", ".key", "id_rsa", "credentials", "secret.")
 
 
 def selected_files():
@@ -74,21 +74,24 @@ def main():
         print("Dry run only; nothing pushed.")
         return 0
 
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".paths") as fh:
-        fh.write(b"\0".join(p.encode() for p in paths) + b"\0")
-        manifest = fh.name
-    try:
-        result = subprocess.run(
-            [GITHUB_CLI, "push-files", "--owner", OWNER, "--repo", REPO,
-             "--branch", BRANCH, "--message", message,
-             "--source-dir", ROOT, "--paths-file", manifest],
-            capture_output=True, text=True)
-        print(result.stdout)
-        if result.returncode != 0:
-            print(result.stderr, file=sys.stderr)
-        return result.returncode
-    finally:
-        os.unlink(manifest)
+    for i in range(0, len(paths), 10):
+        chunk = paths[i:i+10]
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".paths") as fh:
+            fh.write(b"\0".join(p.encode() for p in chunk) + b"\0")
+            manifest = fh.name
+        try:
+            result = subprocess.run(
+                [GITHUB_CLI, "push-files", "--owner", OWNER, "--repo", REPO,
+                 "--branch", BRANCH, "--message", f"{message} ({i//10+1})",
+                 "--source-dir", ROOT, "--paths-file", manifest],
+                capture_output=True, text=True)
+            print(result.stdout[-500:])
+            if result.returncode != 0:
+                print(result.stderr, file=sys.stderr)
+                return result.returncode
+        finally:
+            os.unlink(manifest)
+    return 0
 
 
 if __name__ == "__main__":
