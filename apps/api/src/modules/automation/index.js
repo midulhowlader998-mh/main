@@ -1,0 +1,11 @@
+export { AutomationError } from "./errors.js";
+export { DefinitionRegistry, BUILTIN_TRIGGERS, BUILTIN_ACTIONS, SCOPES, FORBIDDEN_ACTIONS } from "./definitions.js";
+export { validateWorkflow, validateCron, MAX_STEPS } from "./validation.js";
+export { validateConfig, validateFieldDefs, scanData } from "./schema.js";
+export { resolveTemplates, evaluateCondition, validateCondition, CONDITION_OPS } from "./expressions.js";
+export { Quota, DEFAULT_QUOTA } from "./quota.js";
+export { KillSwitch, KILL_SWITCH_FLAGS } from "./kill-switch.js";
+export { signWebhook, verifyWebhook, assertSafeHttpsUrl, isSafeHttpsUrl } from "./webhook.js";
+export { Engine, RUN_STATUSES, STEP_STATUSES } from "./engine.js";
+export { Store } from "./store.js";
+export { AutomationService, TEMPLATE_CATEGORIES } from "./service.js";
