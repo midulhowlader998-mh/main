@@ -12,3 +12,6 @@ build/
 __pycache__/
 *.pyc
 *.pdf
+
+# Full developer-doc volumes are split into parts/ for push limits
+docs/developer-docs/volume-*.md
