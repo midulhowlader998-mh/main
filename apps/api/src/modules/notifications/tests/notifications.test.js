@@ -359,3 +359,52 @@ test("stats count deliveries by honest status", async () => {
   assert.equal(stats.notifications, 2);
   assert.deepEqual(stats.byStatus, { delivered: 1, no_provider: 1, failed: 1 });
 });
+
+test("SEC-17: idempotency/dedupe scope is tenant+principal+operation, no cross-user replay/oracle/suppression", () => {
+  const { svc } = harness();
+  // System enqueue (no sender): principal is the recipient.
+  const mine = svc.enqueue(welcome({ idempotencyKey: "sec17-key", dedupeKey: "sec17-dedupe" }));
+  const replay = svc.enqueue(welcome({ idempotencyKey: "sec17-key" }));
+  assert.equal(replay.duplicate, true);
+  assert.equal(replay.notification.id, mine.notification.id);
+  // Same key + same payload for another recipient: separate
+  // notification, never a replay of u1's.
+  const theirs = svc.enqueue(welcome({ userId: "u2", idempotencyKey: "sec17-key" }));
+  assert.notEqual(theirs.notification.id, mine.notification.id);
+  assert.equal(theirs.notification.userId, "u2");
+  assert.equal(theirs.duplicate, false);
+  // Same key + different payload for another recipient: no oracle.
+  const other = svc.enqueue(welcome({ userId: "u3", idempotencyKey: "sec17-key", vars: { name: "Other" } }));
+  assert.equal(other.duplicate, false);
+  // Own conflicting reuse still conflicts.
+  assert.throws(() => svc.enqueue(welcome({ idempotencyKey: "sec17-key", vars: { name: "Changed" } })),
+    (e) => e.code === "IDEMPOTENCY_CONFLICT");
+  // Dedupe key cannot suppress a different recipient's notification.
+  const dedupedOther = svc.enqueue(welcome({ userId: "u2", dedupeKey: "sec17-dedupe" }));
+  assert.equal(dedupedOther.deduped, false);
+  assert.notEqual(dedupedOther.notification.id, mine.notification.id);
+  // Same recipient + dedupe key inside the window still suppresses.
+  const dedupedMine = svc.enqueue(welcome({ dedupeKey: "sec17-dedupe", idempotencyKey: "fresh-1" }));
+  assert.equal(dedupedMine.deduped, true);
+  assert.equal(dedupedMine.notification.id, mine.notification.id);
+
+  // Named sender: principal is the sender account. Another sender
+  // reusing the key to the same recipient gets their own
+  // notification (no replay, no conflict oracle, no blocking).
+  const sent = svc.enqueue(welcome({ senderId: "manager-1", idempotencyKey: "sec17-sent" }));
+  const sentReplay = svc.enqueue(welcome({ senderId: "manager-1", idempotencyKey: "sec17-sent" }));
+  assert.equal(sentReplay.duplicate, true);
+  assert.equal(sentReplay.notification.id, sent.notification.id);
+  const sentOther = svc.enqueue(welcome({ senderId: "manager-2",
+    idempotencyKey: "sec17-sent", vars: { name: "Different" } }));
+  assert.equal(sentOther.duplicate, false);
+  assert.notEqual(sentOther.notification.id, sent.notification.id);
+  assert.equal(sentOther.notification.senderId, "manager-2");
+  assert.throws(() => svc.enqueue(welcome({ senderId: "manager-1",
+    idempotencyKey: "sec17-sent", vars: { name: "Changed" } })),
+    (e) => e.code === "IDEMPOTENCY_CONFLICT");
+  // Separator forgery: crafted ids cannot alias another scope.
+  const forged = svc.enqueue(welcome({ userId: 'u1","notification.enqueue","sec17-key',
+    idempotencyKey: "x" }));
+  assert.equal(forged.duplicate, false);
+});

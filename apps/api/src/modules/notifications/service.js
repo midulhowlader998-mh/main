@@ -25,6 +25,15 @@ import { MemoryStore } from "./store.js";
  *
  * "delivered" for email/sms/push is set ONLY by recordReceipt() with a
  * matching providerMessageId. Provider acceptance is "sent", nothing more.
+ *
+ * Idempotency and dedupe keys are scoped tenant+principal+operation
+ * (SEC-17, Wave 15). Principal is the sending account when the caller
+ * names one (`senderId`, forced from the session by the HTTP layer),
+ * otherwise the recipient account (system enqueues: OTP, receipts —
+ * a retry of the same system message to the same user dedupes).
+ * Another sender/recipient reusing a key gets neither a replay of
+ * someone else's notification nor a conflict oracle, and a dedupe
+ * key can no longer suppress a different user's notification.
  */
 export const DELIVERY_STATUSES = Object.freeze([
   "queued", "sending", "sent", "delivered", "bounced",
@@ -105,13 +114,15 @@ export class NotificationService {
 
   // ---- enqueue ----------------------------------------------------------
   enqueue({
-    tenantId, userId, templateId, vars = {}, channels = ["in_app"],
+    tenantId, userId, senderId = null, templateId, vars = {}, channels = ["in_app"],
     locale = null, category = null, destinations = {},
     idempotencyKey = null, dedupeKey = null,
     priority = 0, scheduledFor = null,
   } = {}) {
     if (!tenantId || !userId || !templateId)
       throw new NotificationError("INVALID_REQUEST", "tenantId, userId and templateId are required");
+    if (senderId !== null && (typeof senderId !== "string" || !senderId))
+      throw new NotificationError("INVALID_REQUEST", "senderId must be a non-empty string or null");
     if (!Array.isArray(channels) || channels.length === 0)
       throw new NotificationError("INVALID_REQUEST", "channels must be a non-empty array");
     const uniqueChannels = [...new Set(channels)];
@@ -133,13 +144,18 @@ export class NotificationService {
     let dueAt = scheduledFor ? new Date(scheduledFor) : now;
     if (Number.isNaN(dueAt.getTime()))
       throw new NotificationError("INVALID_REQUEST", "scheduledFor must be a valid date");
-    const hash = payloadHash({ tenantId, userId, templateId, vars, channels: uniqueChannels,
+    const hash = payloadHash({ tenantId, userId, senderId, templateId, vars, channels: uniqueChannels,
       locale: effectiveLocale, category: effectiveCategory, destinations });
+    // SEC-17 scope key, JSON-encoded so no component can forge
+    // another scope with separator characters.
+    const principal = `account:${senderId ?? userId}`;
+    const scopeKey = (op, key) => JSON.stringify([tenantId, principal, op, key]);
 
-    // Idempotency: same key + same payload replays the original;
-    // same key + different payload is a caller bug, surfaced loudly.
+    // Idempotency: same scope + same key + same payload replays the
+    // original; same scope + key + different payload is a caller bug,
+    // surfaced loudly. A different principal never sees either.
     if (idempotencyKey) {
-      const prior = this.store.idempotency.get(`${tenantId}:${idempotencyKey}`);
+      const prior = this.store.idempotency.get(scopeKey("notification.enqueue", idempotencyKey));
       if (prior) {
         if (prior.payloadHash !== hash)
           throw new NotificationError("IDEMPOTENCY_CONFLICT",
@@ -150,23 +166,23 @@ export class NotificationService {
     // Dedupe: same dedupeKey inside the window suppresses a repeat
     // (e.g. double-tapped "resend" with fresh idempotency keys).
     if (dedupeKey) {
-      const prior = this.store.dedupe.get(`${tenantId}:${dedupeKey}`);
+      const prior = this.store.dedupe.get(scopeKey("notification.dedupe", dedupeKey));
       if (prior && now.getTime() - prior.at < this.dedupeWindowMs)
         return { ...this.#view(prior.notificationId), deduped: true };
     }
 
     const notification = {
-      id: this.idGen(), tenantId, userId, templateId,
+      id: this.idGen(), tenantId, userId, senderId, templateId,
       category: effectiveCategory, locale: effectiveLocale,
       vars: structuredClone(vars), rendered,
       idempotencyKey, dedupeKey, priority, createdAt: now.toISOString(),
     };
     this.store.notifications.set(notification.id, notification);
     if (idempotencyKey)
-      this.store.idempotency.set(`${tenantId}:${idempotencyKey}`,
+      this.store.idempotency.set(scopeKey("notification.enqueue", idempotencyKey),
         { notificationId: notification.id, payloadHash: hash });
     if (dedupeKey)
-      this.store.dedupe.set(`${tenantId}:${dedupeKey}`,
+      this.store.dedupe.set(scopeKey("notification.dedupe", dedupeKey),
         { notificationId: notification.id, at: now.getTime() });
 
     const deferredByQuiet = !critical && isQuietTime(prefs.quietHours, dueAt);

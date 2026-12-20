@@ -10,8 +10,10 @@ export class MemoryStore {
     this.deliveries = new Map();      // id -> per-channel delivery
     this.attempts = [];               // append-only attempt log
     this.preferences = new Map();     // `${tenantId}:${userId}` -> prefs
-    this.idempotency = new Map();     // `${tenantId}:${key}` -> {notificationId, payloadHash}
-    this.dedupe = new Map();          // `${tenantId}:${dedupeKey}` -> {notificationId, at}
+    // SEC-17 scope JSON [tenant, principal, op, key] -> record.
+    // Principal: account:<senderId ?? recipient userId> (service.js).
+    this.idempotency = new Map();     // scope -> {notificationId, payloadHash}
+    this.dedupe = new Map();          // scope -> {notificationId, at}
   }
 
   deliveriesOf(notificationId) {

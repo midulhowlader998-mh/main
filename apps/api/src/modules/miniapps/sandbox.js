@@ -1,5 +1,6 @@
 import { MiniAppError } from "./errors.js";
 import { SCOPE_NAMES } from "./manifest.js";
+import { isSafeHttpsUrl } from "../../shared/url-safety.js";
 
 /**
  * Sandbox policy for a mini-app frame.
@@ -37,10 +38,37 @@ export const DENIED_CAPABILITIES = Object.freeze([
   "microphone", "precise-location", "clipboard-read",
 ]);
 
-export function buildSandboxPolicy(manifest, grantedScopes = []) {
-  const origin = new URL(manifest.entryUrl).origin;
+// Shared SSRF guard (SEC-21/27): the sandbox re-checks entryUrl with
+// the same full private-range list as manifest validation because it
+// must not trust its caller (it previously accepted http://).
+const SLUG = /^[a-z][a-z0-9-]{2,39}$/;
+
+function assertEntryUrl(entryUrl) {
+  if (!isSafeHttpsUrl(entryUrl))
+    throw new MiniAppError("INVALID_ENTRY_URL",
+      "entryUrl must be a public https URL without credentials");
+  return new URL(entryUrl);
+}
+function freezeScopes(grantedScopes) {
+  if (!Array.isArray(grantedScopes))
+    throw new MiniAppError("UNKNOWN_SCOPE", "grantedScopes must be an array");
   for (const s of grantedScopes)
     if (!SCOPE_NAMES.includes(s)) throw new MiniAppError("UNKNOWN_SCOPE", `unknown scope: ${s}`);
+  // Snapshot + freeze (SEC-27): later mutation of the caller's array
+  // must never widen what this policy/bridge allows.
+  return Object.freeze([...new Set(grantedScopes)]);
+}
+
+export function buildSandboxPolicy(manifest, grantedScopes = [], { tenantId = null, userId = null } = {}) {
+  const origin = assertEntryUrl(manifest?.entryUrl).origin;
+  if (typeof manifest?.slug !== "string" || !SLUG.test(manifest.slug))
+    throw new MiniAppError("INVALID_MANIFEST", "manifest.slug is required for the sandbox namespace");
+  // Storage namespace is per tenant+user+app (SEC-27): slug-only collided
+  // across tenants/users. Fail closed when the caller cannot scope it.
+  if (!tenantId || !userId)
+    throw new MiniAppError("NAMESPACE_UNSCOPED",
+      "sandbox policy requires tenantId and userId for the storage namespace");
+  const scopes = freezeScopes(grantedScopes);
   const csp = [
     "default-src 'none'",
     `script-src ${origin}`,
@@ -62,13 +90,13 @@ export function buildSandboxPolicy(manifest, grantedScopes = []) {
     contentSecurityPolicy: csp,
     permissionsPolicy: "camera=(), microphone=(), geolocation=(), payment=(), clipboard-read=(), usb=(), serial=()",
     referrerPolicy: "no-referrer",
-    grantedScopes: Object.freeze([...grantedScopes]),
+    grantedScopes: scopes,
     allowedBridgeMethods: Object.freeze(
       Object.entries(BRIDGE_METHODS)
-        .filter(([, scope]) => scope === null || grantedScopes.includes(scope))
+        .filter(([, scope]) => scope === null || scopes.includes(scope))
         .map(([method]) => method)),
     deniedCapabilities: DENIED_CAPABILITIES,
-    storageNamespace: `miniapp:${manifest.slug}`, // per tenant+user, bridge-enforced
+    storageNamespace: `miniapp:${encodeURIComponent(tenantId)}:${encodeURIComponent(userId)}:${manifest.slug}`,
     secretsExposed: false,
     filesystemAccess: false,
     directNetworkAccess: false,
@@ -86,11 +114,14 @@ export function assertBridgeCall(grantedScopes, method) {
   return required;
 }
 
-/** Host bridge: only granted, existing methods are callable at all. */
+/** Host bridge: only granted, existing methods are callable at all.
+ *  Scopes are snapshotted+frozen at creation (SEC-27): pushing a scope
+ *  into the caller's array afterwards does not grant it here. */
 export function createBridge({ grantedScopes = [], handlers = {} }) {
+  const scopes = freezeScopes(grantedScopes);
   const api = {};
   for (const [method, fn] of Object.entries(handlers)) {
-    api[method] = async (...args) => { assertBridgeCall(grantedScopes, method); return fn(...args); };
+    api[method] = async (...args) => { assertBridgeCall(scopes, method); return fn(...args); };
   }
   return Object.freeze(api);
 }
@@ -110,14 +141,38 @@ export async function runWithTimeout(fn, timeoutMs) {
 }
 
 export class WindowQuota {
-  constructor({ limit, windowMs, now = () => Date.now() }) {
+  // Bounded (SEC-27): the hits Map previously grew per key forever.
+  // Expired keys are evicted first; at maxKeys the oldest key goes.
+  constructor({ limit, windowMs, maxKeys = 10000, now = () => Date.now() }) {
     if (!Number.isInteger(limit) || limit <= 0) throw new MiniAppError("INVALID_QUOTA", "limit must be a positive integer");
-    this.limit = limit; this.windowMs = windowMs; this.now = now; this.hits = new Map();
+    if (!Number.isFinite(windowMs) || windowMs <= 0) throw new MiniAppError("INVALID_QUOTA", "windowMs must be positive");
+    if (!Number.isInteger(maxKeys) || maxKeys <= 0) throw new MiniAppError("INVALID_QUOTA", "maxKeys must be a positive integer");
+    this.limit = limit; this.windowMs = windowMs; this.maxKeys = maxKeys;
+    this.now = now; this.hits = new Map();
+  }
+  #prune(t) {
+    for (const [k, arr] of this.hits) {
+      const live = arr.filter((x) => t - x < this.windowMs);
+      if (live.length === 0) this.hits.delete(k);
+      else if (live.length !== arr.length) this.hits.set(k, live);
+    }
   }
   tryConsume(key) {
     const t = this.now();
-    const arr = (this.hits.get(key) ?? []).filter((x) => t - x < this.windowMs);
+    const existing = this.hits.get(key);
+    const arr = (existing ?? []).filter((x) => t - x < this.windowMs);
     if (arr.length >= this.limit) { this.hits.set(key, arr); return false; }
-    arr.push(t); this.hits.set(key, arr); return true;
+    if (existing === undefined && this.hits.size >= this.maxKeys) {
+      this.#prune(t);
+      while (this.hits.size >= this.maxKeys) {
+        const oldest = this.hits.keys().next().value;
+        if (oldest === undefined) break;
+        this.hits.delete(oldest);
+      }
+    }
+    arr.push(t);
+    this.hits.delete(key); // refresh recency for oldest-first eviction
+    this.hits.set(key, arr);
+    return true;
   }
 }

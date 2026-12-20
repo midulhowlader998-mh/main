@@ -219,7 +219,7 @@ test("launch returns sandbox policy; yanked pinned version blocks launch", () =>
 
 // sandbox
 test("sandbox policy: no fs/net/secrets, CSP connect-src none, opaque origin", () => {
-  const p = buildSandboxPolicy(manifest(), manifest().scopes);
+  const p = buildSandboxPolicy(manifest(), manifest().scopes, { tenantId: "t1", userId: "u1" });
   assert.equal(p.filesystemAccess, false);
   assert.equal(p.directNetworkAccess, false);
   assert.equal(p.secretsExposed, false);
@@ -228,7 +228,7 @@ test("sandbox policy: no fs/net/secrets, CSP connect-src none, opaque origin", (
   assert.ok(!p.iframeSandbox.includes("allow-same-origin"));
   assert.ok(p.allowedBridgeMethods.includes("storage.get"));
   assert.ok(!p.allowedBridgeMethods.includes("user.getEmail"));
-  code(() => buildSandboxPolicy(manifest(), ["fs.read"]), "UNKNOWN_SCOPE");
+  code(() => buildSandboxPolicy(manifest(), ["fs.read"], { tenantId: "t1", userId: "u1" }), "UNKNOWN_SCOPE");
 });
 test("bridge gate: fs/net/secrets methods do not exist; scope enforced", async () => {
   for (const m of ["fs.readFile", "net.fetch", "secrets.get", "env.get", "shell.exec"])
@@ -251,4 +251,42 @@ test("timeout and quota", async () => {
   assert.equal(q.tryConsume("u1"), false);
   t = 1001;
   assert.equal(q.tryConsume("u1"), true);
+});
+
+test("SEC-27: sandbox rejects http/private entryUrl and unscoped namespace", () => {
+  for (const entryUrl of ["http://apps.example.com/", "https://localhost/app",
+    "https://192.168.1.5/app", "https://user:pass@apps.example.com/", "not-a-url", undefined])
+    code(() => buildSandboxPolicy(manifest({ entryUrl }), [], { tenantId: "t1", userId: "u1" }),
+      "INVALID_ENTRY_URL");
+  code(() => buildSandboxPolicy(manifest(), []), "NAMESPACE_UNSCOPED");
+  code(() => buildSandboxPolicy(manifest(), [], { tenantId: "t1" }), "NAMESPACE_UNSCOPED");
+  const a = buildSandboxPolicy(manifest(), [], { tenantId: "t1", userId: "u1" });
+  const b = buildSandboxPolicy(manifest(), [], { tenantId: "t2", userId: "u1" });
+  const c = buildSandboxPolicy(manifest(), [], { tenantId: "t1", userId: "u2" });
+  assert.notEqual(a.storageNamespace, b.storageNamespace);
+  assert.notEqual(a.storageNamespace, c.storageNamespace);
+  assert.ok(a.storageNamespace.includes("t1") && a.storageNamespace.includes("u1"));
+});
+test("SEC-27: bridge/policy scopes frozen at creation (mutation grants nothing)", async () => {
+  const scopes = ["storage.read"];
+  const bridge = createBridge({ grantedScopes: scopes,
+    handlers: { "storage.get": async () => "v", "payments.request": async () => "paid" } });
+  scopes.push("payments.request"); // the Wave-17 probe: this used to succeed
+  assert.equal(await bridge["storage.get"](), "v");
+  await assert.rejects(bridge["payments.request"](), (e) => e.code === "PERMISSION_DENIED");
+  const policyScopes = ["storage.read"];
+  const p = buildSandboxPolicy(manifest(), policyScopes, { tenantId: "t1", userId: "u1" });
+  policyScopes.push("payments.request");
+  assert.ok(!p.grantedScopes.includes("payments.request"));
+  assert.ok(!p.allowedBridgeMethods.includes("payments.request"));
+  assert.ok(Object.isFrozen(p.grantedScopes));
+});
+test("SEC-27: quota map bounded with eviction", () => {
+  let t = 0;
+  const q = new WindowQuota({ limit: 5, windowMs: 1000, maxKeys: 3, now: () => t });
+  for (const k of ["a", "b", "c", "d", "e", "f"]) assert.ok(q.tryConsume(k));
+  assert.ok(q.hits.size <= 3, `hits bounded, got ${q.hits.size}`);
+  t = 2000; // all expired: pruned, not kept forever
+  assert.ok(q.tryConsume("z"));
+  assert.equal(q.hits.size, 1);
 });

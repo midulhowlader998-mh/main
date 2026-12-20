@@ -50,7 +50,11 @@ in_app: queued -> delivered, only after the inbox write succeeds
 - `retry.js` — exponential backoff + bounded jitter, retryable
   classification (408/429/5xx/network/timeout; other 4xx permanent).
 - `service.js` — `enqueue` (idempotency key + payload-hash conflict
-  detection, dedupe window, priority, scheduling), `processQueue`
+  detection, dedupe window, priority, scheduling; both keys scoped
+  tenant+principal+operation per SEC-17 Wave 15 — principal is the
+  sending account when `senderId` is named, else the recipient, so a
+  key can neither replay/conflict-oracle nor dedupe-suppress another
+  user's notification), `processQueue`
   (priority order, synchronous claim, provider timeout; transport gets
   `idempotencyKey = deliveryId` so a timeout-retry cannot double-send at
   a provider that honours idempotency), `recordReceipt`, inbox
@@ -68,3 +72,52 @@ wires HTTP routes/auth and the queue worker loop; nothing here claims a
 live mail service.
 
 Run: `node --test tests/*.test.js`
+
+## Mail provider adapters — SMTP / Resend (Wave 18 Dev5)
+
+`mail-config.js` + `mail-transports.js`: real zero-dependency transports
+(Resend HTTPS API; SMTP over `node:net`/`node:tls` with STARTTLS, AUTH
+PLAIN/LOGIN, base64 MIME, Bangla subjects via RFC 2047) behind the
+`providers.js` email contract. Config from env (see `.env.example`):
+`MAIL_PROVIDER=none|smtp|resend`, `MAIL_FROM`, `RESEND_API_KEY`, or
+`SMTP_HOST/PORT/SECURE/USER/PASS`.
+
+Honest config: unset/none = `not_configured` (queue lands in
+`no_provider`, stray provider vars reported by name as ignored); a named
+provider with incomplete/invalid settings throws `MAIL_CONFIG_INVALID`
+naming the variables — never silently active, never silently off, and no
+secret value in any error or in `describeMailConfig()`. Complete config
+is only `configured_unverified`: success requires provider evidence
+(Resend 2xx **with** id + `Idempotency-Key` replay protection; SMTP 250
+after DATA, queue id when reported) and means `sent`, not `delivered`.
+SMTP credentials/mail are refused over plaintext unless
+`SMTP_ALLOW_INSECURE=true` (dev/loopback only). `verify()` really
+connects/authenticates for SMTP (sends nothing); for Resend it honestly
+returns unverified — there is no trusted no-send probe, first real send
+to a real inbox is the proof.
+
+Wiring: done in the server (Wave 19 Dev5, `server/mail-wiring.js`).
+`node server.js` builds `createMailFromEnv(process.env)` once and
+wires the same provider into this module's email channel (via
+`setProvider`, unless the caller supplied one; prior `no_provider`
+deliveries are requeued) and into identity's mailer, with a queue
+worker draining both. Readiness `mail` is ok only after provider
+proof (acceptance or SMTP `verify()`), never on config alone. No
+real provider account exists yet, so no live mail has been sent or
+claimed.
+Tests: `tests/mail-provider.test.js` (13; fake Resend fetch + real
+loopback SMTP server, no secrets, no external network).
+
+## PostgreSQL adapter (Wave 16)
+
+`postgres-store.js` (`PostgresNotificationsStore`) persists preferences,
+notifications, deliveries, attempts and kill switches over the
+packages/db port (migrations 0001+0002+0003+0004; 0004 lets a requeued
+delivery log attempt 1 again): SEC-17 enqueue replay returns the
+original, `claimDelivery` only claims a queued row, `recordReceipt`
+only applies to a sent row with a matching provider message id, and
+`hydrate(tenantId)` rebuilds the idempotency/dedupe scope maps. It is
+the durable layer beside the synchronous service, not yet wired into
+the live path (host/coordinator work), and is tested against a
+recording fake pool (`tests/postgres-store.test.js`, 8 tests), NOT a
+live PostgreSQL.
