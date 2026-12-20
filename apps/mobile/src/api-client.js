@@ -37,6 +37,13 @@ export const DEVICE_LABEL = "mobile";
 /** SEC-35 second-factor completion endpoint (identity service
  * completeMfaLogin): POST { challengeToken, totpCode|backupCode }. */
 export const LOGIN_MFA_CHALLENGE_PATH = "/api/v1/auth/login/mfa";
+/** Tenant member roles (tenant types.ts TenantRole) and invite
+ * statuses (TenantInviteStatus) — the only values this client will
+ * render; anything else from the server is a bad_response. */
+export const TENANT_ROLES = Object.freeze(
+  ["owner", "admin", "manager", "member", "viewer"]);
+export const TENANT_INVITE_STATUSES = Object.freeze(
+  ["pending", "accepted", "declined", "revoked"]);
 
 /** A failure the UI can render honestly in either locale. `kind`
  * separates a real server answer (http, with code + bn/en messages)
@@ -248,7 +255,6 @@ export function createMobileApiClient({ base = "", dev = false, fetchImpl = null
   }
   const isStr = (v) => typeof v === "string" && v.length > 0;
   const TENANT_STATUSES = ["draft", "pending_review", "active", "suspended", "closed"];
-  const TENANT_ROLES = ["owner", "admin", "manager", "member", "viewer"];
 
   /** TenantView shape (tenant service view()): picked fields only.
    * A malformed tenant is bad_response, never rendered half-true. */
@@ -271,6 +277,28 @@ export function createMobileApiClient({ base = "", dev = false, fetchImpl = null
     };
     if (withRole) tenant.role = data.role;
     return tenant;
+  }
+
+  /** Member row (tenant service listMembers): picked fields only.
+   * The server sends no display name/handle here — none is invented. */
+  function expectMember(data) {
+    if (!data || typeof data !== "object"
+        || !isStr(data.accountId) || !TENANT_ROLES.includes(data.role)
+        || !isStr(data.joinedAt)) badResponse();
+    return { accountId: data.accountId, role: data.role, joinedAt: data.joinedAt };
+  }
+
+  /** Invite view (tenant service inviteView): picked fields only.
+   * An unknown status is bad_response — never rendered pending. */
+  function expectInvite(data) {
+    if (!data || typeof data !== "object"
+        || !isStr(data.id) || !isStr(data.tenantId) || !isStr(data.accountId)
+        || !TENANT_ROLES.includes(data.role)
+        || !TENANT_INVITE_STATUSES.includes(data.status)
+        || !isStr(data.expiresAt) || !isStr(data.createdAt)) badResponse();
+    return { id: data.id, tenantId: data.tenantId, accountId: data.accountId,
+      role: data.role, status: data.status,
+      expiresAt: data.expiresAt, createdAt: data.createdAt };
   }
 
   const DESTINATION_STATUSES = ["pending_verification", "verified", "rejected", "disabled"];
@@ -438,6 +466,85 @@ export function createMobileApiClient({ base = "", dev = false, fetchImpl = null
       const data = await write("POST",
         `/api/v1/tenants/${encodeURIComponent(tenantId)}/submit-review`, {});
       return expectTenant(data);
+    },
+    /* ---- Tenant members + invites (Wave 25, tenant routes.ts) ----
+     * Server gates, exactly as wired: member list needs
+     * tenant.member.read AND the service's manager+ rule (member/
+     * viewer get the service's 403 PERMISSION_DENIED verbatim);
+     * inviting needs tenant.member.invite AND owner/admin in the
+     * service, answers 202 pending — NO membership exists until
+     * the invited account accepts for itself. Role change needs
+     * tenant.rbac.assign + owner/admin; removal is authenticated
+     * (self-leave works without a manage grant). The server has
+     * NO "my invites" list endpoint: accept/decline take an
+     * inviteId the shell was handed, nothing is listed or guessed.
+     * Invite targets are accountIds — there is no account lookup
+     * by email/handle endpoint, so none is invented here. */
+    async tenantMembers(tenantId) {
+      const data = await request("GET",
+        `/api/v1/tenants/${encodeURIComponent(tenantId)}/members`);
+      if (!data || !Array.isArray(data.members)) badResponse();
+      return { members: data.members.map(expectMember) };
+    },
+    async inviteTenantMember(tenantId, { accountId, role }) {
+      if (!isStr(accountId) || accountId.trim() !== accountId) {
+        throw new ApiError({ kind: "config", code: "err.memberAccount" });
+      }
+      if (!TENANT_ROLES.includes(role)) {
+        throw new ApiError({ kind: "config", code: "err.memberRole" });
+      }
+      // Allowlist body only: no status/membership claim can leave here.
+      return expectInvite(await write("POST",
+        `/api/v1/tenants/${encodeURIComponent(tenantId)}/members`,
+        { accountId, role }));
+    },
+    async tenantInvites(tenantId) {
+      const data = await request("GET",
+        `/api/v1/tenants/${encodeURIComponent(tenantId)}/invites`);
+      if (!data || !Array.isArray(data.invites)) badResponse();
+      return { invites: data.invites.map(expectInvite) };
+    },
+    async acceptTenantInvite(inviteId) {
+      if (!isStr(inviteId) || inviteId.trim() !== inviteId) {
+        throw new ApiError({ kind: "config", code: "err.inviteId" });
+      }
+      const data = await write("POST",
+        `/api/v1/tenants/invites/${encodeURIComponent(inviteId)}/accept`, {});
+      if (!data || !isStr(data.accountId) || !isStr(data.tenantId)
+          || !TENANT_ROLES.includes(data.role)) badResponse();
+      return { accountId: data.accountId, role: data.role, tenantId: data.tenantId };
+    },
+    async declineTenantInvite(inviteId) {
+      if (!isStr(inviteId) || inviteId.trim() !== inviteId) {
+        throw new ApiError({ kind: "config", code: "err.inviteId" });
+      }
+      const data = await write("POST",
+        `/api/v1/tenants/invites/${encodeURIComponent(inviteId)}/decline`, {});
+      if (!data || data.declined !== true) badResponse();
+      return { declined: true };
+    },
+    async revokeTenantInvite(tenantId, inviteId) {
+      const data = await write("DELETE",
+        `/api/v1/tenants/${encodeURIComponent(tenantId)}/invites/${encodeURIComponent(inviteId)}`);
+      if (!data || data.revoked !== true) badResponse();
+      return { revoked: true };
+    },
+    async changeTenantMemberRole(tenantId, accountId, role) {
+      if (!TENANT_ROLES.includes(role)) {
+        throw new ApiError({ kind: "config", code: "err.memberRole" });
+      }
+      const data = await write("PATCH",
+        `/api/v1/tenants/${encodeURIComponent(tenantId)}/members/${encodeURIComponent(accountId)}/role`,
+        { role });
+      if (!data || !isStr(data.accountId)
+          || !TENANT_ROLES.includes(data.role)) badResponse();
+      return { accountId: data.accountId, role: data.role };
+    },
+    async removeTenantMember(tenantId, accountId) {
+      const data = await write("DELETE",
+        `/api/v1/tenants/${encodeURIComponent(tenantId)}/members/${encodeURIComponent(accountId)}`);
+      if (!data || data.removed !== true) badResponse();
+      return { removed: true };
     },
     /* ---- Step-up / MFA (Wave 21 identity routes) ----
      * Passwords/codes go in the request body only; nothing here
@@ -786,7 +893,7 @@ export const FORM_FIELDS = Object.freeze([
   "email", "password", "newPassword", "displayName", "handle", "phone", "dateOfBirth", "token", "termsAccepted",
   "slug", "kind", "timezone", "code", "totpCode", "backupCode", "proof", "mfa",
   "destinationRef", "label", "last4", "verificationRef", "reason", "amountMinor", "walletId",
-  "termsVersion", "flag", "enabled",
+  "termsVersion", "flag", "enabled", "accountId", "role", "inviteId",
 ]);
 export function serverFieldError(err) {
   const field = err instanceof ApiError ? err.details?.field : undefined;
@@ -906,4 +1013,28 @@ export function validatePayoutRequest(input = {}) {
     errors.destinationRef = "err.destinationRef";
   }
   return { values: { walletId, amountMinor, destinationRef }, errors };
+}
+
+/* ---- Tenant member validation (mirrors tenant service: invite
+ * target is an accountId, role is one of TenantRole; rank and
+ * duplicate/quota rules are the server's and its refusal is shown
+ * verbatim). ---- */
+export function validateTenantInvite(input = {}) {
+  const errors = {};
+  const accountId = String(input.accountId ?? "").trim();
+  if (!accountId || accountId.length > 128 || /\s/.test(accountId)) {
+    errors.accountId = "err.memberAccount";
+  }
+  const role = typeof input.role === "string" ? input.role : "";
+  if (!TENANT_ROLES.includes(role)) errors.role = "err.memberRole";
+  return { values: { accountId, role }, errors };
+}
+
+export function validateTenantInviteId(input = {}) {
+  const errors = {};
+  const inviteId = String(input.inviteId ?? "").trim();
+  if (!inviteId || inviteId.length > 128 || /\s/.test(inviteId)) {
+    errors.inviteId = "err.inviteId";
+  }
+  return { values: { inviteId }, errors };
 }

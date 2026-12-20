@@ -68,6 +68,22 @@
  *   wiring   server/comms-wiring.js (tenant-member gate, actor/role
  *            derivation, body allowlists, spoof-key stripping).
  *
+ * Wave 25 Dev2 batch (45 more operations, same rule):
+ *   learning routes.ts picks + service.ts course/lesson/enrollment/
+ *            progress, validation.ts bounds, errors.ts status map,
+ *            state-machines.ts transitions; content-wiring.js tenant
+ *            gates + membership-derived roles.
+ *   courses  routes.js allowlists + error status map, service.js
+ *            course/lesson/enrolment shapes + Boolean() coercions,
+ *            validation.js bounds, kill-switch.js flags.
+ *   books    routes.js query coercions (Number()/trunc/clamp, exact
+ *            "true"), service.js publicBook/toc/access + paid gate,
+ *            access.js entitlement decision.
+ *   shop     routes.js allowlists + public/own redaction + order
+ *            views, service.js shop/product/checkout/order shapes,
+ *            validation.js (currency uppercased, physical fields
+ *            rejected), escrow.js status vocabularies.
+ *
  * Honesty rules, same as openapi.js: where the server coerces instead
  * of rejecting (locale, rememberMe, deviceLabel) or answers a
  * malformed credential with the generic AUTH_INVALID (login), the
@@ -195,13 +211,44 @@ const acceptanceData = obj(
   },
 );
 
+const registerAcceptanceData = obj(
+  ["accepted", "emailVerified", "verificationDelivery", "terms"],
+  {
+    accepted: { const: true },
+    emailVerified: { const: false },
+    verificationDelivery: acceptanceData.properties.verificationDelivery,
+    terms: obj(["version", "placeholder", "consentKind", "contentHash"], {
+      version: str({ minLength: 1, maxLength: 64 }),
+      placeholder: { type: "boolean" },
+      consentKind: {
+        type: "string",
+        enum: ["placeholder-consent", "terms-consent"],
+        description:
+          "\"placeholder-consent\" while no approved legal text is " +
+          "published for the version; \"terms-consent\" only for a " +
+          "hash-pinned published version.",
+      },
+      contentHash: {
+        type: ["string", "null"],
+        pattern: "^sha256:[0-9a-f]{64}$",
+        description: "SHA-256 pin of the consented text; null while placeholder.",
+      },
+    }),
+  },
+);
+
 const registerOverride = {
   summary: "Register an account (202 acceptance; email verification follows)",
   requestBody: jsonBody(registerRequest,
     "Unknown fields are ignored. The response is identical for a fresh " +
     "and a duplicate email/phone, so it cannot reveal existing accounts."),
   responses: {
-    "202": ok("Registration accepted; account is pending email verification.", acceptanceData),
+    "202": ok(
+      "Registration accepted; account is pending email verification. " +
+      "terms names the consent presented: while the effective version " +
+      "is a placeholder it is placeholder-consent with contentHash " +
+      "null, never consent to published legal text (SEC-36).",
+      registerAcceptanceData),
     "409": err("409 HANDLE_TAKEN — the handle is already taken (a duplicate email/phone is never a 409; it gets the same 202)."),
     "422": err("422 AGE_NOT_ELIGIBLE (outside 18-60) or HANDLE_RESERVED (reserved/look-alike handle)."),
   },
@@ -1567,7 +1614,7 @@ const notificationPreferences = obj(
       enabled: bool(),
       start: str({ pattern: "^([01]\\d|2[0-3]):[0-5]\\d$", description: "HH:MM 24h local." }),
       end: str({ pattern: "^([01]\\d|2[0-3]):[0-5]\\d$", description: "HH:MM 24h local; must differ from start." }),
-      utcOffsetMinutes: int({ maximum: 840, description: "Integer in [-720, 840]." }),
+      utcOffsetMinutes: int({ minimum: -720, maximum: 840 }),
     }),
   },
 );
@@ -1655,6 +1702,540 @@ const notificationView = obj(["notification", "deliveries"], {
   notification: notificationRecord,
   deliveries: { type: "array", items: notificationDelivery },
 });
+
+
+// ---- learning / courses / books / shop core (Wave 25) ---------------------
+// Read from modules/{learning,courses,books,shop} routes + service +
+// validation + errors and server/content-wiring.js +
+// marketplace-wiring.js. Coercions/ignores are stated per field:
+// handlers allowlist body fields (unknown fields, incl. actor-naming
+// ones, are ignored) unless a module forwards physical-goods fields
+// precisely so the service can reject them (shop).
+
+const learnBase = {
+  id: str(), tenantId: str(), versionNo: int({ minimum: 1 }),
+  createdAt: dateTime(), updatedAt: dateTime(), createdBy: str(),
+};
+const learnCourse = obj(
+  [...Object.keys(learnBase), "status", "slug", "titleBn", "titleEn",
+   "descriptionBn", "descriptionEn", "level", "priceMinor", "currency",
+   "sequential", "passPercent", "prerequisiteCourseIds", "ownerId"],
+  {
+    ...learnBase,
+    status: { type: "string", enum: ["draft", "in_review", "published", "archived"] },
+    slug: str(), titleBn: str(), titleEn: str(),
+    descriptionBn: str(), descriptionEn: str(),
+    level: { type: "string", enum: ["beginner", "intermediate", "advanced", "all"] },
+    priceMinor: int({ minimum: 0, maximum: 1000000000 }),
+    currency: str({ pattern: "^[A-Z]{3}$" }),
+    sequential: bool(),
+    passPercent: int({ minimum: 0, maximum: 100 }),
+    prerequisiteCourseIds: { type: "array", items: str() },
+    ownerId: str(),
+  },
+);
+const learnLesson = obj(
+  [...Object.keys(learnBase), "status", "courseId", "slug", "titleBn",
+   "titleEn", "kind", "position", "durationSec", "freePreview", "contentRef"],
+  {
+    ...learnBase,
+    status: { type: "string", enum: ["active", "archived"] },
+    courseId: str(), slug: str(), titleBn: str(), titleEn: str(),
+    kind: { type: "string", enum: ["video", "text", "audio", "exercise", "live_recording"] },
+    position: int({ minimum: 1, maximum: 10000 }),
+    durationSec: int({ minimum: 0, maximum: 86400 }),
+    freePreview: bool(),
+    contentRef: nullableStr(),
+  },
+);
+const learnLessonView = obj(
+  [...learnLesson.required, "locked", "completed"],
+  {
+    ...learnLesson.properties,
+    contentRef: nullableStr({
+      description: "Null while locked (not enrolled and not a free preview), even if a reference exists.",
+    }),
+    locked: bool(), completed: bool(),
+  },
+);
+const learnEnrollment = obj(
+  [...Object.keys(learnBase), "status", "courseId", "learnerId",
+   "completedLessonIds", "xp", "streakDays", "lastActivityDate",
+   "bestQuizPercent", "quizPassed", "completedAt"],
+  {
+    ...learnBase,
+    status: { type: "string", enum: ["active", "completed", "dropped"] },
+    courseId: str(), learnerId: str(),
+    completedLessonIds: { type: "array", items: str() },
+    xp: int({ minimum: 0 }), streakDays: int({ minimum: 0 }),
+    lastActivityDate: { type: ["string", "null"], format: "date" },
+    bestQuizPercent: { type: ["integer", "null"], minimum: 0, maximum: 100 },
+    quizPassed: bool(), completedAt: nullableDateTime(),
+  },
+);
+const learnProgress = obj(
+  ["enrollmentId", "courseId", "status", "totalLessons", "completedLessons",
+   "percent", "xp", "streakDays", "bestQuizPercent", "quizPassed", "nextLessonId"],
+  {
+    enrollmentId: str(), courseId: str(),
+    status: { type: "string", enum: ["active", "completed", "dropped"] },
+    totalLessons: int({ minimum: 0 }), completedLessons: int({ minimum: 0 }),
+    percent: int({ minimum: 0, maximum: 100 }),
+    xp: int({ minimum: 0 }), streakDays: int({ minimum: 0 }),
+    bestQuizPercent: { type: ["integer", "null"], minimum: 0, maximum: 100 },
+    quizPassed: bool(), nextLessonId: nullableStr(),
+  },
+);
+const learnPage = (item) => obj(["items", "total", "limit", "offset"], {
+  items: { type: "array", items: item },
+  total: int({ minimum: 0 }),
+  limit: int({ minimum: 1, maximum: 100 }),
+  offset: int({ minimum: 0 }),
+});
+const learnPageParams = [
+  queryParam("limit", { type: "string" },
+    "Page size, read with Number() (default 20); a non-integer or a value outside 1-100 is 400 VALIDATION, never clamped."),
+  queryParam("offset", { type: "string" },
+    "Page offset, read with Number() (default 0); a non-integer or negative value is 400 VALIDATION."),
+];
+const learnSlugField = str({
+  minLength: 3, maxLength: 80, pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+  description:
+    "Trimmed and lowercased server-side before the 3-80 kebab-case " +
+    "check; reserved names (admin, api, courses, student, ...) are 400 VALIDATION.",
+});
+const learnCourseFields = {
+  titleBn: str({ minLength: 1, maxLength: 200, description: "Trimmed, non-empty, <= 200 chars." }),
+  titleEn: str({ minLength: 1, maxLength: 200, description: "Trimmed, non-empty, <= 200 chars." }),
+  descriptionBn: {
+    type: ["string", "null"], maxLength: 5000,
+    description: "Absent or null becomes \"\"; otherwise trimmed, non-empty, <= 5000 chars.",
+  },
+  descriptionEn: {
+    type: ["string", "null"], maxLength: 5000,
+    description: "Absent or null becomes \"\"; otherwise trimmed, non-empty, <= 5000 chars.",
+  },
+  level: {
+    type: "string", enum: ["beginner", "intermediate", "advanced", "all"],
+    description: "Absent defaults to \"all\" on create; null is 400 VALIDATION, not a default.",
+  },
+  priceMinor: int({
+    minimum: 0, maximum: 1000000000,
+    description: "Integer minor units, 0 = free; absent defaults to 0 on create, null is refused.",
+  }),
+  currency: str({
+    pattern: "^[A-Z]{3}$",
+    description: "Uppercase 3-letter code; absent defaults to \"BDT\" on create, lowercase/null is refused.",
+  }),
+  sequential: bool({ description: "Absent defaults to true on create; a non-boolean is refused, never coerced." }),
+  passPercent: int({
+    minimum: 0, maximum: 100,
+    description: "Absent defaults to 60 on create; null is refused.",
+  }),
+  prerequisiteCourseIds: {
+    type: ["array", "null"], items: str({ minLength: 1 }), maxItems: 20,
+    description:
+      "Absent or null means []; at most 20 non-blank ids, duplicates " +
+      "are 400 VALIDATION and an unknown/other-tenant id is 404 NOT_FOUND.",
+  },
+};
+
+const coursesCourse = obj(
+  ["id", "slug", "title", "description", "instructorId", "status",
+   "priceMinor", "currency", "level", "language", "maxEnrolments",
+   "enrolmentOpensAt", "enrolmentClosesAt", "accessDurationDays",
+   "certificateEnabled", "sequential", "prerequisiteCourseIds",
+   "createdAt", "updatedAt", "publishedAt"],
+  {
+    id: str(), slug: str(), title: str(), description: nullableStr(),
+    instructorId: str(),
+    status: { type: "string", enum: ["draft", "published", "archived"] },
+    priceMinor: int({ minimum: 0, maximum: MAX_SAFE }),
+    currency: nullableStr({ pattern: "^[A-Z]{3}$", description: "Null exactly when the course is free." }),
+    level: nullableStr(), language: nullableStr(),
+    maxEnrolments: { type: ["integer", "null"], minimum: 1 },
+    enrolmentOpensAt: nullableDateTime(), enrolmentClosesAt: nullableDateTime(),
+    accessDurationDays: { type: ["integer", "null"], minimum: 1, maximum: 36500 },
+    certificateEnabled: bool(), sequential: bool(),
+    prerequisiteCourseIds: { type: "array", items: str() },
+    createdAt: dateTime(), updatedAt: dateTime(), publishedAt: nullableDateTime(),
+    duplicateDelivery: {
+      type: "boolean", const: true,
+      description: "Present only when publish/enrol replayed an already-done state instead of changing anything.",
+    },
+  },
+);
+const coursesLesson = obj(
+  ["id", "courseId", "title", "position", "type", "required", "preview",
+   "status", "durationSeconds", "contentRef", "passScorePercent",
+   "createdAt", "updatedAt"],
+  {
+    id: str(), courseId: str(), title: str(),
+    position: int({ minimum: 1, maximum: MAX_SAFE }),
+    type: { type: "string", enum: ["video", "text", "quiz", "file", "live"] },
+    required: bool(), preview: bool(),
+    status: { type: "string", enum: ["draft", "published"] },
+    durationSeconds: { type: ["integer", "null"], minimum: 1, maximum: 604800 },
+    contentRef: nullableStr(),
+    passScorePercent: { type: ["number", "null"], minimum: 0, maximum: 100 },
+    createdAt: dateTime(), updatedAt: dateTime(),
+  },
+);
+const coursesLessonView = obj(
+  [...coursesLesson.required, "locked"],
+  {
+    ...coursesLesson.properties,
+    contentRef: nullableStr({
+      description: "Null while locked (no active/completed enrolment and not a preview lesson).",
+    }),
+    locked: bool(),
+  },
+);
+const coursesEnrolment = obj(
+  ["id", "courseId", "learnerId", "status", "priceMinorSnapshot",
+   "currencySnapshot", "paymentId", "enrolledAt", "expiresAt",
+   "completedAt", "suspendedReason", "createdAt", "updatedAt"],
+  {
+    id: str(), courseId: str(), learnerId: str(),
+    status: {
+      type: "string",
+      enum: ["pending_payment", "active", "suspended", "completed", "expired", "cancelled"],
+    },
+    priceMinorSnapshot: int({ minimum: 0, maximum: MAX_SAFE }),
+    currencySnapshot: nullableStr({ pattern: "^[A-Z]{3}$" }),
+    paymentId: nullableStr(),
+    enrolledAt: nullableDateTime(), expiresAt: nullableDateTime(),
+    completedAt: nullableDateTime(), suspendedReason: nullableStr(),
+    createdAt: dateTime(), updatedAt: dateTime(),
+    duplicateDelivery: {
+      type: "boolean", const: true,
+      description: "Present only when an existing active/completed/pending enrolment was returned unchanged.",
+    },
+  },
+);
+const coursesOptText = (maxLength, description) => ({
+  type: ["string", "null"], maxLength,
+  description: description ??
+    `Absent or null becomes null; a string is stored as sent (not trimmed, empty allowed), <= ${maxLength} chars.`,
+});
+const coursesCourseFields = {
+  title: str({ minLength: 1, maxLength: 200, description: "Trimmed, non-empty, <= 200 chars." }),
+  description: coursesOptText(5000),
+  priceMinor: int({
+    minimum: 0, maximum: MAX_SAFE,
+    description:
+      "Safe integer minor units, 0 = free; absent defaults to 0 on " +
+      "create. A float/negative/non-number is 400 INVALID_PRICE " +
+      "(unmapped code, so the route's default 400), never rounded.",
+  }),
+  currency: {
+    type: ["string", "null"], pattern: "^[A-Z]{3}$",
+    description:
+      "Required uppercase ISO code when priceMinor > 0; a free course " +
+      "must send null or omit it — carrying a currency at price 0 is " +
+      "400 INVALID_CURRENCY. Lowercase is refused, never uppercased.",
+  },
+  level: coursesOptText(50, "Free text (no enum in this module); absent/null becomes null, <= 50 chars, stored untrimmed."),
+  language: coursesOptText(20, "Free text; absent/null becomes null, <= 20 chars, stored untrimmed."),
+  maxEnrolments: {
+    type: ["integer", "null"], minimum: 1, maximum: MAX_SAFE,
+    description: "Absent or null means unlimited; otherwise a positive safe integer.",
+  },
+  enrolmentOpensAt: {
+    type: ["string", "null"], format: "date-time",
+    description: "Absent/null means no opening bound; a parseable date-time is normalised to ISO, unparseable is 400.",
+  },
+  enrolmentClosesAt: {
+    type: ["string", "null"], format: "date-time",
+    description: "Absent/null means no closing bound; must be after enrolmentOpensAt when both are set.",
+  },
+  accessDurationDays: {
+    type: ["integer", "null"], minimum: 1, maximum: 36500,
+    description: "Absent or null means access does not expire.",
+  },
+  certificateEnabled: {
+    description:
+      "Coerced with Boolean(value): any truthy JSON value enables, " +
+      "absent defaults to true on create. Not type-checked.",
+  },
+  sequential: {
+    description:
+      "Coerced with Boolean(value): any truthy JSON value enables, " +
+      "absent defaults to false on create. Not type-checked.",
+  },
+};
+
+const bookTocEntry = obj(["id", "title", "order", "chars", "preview", "locked"], {
+  id: str(), title: str(), order: int({ minimum: 0 }),
+  chars: int({ minimum: 0 }), preview: bool(), locked: bool(),
+});
+const bookMetaProps = {
+  id: str(), title: str(), subtitle: nullableStr(), author: str(),
+  description: str(), category: nullableStr(), language: nullableStr(),
+  tags: { type: "array", items: str() },
+  isbn13: nullableStr({ pattern: "^97[89][0-9]{10}$" }),
+  priceMinor: int({ minimum: 0 }),
+  currency: nullableStr({ pattern: "^[A-Z]{3}$" }),
+  status: { type: "string", enum: ["draft", "published", "archived"] },
+  visibility: { type: "string", enum: ["public", "tenant"] },
+  tenantId: nullableStr(),
+  previewChapters: int({ minimum: 0, maximum: 2000 }),
+  chapterCount: int({ minimum: 0 }), totalChars: int({ minimum: 0 }),
+  createdAt: dateTime(), updatedAt: dateTime(),
+  access: obj(["canReadFull", "reason", "entitlementExpiresAt"], {
+    canReadFull: bool(),
+    reason: { type: "string", enum: ["owner", "free", "entitlement", "preview", "locked", "not_published", "tenant_mismatch"] },
+    entitlementExpiresAt: nullableDateTime(),
+  }),
+};
+const bookMeta = obj(Object.keys(bookMetaProps), bookMetaProps);
+const bookDetail = obj(
+  [...Object.keys(bookMetaProps), "toc"],
+  {
+    ...bookMetaProps,
+    toc: {
+      type: "array", items: bookTocEntry,
+      description: "Table of contents only — chapter bodies are never in metadata, locked or not.",
+    },
+  },
+);
+const bookProgress = obj(
+  ["userId", "bookId", "chapterId", "positionChars", "currentPercent",
+   "furthestPercent", "completed", "completedAt", "readingSeconds",
+   "startedAt", "lastReadAt"],
+  {
+    userId: str(), bookId: str(), chapterId: str(),
+    positionChars: int({ minimum: 0 }),
+    currentPercent: { type: "number", minimum: 0, maximum: 100 },
+    furthestPercent: { type: "number", minimum: 0, maximum: 100 },
+    completed: bool({ description: "True once furthestPercent reaches 98." }),
+    completedAt: nullableDateTime(),
+    readingSeconds: int({ minimum: 0 }),
+    startedAt: dateTime(), lastReadAt: dateTime(),
+  },
+);
+const bookBookmark = obj(
+  ["id", "userId", "bookId", "chapterId", "positionChars", "note", "label", "createdAt"],
+  {
+    id: str(), userId: str(), bookId: str(), chapterId: str(),
+    positionChars: int({ minimum: 0 }),
+    note: nullableStr(), label: nullableStr(), createdAt: dateTime(),
+    duplicate: {
+      type: "boolean",
+      description: "On create only: true when the same chapter+position bookmark already existed and was returned unchanged (still 201).",
+    },
+  },
+);
+const bookEntitlement = obj(
+  ["id", "userId", "bookId", "source", "sourceRef", "expiresAt",
+   "grantedAt", "grantedBy", "revokedAt", "revokeReason", "active"],
+  {
+    id: str(), userId: str(), bookId: str(),
+    source: { type: "string", enum: ["purchase", "subscription", "admin_grant", "promo"] },
+    sourceRef: nullableStr(), expiresAt: nullableDateTime(),
+    grantedAt: dateTime(), grantedBy: str(),
+    revokedAt: nullableDateTime(), revokeReason: nullableStr(),
+    active: bool({ description: "Computed at read time: not revoked and not expired." }),
+  },
+);
+const bookFields = {
+  title: str({ minLength: 1, maxLength: 300, description: "Trimmed, non-empty, <= 300 chars." }),
+  author: str({ minLength: 1, maxLength: 200, description: "Trimmed, non-empty, <= 200 chars." }),
+  subtitle: {
+    type: ["string", "null"],
+    description: "Null clears it; otherwise a non-empty string, trimmed. No length cap in the service.",
+  },
+  description: str({
+    maxLength: 10000,
+    description: "Stored as sent (empty allowed, not trimmed), <= 10000 chars; absent defaults to \"\" on create, null is refused.",
+  }),
+  category: {
+    type: ["string", "null"],
+    description: "Null clears it; otherwise a non-empty string, trimmed. No length cap in the service.",
+  },
+  language: {
+    type: ["string", "null"],
+    description: "Null clears it; otherwise a non-empty string, trimmed. No length cap in the service.",
+  },
+  tags: {
+    type: "array", items: str({ minLength: 1 }), maxItems: 30,
+    description: "At most 30 non-empty strings; stored trimmed, lowercased and de-duplicated.",
+  },
+  isbn13: {
+    type: ["string", "null"],
+    description:
+      "Null clears it; otherwise a checksum-valid ISBN-13 (hyphens/" +
+      "spaces are stripped before storing), invalid checksum is 400 INVALID_BOOK.",
+  },
+  priceMinor: int({
+    minimum: 0,
+    description: "Integer minor units, 0 = free; absent defaults to 0 on create. A paid book requires currency.",
+  }),
+  currency: {
+    type: ["string", "null"], pattern: "^[A-Z]{3}$",
+    description: "Uppercase ISO code or null; required when priceMinor > 0 (a free book may still carry one).",
+  },
+  status: {
+    type: "string", enum: ["draft", "published", "archived"],
+    description: "Absent defaults to \"draft\" on create; a book may be created directly as published.",
+  },
+  visibility: {
+    type: "string", enum: ["public", "tenant"],
+    description:
+      "Absent defaults to \"public\"; \"tenant\" binds the book to the " +
+      "session-bound tenant and is 400 when there is none. The tenant " +
+      "is forced from the session — a body tenantId is ignored.",
+  },
+  previewChapters: int({
+    minimum: 0, maximum: 2000,
+    description: "Leading chapters readable without entitlement; absent defaults to 1 on create.",
+  }),
+};
+const bookChapterInput = {
+  id: str({
+    minLength: 1,
+    description:
+      "Optional client-chosen chapter id; a non-empty string is used " +
+      "as sent (duplicate in the book is 409 CONFLICT), absent/empty/" +
+      "non-string is ignored and an id is generated.",
+  }),
+  title: str({ minLength: 1, maxLength: 300, description: "Trimmed, non-empty, <= 300 chars." }),
+  body: str({
+    maxLength: 500000,
+    description: "Chapter text stored as sent (empty string allowed), <= 500000 chars.",
+  }),
+  order: int({
+    minimum: 0,
+    description: "Reading-order key; absent appends after existing chapters, null is refused.",
+  }),
+};
+
+const shopPhysicalProps = Object.fromEntries(
+  ["shippingAddress", "shippingMethod", "shippingMinor", "weightGrams",
+   "dimensions", "inventoryLocation", "deliveryAddress", "courier",
+   "trackingNumber"].map((name) => [name, {
+    description:
+      "Digital-only shop: a non-null value is forwarded precisely so " +
+      "the service rejects it with 400 PHYSICAL_GOODS_FORBIDDEN; " +
+      "absent or null is ignored.",
+  }]),
+);
+const shopShopProps = {
+  id: str(), name: str(), slug: str(), description: nullableStr(),
+  status: { type: "string", enum: ["active", "suspended", "closed"] },
+  createdAt: dateTime(), updatedAt: dateTime(),
+};
+const shopPublicShop = obj(Object.keys(shopShopProps), shopShopProps);
+const shopOwnShop = obj(
+  [...Object.keys(shopShopProps), "ownerId", "suspendedReason"],
+  { ...shopShopProps, ownerId: str(), suspendedReason: nullableStr() },
+);
+const shopProductProps = {
+  id: str(), shopId: str(), title: str(), description: nullableStr(),
+  kind: {
+    type: "string",
+    enum: ["ebook", "course", "software", "template", "audio", "video",
+           "document", "dataset", "license", "other_digital"],
+  },
+  deliveryType: { type: "string", enum: ["download", "access_grant", "license_key"] },
+  priceMinor: int({ minimum: 0, maximum: MAX_SAFE }),
+  currency: str({ pattern: "^[A-Z]{3}$" }),
+  status: { type: "string", enum: ["draft", "published", "paused", "archived", "suspended"] },
+  saleStartsAt: nullableDateTime(), saleEndsAt: nullableDateTime(),
+  createdAt: dateTime(), updatedAt: dateTime(),
+};
+const shopPublicProduct = obj(Object.keys(shopProductProps), {
+  ...shopProductProps,
+  description: nullableStr({
+    description: "Public view: assetRef, licenseStock, reservedStock and sellerId are stripped, never sent.",
+  }),
+});
+const shopOwnProduct = obj(
+  [...Object.keys(shopProductProps), "sellerId", "assetRef", "licenseStock", "reservedStock"],
+  {
+    ...shopProductProps,
+    sellerId: str(), assetRef: nullableStr(),
+    licenseStock: {
+      type: ["integer", "null"], minimum: 0,
+      description: "Null means unlimited; otherwise units remaining.",
+    },
+    reservedStock: int({ minimum: 0, description: "Units held by unpaid checkouts." }),
+  },
+);
+const shopOrderItem = obj(
+  ["productId", "title", "kind", "deliveryType", "qty", "unitPriceMinor", "lineMinor"],
+  {
+    productId: str(), title: str(),
+    kind: shopProductProps.kind, deliveryType: shopProductProps.deliveryType,
+    qty: int({ minimum: 1 }), unitPriceMinor: int({ minimum: 0 }),
+    lineMinor: int({ minimum: 0 }),
+    assetRef: nullableStr({
+      description:
+        "Present only once the buyer may see the goods (delivered/" +
+        "completed/partially_refunded/disputed, or the seller/ops " +
+        "view); stripped from a buyer's pre-delivery order.",
+    }),
+  },
+);
+const shopOrder = obj(
+  ["id", "shopId", "sellerId", "buyerId", "items", "currency", "totalMinor",
+   "refundedMinor", "status", "escrow", "paidAt", "deliveredAt",
+   "buyerConfirmedAt", "dispute", "expiresAt", "createdAt", "updatedAt"],
+  {
+    id: str(), shopId: str(), sellerId: str(), buyerId: str(),
+    items: { type: "array", items: shopOrderItem, minItems: 1 },
+    currency: str({ pattern: "^[A-Z]{3}$" }),
+    totalMinor: int({ minimum: 0 }), refundedMinor: int({ minimum: 0 }),
+    status: {
+      type: "string",
+      enum: ["pending_payment", "paid_escrow", "delivered", "completed",
+             "disputed", "cancelled", "refunded", "partially_refunded"],
+    },
+    escrow: obj(
+      ["status", "grossMinor", "feeMinor", "sellerNetMinor", "heldMinor",
+       "releasedMinor", "refundedMinor", "releaseDueAt", "releasedAt"],
+      {
+        status: {
+          type: "string",
+          enum: ["none", "held", "frozen_dispute", "released", "refunded", "partially_refunded"],
+        },
+        grossMinor: int({ minimum: 0 }), feeMinor: int({ minimum: 0 }),
+        sellerNetMinor: int({ minimum: 0 }), heldMinor: int({ minimum: 0 }),
+        releasedMinor: int({ minimum: 0 }), refundedMinor: int({ minimum: 0 }),
+        releaseDueAt: nullableDateTime(), releasedAt: nullableDateTime(),
+      },
+    ),
+    paymentRef: nullableStr({
+      description: "Deleted from the seller's view; the buyer/ops view carries it (null until paid).",
+    }),
+    paidAt: nullableDateTime(), deliveredAt: nullableDateTime(),
+    buyerConfirmedAt: nullableDateTime(),
+    dispute: {
+      type: ["object", "null"],
+      required: ["reason", "openedAt", "openedBy", "resolution", "resolvedAt", "resolvedBy"],
+      properties: {
+        reason: str(), openedAt: dateTime(), openedBy: str(),
+        resolution: nullableStr(), resolvedAt: nullableDateTime(),
+        resolvedBy: nullableStr(),
+      },
+      additionalProperties: false,
+    },
+    expiresAt: dateTime(), createdAt: dateTime(), updatedAt: dateTime(),
+    duplicateDelivery: {
+      type: "boolean", const: true,
+      description: "On checkout only: present when the idempotency key replayed the original order (still 201).",
+    },
+  },
+);
+const shopSaleDate = (name) => ({
+  type: ["string", "number", "null"],
+  description:
+    `Absent or null means no bound; otherwise parsed with new Date() ` +
+    `(so any value Date accepts, incl. a JSON number, is coerced) and ` +
+    `normalised to ISO. Unparseable is 400 VALIDATION; ${name} must ` +
+    "keep saleStartsAt before saleEndsAt.",
+});
+
 
 export const CORE_SCHEMA_OVERRIDES = Object.freeze({
   "POST /api/v1/auth/register": registerOverride,
@@ -3769,7 +4350,7 @@ export const CORE_SCHEMA_OVERRIDES = Object.freeze({
             enabled: bool(),
             start: str({ pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }),
             end: str({ pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }),
-            utcOffsetMinutes: int({ maximum: 840, description: "Integer in [-720, 840]." }),
+            utcOffsetMinutes: int({ minimum: -720, maximum: 840 }),
           },
           description:
             "Partial merge over the current quiet hours; the merged " +
@@ -3955,6 +4536,880 @@ export const CORE_SCHEMA_OVERRIDES = Object.freeze({
       "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate."),
       "404": err("404 NOT_FOUND — unknown id, or another tenant's notification."),
       "409": err("409 NOT_CANCELLABLE — no queued/no_provider delivery remains (already delivered/suppressed/failed/cancelled)."),
+    },
+  },
+
+  // ---- learning core (Wave 25) -------------------------------------------
+  "POST /api/v1/learning/courses": {
+    summary: "Create a draft course in the bound tenant (teacher/admin)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["slug", "titleBn", "titleEn"],
+      properties: { slug: learnSlugField, ...learnCourseFields },
+    }, "Only the named fields are read; unknown fields are ignored. " +
+       "The course is always created as draft, owned by the caller."),
+    responses: {
+      "201": ok("The created draft course.", learnCourse),
+      "400": err("400 VALIDATION — slug/title/description/level/price/currency/sequential/passPercent/prerequisite bound violated."),
+      "403": err("403 PERMISSION_DENIED (tenant gate / not a tenant member) or FORBIDDEN (learner/guardian role cannot create)."),
+      "404": err("404 NOT_FOUND — a prerequisiteCourseIds entry is unknown or in another tenant."),
+      "409": err("409 CONFLICT — a non-archived course with this slug already exists in the tenant."),
+      "503": err("503 MODULE_DISABLED — learning kill switch is off."),
+    },
+  },
+  "GET /api/v1/learning/courses": {
+    summary: "List courses visible to the caller in the bound tenant",
+    parameters: [
+      ...learnPageParams,
+      queryParam("status", { type: "string", enum: ["draft", "in_review", "published", "archived"] },
+        "Exact status filter; an unknown value is 400 VALIDATION. Archived courses are never listed, so status=archived returns an empty page."),
+      queryParam("level", { type: "string", enum: ["beginner", "intermediate", "advanced", "all"] },
+        "Level filter; courses at level \"all\" match every level. An unknown value is 400 VALIDATION."),
+      queryParam("q", { type: "string" },
+        "Case-insensitive substring over titleEn/titleBn/slug (trimmed); blank means no search."),
+    ],
+    responses: {
+      "200": ok("A page of courses; learners/guardians see published only, teachers also their own drafts, admins all non-archived.", learnPage(learnCourse)),
+      "400": err("400 VALIDATION — limit/offset/status/level invalid (see parameters)."),
+      "403": err("403 PERMISSION_DENIED — tenant gate / not a tenant member."),
+      "503": err("503 MODULE_DISABLED — learning kill switch is off."),
+    },
+  },
+  "GET /api/v1/learning/courses/:id": {
+    summary: "Get one course by id or slug",
+    responses: {
+      "200": ok("The course. The path value is tried as an id first, then as a non-archived slug.", learnCourse),
+      "403": err("403 PERMISSION_DENIED — tenant gate / not a tenant member."),
+      "404": err("404 NOT_FOUND — unknown id/slug, another tenant's course, or an unpublished course the caller does not own (indistinguishable)."),
+      "503": err("503 MODULE_DISABLED — learning kill switch is off."),
+    },
+  },
+  "PATCH /api/v1/learning/courses/:id": {
+    summary: "Update a course (owner teacher or admin, optimistic version)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["expectedVersionNo"],
+      properties: {
+        expectedVersionNo: int({
+          minimum: 1, maximum: MAX_SAFE,
+          description: "The versionNo the caller read; a stale value is 409 CONFLICT, never a silent overwrite.",
+        }),
+        ...learnCourseFields,
+      },
+    }, "Partial: only named fields change. slug is not editable and " +
+       "is ignored if sent, as are unknown fields. An archived course " +
+       "cannot be edited (409 INVALID_TRANSITION)."),
+    responses: {
+      "200": ok("The updated course with versionNo incremented.", learnCourse),
+      "400": err("400 VALIDATION — a sent field violates its bound, or the course is its own prerequisite."),
+      "403": err("403 PERMISSION_DENIED (tenant gate) or FORBIDDEN (not the owner/admin)."),
+      "404": err("404 NOT_FOUND — unknown/other-tenant course or prerequisite id."),
+      "409": err("409 CONFLICT (stale expectedVersionNo) or INVALID_TRANSITION (archived course)."),
+      "503": err("503 MODULE_DISABLED — learning kill switch is off."),
+    },
+  },
+  "POST /api/v1/learning/courses/:id/transition": {
+    summary: "Move a course through draft/in_review/published/archived",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["to"],
+      properties: {
+        to: {
+          type: "string", enum: ["draft", "in_review", "published", "archived"],
+          description:
+            "draft -> in_review|archived, in_review -> published|draft|" +
+            "archived, published -> archived, archived is terminal. " +
+            "Sending the current status is an idempotent no-op (200). " +
+            "Publishing needs at least one active lesson and every " +
+            "prerequisite published (else 400 VALIDATION).",
+        },
+      },
+    }, "Only `to` is read; unknown fields are ignored. A missing or " +
+       "unknown `to` is not a 400 — it fails the state machine as " +
+       "409 INVALID_TRANSITION."),
+    responses: {
+      "200": ok("The course in its new (or unchanged, on a same-status no-op) status.", learnCourse),
+      "400": err("400 VALIDATION — publish gate: no active lesson, or a prerequisite is not published."),
+      "403": err("403 PERMISSION_DENIED (tenant.resource.publish gate) or FORBIDDEN (not the owner/admin)."),
+      "404": err("404 NOT_FOUND — unknown/other-tenant course or prerequisite."),
+      "409": err("409 INVALID_TRANSITION — the move is not allowed from the current status (including a missing/unknown `to`)."),
+      "503": err("503 MODULE_DISABLED — learning kill switch is off."),
+    },
+  },
+  "POST /api/v1/learning/courses/:id/lessons": {
+    summary: "Add a lesson to a course (owner teacher or admin)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["slug", "titleBn", "titleEn"],
+      properties: {
+        slug: learnSlugField,
+        titleBn: learnCourseFields.titleBn,
+        titleEn: learnCourseFields.titleEn,
+        kind: {
+          type: "string",
+          enum: ["video", "text", "audio", "exercise", "live_recording"],
+          description: "Absent defaults to \"text\"; null is refused.",
+        },
+        position: int({
+          minimum: 1, maximum: 10000,
+          description: "Absent appends after the active lessons; a position already used is 409 CONFLICT.",
+        }),
+        durationSec: int({
+          minimum: 0, maximum: 86400,
+          description: "Absent defaults to 0; null is refused.",
+        }),
+        freePreview: bool({ description: "Absent defaults to false; a non-boolean is refused, never coerced." }),
+        contentRef: {
+          type: ["string", "null"], maxLength: 500,
+          description: "Files-module reference; absent or null means none, otherwise trimmed non-empty <= 500 chars.",
+        },
+      },
+    }, "Only the named fields are read; unknown fields are ignored."),
+    responses: {
+      "201": ok("The created active lesson.", learnLesson),
+      "400": err("400 VALIDATION — slug/title/kind/position/durationSec/freePreview/contentRef bound violated."),
+      "403": err("403 PERMISSION_DENIED (tenant gate) or FORBIDDEN (not the owner/admin)."),
+      "404": err("404 NOT_FOUND — unknown/other-tenant course."),
+      "409": err("409 CONFLICT (slug or position already used in the course) or INVALID_TRANSITION (archived course)."),
+      "503": err("503 MODULE_DISABLED — learning kill switch is off."),
+    },
+  },
+  "GET /api/v1/learning/courses/:id/lessons": {
+    summary: "List a course's active lessons with lock/completion flags",
+    responses: {
+      "200": ok("Active lessons in position order (a bare array, not a page). contentRef is null while locked.", {
+        type: "array", items: learnLessonView,
+      }),
+      "403": err("403 PERMISSION_DENIED — tenant gate / not a tenant member."),
+      "404": err("404 NOT_FOUND — unknown/other-tenant course, or an unpublished course the caller does not own."),
+      "503": err("503 MODULE_DISABLED — learning kill switch is off."),
+    },
+  },
+  "POST /api/v1/learning/courses/:id/enroll": {
+    summary: "Enrol the caller in a published course",
+    parameters: [{
+      name: "Idempotency-Key", in: "header", required: false,
+      description:
+        "Optional here (unlike money writes): when sent, 8-200 chars " +
+        "after trimming, and the body idempotencyKey wins over the " +
+        "header. Same key + same course replays the original result; " +
+        "same key + different course is 409 CONFLICT.",
+      schema: { type: "string", minLength: 8, maxLength: 200 },
+    }],
+    requestBody: jsonBody({
+      type: "object",
+      properties: {
+        idempotencyKey: str({
+          minLength: 8, maxLength: 200,
+          description: "Optional; trimmed length 8-200. A null/non-string value is 400 VALIDATION, not ignored.",
+        }),
+      },
+    }, "Only idempotencyKey is read. Re-enrolling while active/" +
+       "completed returns the existing enrollment unchanged (still " +
+       "201); a dropped enrollment is reactivated in place."),
+    responses: {
+      "201": ok("The caller's enrollment (new, reactivated, or the existing one unchanged).", learnEnrollment),
+      "400": err("400 VALIDATION — idempotency key outside 8-200 chars."),
+      "402": err("402 PAYMENT_REQUIRED — priced course and no verified entitlement from the payments side; this module never marks anything paid itself."),
+      "403": err("403 PERMISSION_DENIED (tenant gate) or FORBIDDEN (guardian role cannot enrol)."),
+      "404": err("404 NOT_FOUND — unknown/other-tenant course, or the course is not published."),
+      "409": err("409 CONFLICT — idempotency key reused for a different course."),
+      "422": err("422 PREREQUISITE_NOT_MET — a prerequisite course is not completed by the caller."),
+      "503": err("503 MODULE_DISABLED — learning kill switch is off."),
+    },
+  },
+  "GET /api/v1/learning/my-enrollments": {
+    summary: "List the caller's enrollments in the bound tenant",
+    parameters: learnPageParams,
+    responses: {
+      "200": ok("A page of the caller's own enrollments, oldest first.", learnPage(learnEnrollment)),
+      "400": err("400 VALIDATION — limit/offset invalid (see parameters)."),
+      "403": err("403 PERMISSION_DENIED — tenant gate / not a tenant member."),
+      "503": err("503 MODULE_DISABLED — learning kill switch is off."),
+    },
+  },
+  "GET /api/v1/learning/enrollments/:id/progress": {
+    summary: "Progress view for one enrollment",
+    responses: {
+      "200": ok("Counts/percent derived from active lessons and completed ids; nextLessonId is the first incomplete active lesson or null.", learnProgress),
+      "403": err("403 PERMISSION_DENIED — tenant gate / not a tenant member."),
+      "404": err("404 NOT_FOUND — unknown/other-tenant enrollment, or another learner's (indistinguishable; admins may read any in the tenant)."),
+      "503": err("503 MODULE_DISABLED — learning kill switch is off."),
+    },
+  },
+  "POST /api/v1/learning/enrollments/:id/lessons/:lessonId/complete": {
+    summary: "Mark a lesson complete for the caller's enrollment",
+    requestBody: jsonBody({
+      type: "object",
+      properties: {
+        activityDate: str({
+          format: "date", pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          description:
+            "Learner-local YYYY-MM-DD (real calendar date, at most one " +
+            "day ahead of UTC); absent defaults to today UTC, null is " +
+            "400 VALIDATION. Drives the streak calculation.",
+        }),
+      },
+    }, "Only activityDate is read. Completing an already-completed " +
+       "lesson is an idempotent no-op (no double XP)."),
+    responses: {
+      "200": ok("The progress view after completion (+10 XP on first completion; may auto-complete the enrollment).", learnProgress),
+      "400": err("400 VALIDATION — activityDate malformed, not a real date, or too far in the future."),
+      "403": err("403 PERMISSION_DENIED (tenant gate) or FORBIDDEN (not the enrollment's learner, incl. admins recording for others)."),
+      "404": err("404 NOT_FOUND — unknown/other-tenant enrollment or lesson, or the lesson is archived/not in this course."),
+      "409": err("409 INVALID_TRANSITION — a dropped enrollment cannot record progress."),
+      "422": err("422 PREREQUISITE_NOT_MET — sequential course and an earlier lesson is incomplete."),
+      "503": err("503 MODULE_DISABLED — learning kill switch is off."),
+    },
+  },
+
+  // ---- courses core (Wave 25) --------------------------------------------
+  "GET /api/v1/courses": {
+    summary: "Public catalog: published courses only",
+    responses: {
+      "200": ok("Every published course (no paging, no query parameters are read).", obj(["courses"], {
+        courses: { type: "array", items: coursesCourse },
+      })),
+    },
+  },
+  "GET /api/v1/courses/by-slug/:slug": {
+    summary: "Public course detail by slug (published only)",
+    responses: {
+      "200": ok("The published course.", coursesCourse),
+      "404": err("404 COURSE_NOT_FOUND — unknown slug, or the course is draft/archived (indistinguishable)."),
+    },
+  },
+  "GET /api/v1/courses/mine": {
+    summary: "Courses the caller instructs (all statuses)",
+    responses: {
+      "200": ok("The caller's own courses; no query parameters are read.", obj(["courses"], {
+        courses: { type: "array", items: coursesCourse },
+      })),
+    },
+  },
+  "GET /api/v1/courses/my-enrolments": {
+    summary: "The caller's enrolments",
+    responses: {
+      "200": ok("The caller's enrolments in every status (expiry refreshed lazily); no query parameters are read.", obj(["enrolments"], {
+        enrolments: { type: "array", items: coursesEnrolment },
+      })),
+    },
+  },
+  "POST /api/v1/courses": {
+    summary: "Create a draft course as the caller (instructor)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["slug", "title"],
+      properties: {
+        slug: str({
+          maxLength: 120, pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+          description:
+            "Lowercase kebab-case, <= 120 chars, checked exactly as " +
+            "sent — no trimming or lowercasing in this module.",
+        }),
+        ...coursesCourseFields,
+        prerequisiteCourseIds: {
+          type: "array", items: str({ minLength: 1, maxLength: 200 }),
+          description:
+            "Absent defaults to []; duplicates are de-duplicated, an " +
+            "unknown id is 404 COURSE_NOT_FOUND, a non-array is 400. " +
+            "Create-only: PATCH ignores this field.",
+        },
+      },
+    }, "Only the named fields are read; actor-naming fields " +
+       "(instructorId, actorId, isAdmin) and unknowns are ignored."),
+    responses: {
+      "201": ok("The created draft course.", coursesCourse),
+      "400": err("400 VALIDATION_FAILED / INVALID_PRICE / INVALID_CURRENCY — slug/title/price/currency/date bound violated, closes not after opens, or a free course carrying a currency."),
+      "404": err("404 COURSE_NOT_FOUND — a prerequisiteCourseIds entry does not exist."),
+      "409": err("409 SLUG_TAKEN — the slug is already in use (any status)."),
+      "503": err("503 MODULE_DISABLED — courses kill switch is off."),
+    },
+  },
+  "GET /api/v1/courses/:id": {
+    summary: "Get one course (unpublished: instructor/admin only)",
+    responses: {
+      "200": ok("The course.", coursesCourse),
+      "404": err("404 COURSE_NOT_FOUND — unknown id, or a draft/archived course the caller does not instruct (indistinguishable)."),
+    },
+  },
+  "PATCH /api/v1/courses/:id": {
+    summary: "Update a course (instructor or platform moderator)",
+    requestBody: jsonBody({
+      type: "object",
+      properties: { ...coursesCourseFields },
+    }, "Partial: only named fields change, an empty object is a " +
+       "no-op that still bumps updatedAt. slug and " +
+       "prerequisiteCourseIds are not picked by the handler and are " +
+       "silently ignored, as are unknown fields. Existing enrolments " +
+       "keep their price snapshot."),
+    responses: {
+      "200": ok("The updated course.", coursesCourse),
+      "400": err("400 VALIDATION_FAILED / INVALID_PRICE / INVALID_CURRENCY — a sent field violates its bound (incl. price set to 0 without currency: null)."),
+      "403": err("403 FORBIDDEN — not the instructor and not a platform moderator."),
+      "404": err("404 COURSE_NOT_FOUND — unknown id."),
+      "409": err("409 COURSE_ARCHIVED — an archived course cannot be edited."),
+      "503": err("503 MODULE_DISABLED — courses kill switch is off."),
+    },
+  },
+  "POST /api/v1/courses/:id/publish": {
+    summary: "Publish a draft course (instructor or moderator)",
+    requestBody: jsonBody({ type: "object", properties: {} },
+      "No body fields are read. Publishing an already-published " +
+      "course returns it with duplicateDelivery: true."),
+    responses: {
+      "200": ok("The published course (duplicateDelivery only on a replay).", coursesCourse),
+      "403": err("403 FORBIDDEN — not the instructor and not a platform moderator."),
+      "404": err("404 COURSE_NOT_FOUND — unknown id."),
+      "409": err("409 COURSE_ARCHIVED — an archived course cannot be re-published."),
+      "422": err("422 COURSE_NOT_READY — no published lessons, or none of them required."),
+      "503": err("503 MODULE_DISABLED — publishing kill switch is off."),
+    },
+  },
+  "POST /api/v1/courses/:id/lessons": {
+    summary: "Add a draft lesson to a course (instructor or moderator)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["title", "position"],
+      properties: {
+        title: str({ minLength: 1, maxLength: 200, description: "Trimmed, non-empty, <= 200 chars." }),
+        position: int({
+          minimum: 1, maximum: MAX_SAFE,
+          description: "Positive safe integer; a position already used in the course is 409 POSITION_TAKEN.",
+        }),
+        type: {
+          type: "string", enum: ["video", "text", "quiz", "file", "live"],
+          description: "Absent defaults to \"video\"; null is refused.",
+        },
+        required: {
+          description: "Coerced with Boolean(value); absent defaults to true. Not type-checked.",
+        },
+        preview: {
+          description: "Coerced with Boolean(value); absent defaults to false. Not type-checked.",
+        },
+        durationSeconds: {
+          type: ["integer", "null"], minimum: 1, maximum: 604800,
+          description: "Absent or null means unknown; otherwise a positive integer <= 7 days.",
+        },
+        contentRef: coursesOptText(2000),
+        passScorePercent: {
+          type: ["number", "null"], minimum: 0, maximum: 100,
+          description: "Absent or null means none; a quiz lesson needs one before it can publish.",
+        },
+      },
+    }, "Only the named fields are read; unknown fields are ignored."),
+    responses: {
+      "201": ok("The created draft lesson.", coursesLesson),
+      "400": err("400 VALIDATION_FAILED — title/position/type/duration/contentRef/passScore bound violated."),
+      "403": err("403 FORBIDDEN — not the instructor and not a platform moderator."),
+      "404": err("404 COURSE_NOT_FOUND — unknown course id."),
+      "409": err("409 POSITION_TAKEN (position in use) or COURSE_ARCHIVED (cannot add lessons)."),
+      "503": err("503 MODULE_DISABLED — courses kill switch is off."),
+    },
+  },
+  "GET /api/v1/courses/:id/lessons": {
+    summary: "List a course's lessons with the paid gate applied",
+    parameters: [
+      queryParam("includeDrafts", { type: "string", enum: ["true", "false"] },
+        "Only the exact string \"true\" includes draft lessons (instructor/moderator only, else 403); every other value is treated as false, never an error."),
+    ],
+    responses: {
+      "200": ok("Lessons in position order; contentRef is null and locked true without access or preview.", obj(["lessons"], {
+        lessons: { type: "array", items: coursesLessonView },
+      })),
+      "403": err("403 FORBIDDEN — includeDrafts=true from a non-instructor."),
+      "404": err("404 COURSE_NOT_FOUND — unknown id, or an unpublished course the caller does not instruct."),
+    },
+  },
+  "POST /api/v1/courses/:id/enrol": {
+    summary: "Enrol the caller (free: active, paid: pending_payment)",
+    requestBody: jsonBody({ type: "object", properties: {} },
+      "No body fields are read — the learner is the session account. " +
+      "A paid course enrols as pending_payment and grants nothing " +
+      "until payment is verified elsewhere; this route never marks " +
+      "anything paid. Re-enrolling while active/completed/" +
+      "pending_payment returns the existing enrolment with " +
+      "duplicateDelivery: true (still 201)."),
+    responses: {
+      "201": ok("The enrolment with its price snapshot.", coursesEnrolment),
+      "400": err("400 VALIDATION_FAILED — the instructor cannot enrol in their own course."),
+      "404": err("404 COURSE_NOT_FOUND — unknown course id."),
+      "409": err("409 ENROLMENT_BLOCKED — an existing enrolment is suspended/expired and must be resolved first."),
+      "422": err("422 COURSE_NOT_PUBLISHED / ENROLMENT_NOT_OPEN / ENROLMENT_CLOSED / COURSE_FULL / PREREQUISITE_NOT_MET."),
+      "503": err("503 MODULE_DISABLED — enrolment kill switch is off."),
+    },
+  },
+
+  // ---- books core (Wave 25) ----------------------------------------------
+  "GET /api/v1/books": {
+    summary: "Public catalog: published public books, metadata only",
+    parameters: [
+      queryParam("q", { type: "string" },
+        "Case-insensitive substring over title/author/description/tags (trimmed)."),
+      queryParam("category", { type: "string" }, "Exact category match; absent means no filter."),
+      queryParam("language", { type: "string" }, "Exact language match; absent means no filter."),
+      queryParam("author", { type: "string" }, "Exact author match; absent means no filter."),
+      queryParam("freeOnly", { type: "string", enum: ["true", "false"] },
+        "Only the exact string \"true\" filters to free books; every other value means no filter."),
+      queryParam("limit", { type: "string" },
+        "Read with Number() and truncated; non-numeric falls back to 20, the result is clamped to 1-100 (limit=0 also means 20). Never an error."),
+      queryParam("offset", { type: "string" },
+        "Read with Number() and truncated; non-numeric falls back to 0, negatives clamp to 0. Never an error."),
+      queryParam("sort", { type: "string", enum: ["newest", "title", "priceAsc", "priceDesc"] },
+        "Absent defaults to newest; any other value is 400 INVALID_QUERY."),
+    ],
+    responses: {
+      "200": ok("A page of book metadata (no toc, never chapter bodies) with the clamped limit/offset echoed.", obj(
+        ["total", "limit", "offset", "books"], {
+          total: int({ minimum: 0 }), limit: int({ minimum: 1, maximum: 100 }),
+          offset: int({ minimum: 0 }),
+          books: { type: "array", items: bookMeta },
+        })),
+      "400": err("400 INVALID_QUERY — sort outside newest|title|priceAsc|priceDesc."),
+      "503": err("503 BOOKS_DISABLED — books kill switch is off."),
+    },
+  },
+  "GET /api/v1/books/library": {
+    summary: "The caller's shelf: entitled, saved and in-progress books",
+    responses: {
+      "200": ok("Union of entitled/saved/in-progress books with honest flags; book is null when it is no longer visible.", obj(["library"], {
+        library: {
+          type: "array",
+          items: obj(["bookId", "book", "entitled", "saved", "progress", "bookmarkCount"], {
+            bookId: str(),
+            book: { anyOf: [bookMeta, { type: "null" }] },
+            entitled: bool(), saved: bool(),
+            progress: { anyOf: [bookProgress, { type: "null" }] },
+            bookmarkCount: int({ minimum: 0 }),
+          }),
+        },
+      })),
+      "503": err("503 BOOKS_DISABLED — books kill switch is off."),
+    },
+  },
+  "GET /api/v1/books/continue-reading": {
+    summary: "The caller's in-progress books, most recently read first",
+    parameters: [
+      queryParam("includeCompleted", { type: "string", enum: ["true", "false"] },
+        "Only the exact string \"true\" includes finished books; every other value excludes them."),
+      queryParam("limit", { type: "string" },
+        "Read with Number() and truncated; non-numeric falls back to 20, clamped to 1-100. Never an error."),
+    ],
+    responses: {
+      "200": ok("Progress rows with book title/author and an availability flag.", obj(["items"], {
+        items: {
+          type: "array",
+          items: obj(
+            [...bookProgress.required, "bookTitle", "author", "available"],
+            {
+              ...bookProgress.properties,
+              bookTitle: nullableStr(), author: nullableStr(),
+              available: bool({ description: "False when the book is no longer visible to the caller." }),
+            },
+          ),
+        },
+      })),
+      "503": err("503 BOOKS_DISABLED — books kill switch is off."),
+    },
+  },
+  "GET /api/v1/books/bookmarks": {
+    summary: "The caller's bookmarks, optionally for one book",
+    parameters: [
+      queryParam("bookId", { type: "string" },
+        "Exact book filter; absent means bookmarks across all books."),
+    ],
+    responses: {
+      "200": ok("The caller's bookmarks, oldest first (no duplicate flag on reads).", obj(["bookmarks"], {
+        bookmarks: { type: "array", items: bookBookmark },
+      })),
+      "503": err("503 BOOKS_DISABLED — books kill switch is off."),
+    },
+  },
+  "POST /api/v1/books/bookmarks": {
+    summary: "Bookmark a position in a readable chapter",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["bookId", "chapterId"],
+      properties: {
+        bookId: str({ minLength: 1 }),
+        chapterId: str({ minLength: 1 }),
+        positionChars: int({
+          minimum: 0,
+          description: "Character offset within the chapter body; absent defaults to 0, null or beyond the body is 400 INVALID_BOOKMARK.",
+        }),
+        note: {
+          type: ["string", "null"], maxLength: 1000,
+          description: "Absent or null means none; a string (empty allowed) <= 1000 chars.",
+        },
+        label: {
+          type: ["string", "null"], maxLength: 1000,
+          description: "Absent or null means none; a string (empty allowed) <= 1000 chars.",
+        },
+      },
+    }, "Only the named fields are read. Re-bookmarking the same " +
+       "chapter+position returns the existing bookmark with " +
+       "duplicate: true (still 201)."),
+    responses: {
+      "201": ok("The bookmark (duplicate flag says whether it already existed).", bookBookmark),
+      "400": err("400 INVALID_BOOKMARK — positionChars outside the chapter, or note/label over 1000 chars."),
+      "402": err("402 PAYMENT_REQUIRED — the chapter is locked for the caller."),
+      "404": err("404 NOT_FOUND — unknown/invisible book or unknown chapter."),
+      "422": err("422 LIMIT_EXCEEDED — 500 bookmarks already on this book."),
+      "503": err("503 BOOKS_DISABLED — books kill switch is off."),
+    },
+  },
+  "GET /api/v1/books/my-entitlements": {
+    summary: "The caller's book entitlements",
+    responses: {
+      "200": ok("Every entitlement row for the caller, incl. revoked/expired, with the computed active flag.", obj(["entitlements"], {
+        entitlements: { type: "array", items: bookEntitlement },
+      })),
+    },
+  },
+  "POST /api/v1/books": {
+    summary: "Create a book owned by the caller, optionally with chapters",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["title", "author"],
+      properties: {
+        id: str({
+          minLength: 1,
+          description:
+            "Optional client-chosen book id; a non-empty string is used " +
+            "as sent (duplicate is 409 CONFLICT), absent/empty/non-string " +
+            "is ignored and an id is generated.",
+        }),
+        ...bookFields,
+        chapters: {
+          type: "array", maxItems: 2000,
+          items: {
+            type: "object", required: ["title", "body"],
+            properties: { ...bookChapterInput },
+          },
+          description:
+            "Optional initial chapters (same rules as adding one); a " +
+            "non-array chapters value is ignored, not an error.",
+        },
+      },
+    }, "Only the named fields are read; owner/tenant/paid fields are " +
+       "forced from the session or ignored, never taken from the body."),
+    responses: {
+      "201": ok("The created book with access flags and toc (no chapter bodies).", bookDetail),
+      "400": err("400 INVALID_BOOK — a field/chapter bound violated, paid book without currency, or tenant visibility without a bound tenant."),
+      "409": err("409 CONFLICT — the client-chosen book id or a chapter id already exists."),
+      "503": err("503 BOOKS_DISABLED — books kill switch is off."),
+    },
+  },
+  "GET /api/v1/books/:id": {
+    summary: "Book detail with toc and the caller's access flags",
+    responses: {
+      "200": ok("Metadata + toc; chapter bodies are never included.", bookDetail),
+      "404": err("404 NOT_FOUND — unknown book, a draft/archived book the caller does not own, or another tenant's tenant-visible book (indistinguishable)."),
+      "503": err("503 BOOKS_DISABLED — books kill switch is off."),
+    },
+  },
+  "PATCH /api/v1/books/:id": {
+    summary: "Update a book (owner only)",
+    requestBody: jsonBody({
+      type: "object",
+      properties: { ...bookFields },
+    }, "Partial: only named fields change; id/ownerId/tenantId/" +
+       "chapters are not picked by the handler and are silently " +
+       "ignored. Price/status changes never revoke entitlements."),
+    responses: {
+      "200": ok("The updated book with access flags and toc.", bookDetail),
+      "400": err("400 INVALID_BOOK — a sent field violates its bound, or the result is a paid book without currency / tenant visibility without a tenant."),
+      "403": err("403 FORBIDDEN — only the book owner may do this."),
+      "404": err("404 NOT_FOUND — unknown book id."),
+      "503": err("503 BOOKS_DISABLED — books kill switch is off."),
+    },
+  },
+  "POST /api/v1/books/:id/chapters": {
+    summary: "Add a chapter to a book (owner only)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["title", "body"],
+      properties: { ...bookChapterInput },
+    }, "Only the named fields are read; unknown fields are ignored."),
+    responses: {
+      "201": ok("The chapter summary (the body is not echoed back).", obj(
+        ["id", "title", "order", "chars"], {
+          id: str(), title: str(), order: int({ minimum: 0 }),
+          chars: int({ minimum: 0 }),
+        })),
+      "400": err("400 INVALID_BOOK — title/body/order bound violated, or the book already has 2000 chapters."),
+      "403": err("403 FORBIDDEN — only the book owner may do this."),
+      "404": err("404 NOT_FOUND — unknown book id."),
+      "409": err("409 CONFLICT — the client-chosen chapter id already exists in the book."),
+      "503": err("503 BOOKS_DISABLED — books kill switch is off."),
+    },
+  },
+  "GET /api/v1/books/:id/chapters/:chapterId": {
+    summary: "Read one chapter (paid gate enforced)",
+    responses: {
+      "200": ok("The chapter body with reading-order neighbours; returned only for the owner, a free book, a preview chapter or a live entitlement.", obj(
+        ["bookId", "chapterId", "title", "body", "index", "chapterCount",
+         "accessReason", "previousChapterId", "nextChapterId"], {
+          bookId: str(), chapterId: str(), title: str(), body: str(),
+          index: int({ minimum: 0 }), chapterCount: int({ minimum: 1 }),
+          accessReason: { type: "string", enum: ["owner", "free", "entitlement", "preview"] },
+          previousChapterId: nullableStr(), nextChapterId: nullableStr(),
+        })),
+      "402": err("402 PAYMENT_REQUIRED — locked chapter; details carry bookId/priceMinor/currency/previewChapters."),
+      "404": err("404 NOT_FOUND — unknown/invisible book or unknown chapter."),
+      "503": err("503 BOOKS_DISABLED — books kill switch is off."),
+    },
+  },
+
+  // ---- shop core (Wave 25) -----------------------------------------------
+  "GET /api/v1/shop/shops": {
+    summary: "Public catalog: active shops, redacted",
+    responses: {
+      "200": ok("Active shops without ownerId/suspendedReason; no paging, no query parameters are read.", obj(["shops"], {
+        shops: { type: "array", items: shopPublicShop },
+      })),
+    },
+  },
+  "GET /api/v1/shop/shops/:id": {
+    summary: "Public shop detail (active only, redacted)",
+    responses: {
+      "200": ok("The active shop without ownerId/suspendedReason.", shopPublicShop),
+      "404": err("404 NOT_FOUND — unknown id, or the shop is suspended/closed (indistinguishable)."),
+    },
+  },
+  "GET /api/v1/shop/products": {
+    summary: "Public catalog: published products of active shops, redacted",
+    parameters: [
+      queryParam("shopId", { type: "string" }, "Exact shop filter; absent means all active shops."),
+      queryParam("kind", { type: "string" },
+        "Exact kind filter; an unknown kind simply matches nothing (empty list), never an error."),
+    ],
+    responses: {
+      "200": ok("Published products without assetRef/licenseStock/reservedStock/sellerId; no paging.", obj(["products"], {
+        products: { type: "array", items: shopPublicProduct },
+      })),
+    },
+  },
+  "GET /api/v1/shop/products/:id": {
+    summary: "Public product detail (published, active shop, redacted)",
+    responses: {
+      "200": ok("The published product without assetRef/stock/seller internals.", shopPublicProduct),
+      "404": err("404 NOT_FOUND — unknown id, unpublished product, or its shop is not active (indistinguishable)."),
+    },
+  },
+  "POST /api/v1/shop/shops": {
+    summary: "Create a shop owned by the caller",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["name", "slug"],
+      properties: {
+        name: str({ minLength: 2, maxLength: 100, description: "Trimmed, 2-100 chars." }),
+        slug: str({
+          minLength: 3, maxLength: 60, pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+          description: "Trimmed and lowercased server-side before the 3-60 kebab-case check.",
+        }),
+        description: {
+          type: ["string", "null"], minLength: 1, maxLength: 1000,
+          description: "Absent or null means none; otherwise trimmed non-empty <= 1000 chars.",
+        },
+        ...shopPhysicalProps,
+      },
+    }, "Only the named fields are read; owner-naming fields and " +
+       "unknowns are ignored, physical-goods fields are rejected (below)."),
+    responses: {
+      "201": ok("The created active shop, including ownerId (own view).", shopOwnShop),
+      "400": err("400 VALIDATION (name/slug/description bound) or PHYSICAL_GOODS_FORBIDDEN (a non-null physical-goods field)."),
+      "409": err("409 SLUG_TAKEN — a non-closed shop already uses this slug."),
+      "503": err("503 MODULE_DISABLED — shop-creation kill switch is off."),
+    },
+  },
+  "GET /api/v1/shop/my-shops": {
+    summary: "Shops the caller owns (all statuses, own view)",
+    responses: {
+      "200": ok("The caller's shops including ownerId/suspendedReason; no query parameters are read.", obj(["shops"], {
+        shops: { type: "array", items: shopOwnShop },
+      })),
+    },
+  },
+  "POST /api/v1/shop/shops/:id/products": {
+    summary: "Add a draft digital product to the caller's shop",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["title", "kind", "priceMinor", "currency"],
+      properties: {
+        title: str({ minLength: 2, maxLength: 160, description: "Trimmed, 2-160 chars." }),
+        description: {
+          type: ["string", "null"], minLength: 1, maxLength: 5000,
+          description: "Absent or null means none; otherwise trimmed non-empty <= 5000 chars.",
+        },
+        kind: shopProductProps.kind,
+        deliveryType: {
+          type: ["string", "null"],
+          enum: ["download", "access_grant", "license_key", null],
+          description:
+            "Absent or null defaults to license_key for kind=license, " +
+            "otherwise download.",
+        },
+        assetRef: {
+          type: ["string", "null"], minLength: 1, maxLength: 512,
+          description:
+            "Opaque asset reference (the paid goods). Required for " +
+            "download/access_grant; optional for license_key (keys are " +
+            "generated). Trimmed, <= 512 chars.",
+        },
+        priceMinor: int({
+          minimum: 0, maximum: MAX_SAFE,
+          description: "Safe integer minor units, 0 = free; floats are refused, never rounded.",
+        }),
+        currency: str({
+          minLength: 3, maxLength: 3,
+          description:
+            "Trimmed and uppercased server-side, then must be a " +
+            "3-letter ISO code — lowercase is coerced here, unlike " +
+            "the courses/books modules.",
+        }),
+        licenseStock: {
+          type: ["integer", "null"], minimum: 0, maximum: MAX_SAFE,
+          description: "Absent or null means unlimited; otherwise units available.",
+        },
+        saleStartsAt: shopSaleDate("saleStartsAt"),
+        saleEndsAt: shopSaleDate("saleEndsAt"),
+        ...shopPhysicalProps,
+      },
+    }, "Only the named fields are read; seller-naming fields and " +
+       "unknowns are ignored, physical-goods fields are rejected."),
+    responses: {
+      "201": ok("The created draft product, including assetRef/stock (own view).", shopOwnProduct),
+      "400": err("400 VALIDATION (title/kind/deliveryType/assetRef/price/currency/stock/sale-window bound) or PHYSICAL_GOODS_FORBIDDEN."),
+      "403": err("403 FORBIDDEN — the caller does not own this shop."),
+      "404": err("404 NOT_FOUND — unknown shop id."),
+      "409": err("409 INVALID_STATE — the shop is not active and cannot take products."),
+      "422": err("422 LIMIT_EXCEEDED — the shop already has the maximum non-archived products (default 1000)."),
+      "503": err("503 MODULE_DISABLED — publishing kill switch is off."),
+    },
+  },
+  "PATCH /api/v1/shop/products/:id": {
+    summary: "Update a product (shop owner only)",
+    requestBody: jsonBody({
+      type: "object",
+      properties: {
+        title: str({ minLength: 2, maxLength: 160, description: "Trimmed, 2-160 chars." }),
+        description: {
+          type: ["string", "null"], minLength: 1, maxLength: 5000,
+          description: "Null clears it; otherwise trimmed non-empty <= 5000 chars.",
+        },
+        priceMinor: int({ minimum: 0, maximum: MAX_SAFE }),
+        assetRef: str({
+          minLength: 1, maxLength: 512,
+          description: "Trimmed non-empty; cannot be nulled through PATCH (null is 400 VALIDATION).",
+        }),
+        licenseStock: {
+          type: ["integer", "null"], minimum: 0, maximum: MAX_SAFE,
+          description: "Null means unlimited.",
+        },
+        saleStartsAt: shopSaleDate("saleStartsAt"),
+        saleEndsAt: shopSaleDate("saleEndsAt"),
+        ...shopPhysicalProps,
+      },
+    }, "Partial: only named fields change. kind/currency/deliveryType " +
+       "are immutable and not picked by the handler, so sending them " +
+       "is silently ignored; physical-goods fields are rejected."),
+    responses: {
+      "200": ok("The updated product (own view).", shopOwnProduct),
+      "400": err("400 VALIDATION (a sent field violates its bound, incl. sale window) or PHYSICAL_GOODS_FORBIDDEN."),
+      "403": err("403 FORBIDDEN — the caller does not own the product's shop."),
+      "404": err("404 NOT_FOUND — unknown product id."),
+      "409": err("409 INVALID_STATE — an archived/suspended product cannot be edited."),
+      "503": err("503 MODULE_DISABLED — publishing kill switch is off."),
+    },
+  },
+  "POST /api/v1/shop/products/:id/publish": {
+    summary: "Publish a draft/paused product (shop owner only)",
+    requestBody: jsonBody({ type: "object", properties: {} },
+      "No body fields are read. Unlike courses, re-publishing an " +
+      "already-published product is 409 INVALID_STATE, not a replay."),
+    responses: {
+      "200": ok("The published product (own view).", shopOwnProduct),
+      "403": err("403 FORBIDDEN — the caller does not own the product's shop."),
+      "404": err("404 NOT_FOUND — unknown product id."),
+      "409": err("409 INVALID_STATE — product not draft/paused, or its shop is not active."),
+      "503": err("503 MODULE_DISABLED — publishing kill switch is off."),
+    },
+  },
+  "POST /api/v1/shop/checkouts": {
+    summary: "Create an unpaid checkout order (one shop, one currency)",
+    parameters: [{
+      name: "Idempotency-Key", in: "header", required: false,
+      description:
+        "Alternative to the body's idempotencyKey (a string body " +
+        "value wins); one of the two is required, 8-128 chars after trimming.",
+      schema: { type: "string", minLength: 8, maxLength: 128 },
+    }],
+    requestBody: jsonBody({
+      type: "object",
+      required: ["items"],
+      properties: {
+        idempotencyKey: str({
+          minLength: 8, maxLength: 128,
+          description:
+            "Required here or via the Idempotency-Key header. Same " +
+            "key + same items replays the original order with " +
+            "duplicateDelivery: true; same key + different items is " +
+            "409 IDEMPOTENCY_CONFLICT.",
+        }),
+        items: {
+          type: "array", minItems: 1, maxItems: 50,
+          items: {
+            type: "object", required: ["productId"],
+            properties: {
+              productId: str({ minLength: 1, maxLength: 128, description: "Trimmed, <= 128 chars." }),
+              qty: {
+                type: ["integer", "null"], minimum: 1, maximum: 100,
+                description:
+                  "Absent or null defaults to 1; duplicate productIds " +
+                  "are merged (merged qty over the per-item cap is " +
+                  "422 LIMIT_EXCEEDED). Caps are the default limits " +
+                  "(50 items, qty 100) and are host-configurable.",
+              },
+              ...shopPhysicalProps,
+            },
+          },
+          description: "All items must belong to one shop and share one currency; multi-shop carts must be split by the client.",
+        },
+        ...shopPhysicalProps,
+      },
+    }, "Only idempotencyKey/items (and forwarded physical-goods " +
+       "fields, rejected below) are read; buyer-naming fields are " +
+       "ignored. The order is pending_payment with price snapshots " +
+       "and reserved stock — nothing is paid or delivered by this call."),
+    responses: {
+      "201": ok("The pending_payment order; item assetRefs are stripped from the buyer's pre-delivery view.", shopOrder),
+      "400": err("400 VALIDATION (key/items/qty bound, mixed shop/currency, total overflow) or PHYSICAL_GOODS_FORBIDDEN."),
+      "403": err("403 SELF_PURCHASE_FORBIDDEN — the seller cannot buy their own product."),
+      "404": err("404 NOT_FOUND — an items[].productId does not exist."),
+      "409": err("409 IDEMPOTENCY_CONFLICT (key reused with different items), INVALID_STATE (product/shop not purchasable or sale window closed) or OUT_OF_STOCK (license stock)."),
+      "422": err("422 LIMIT_EXCEEDED — too many items or merged qty over the cap (default limits)."),
+      "503": err("503 MODULE_DISABLED — checkout kill switch is off."),
+    },
+  },
+  "GET /api/v1/shop/my-orders": {
+    summary: "The caller's orders as buyer (or seller with ?as=seller)",
+    parameters: [
+      queryParam("as", { type: "string", enum: ["seller"] },
+        "Only the exact value \"seller\" lists orders sold by the caller; absent or any other value lists orders bought by the caller, never an error."),
+    ],
+    responses: {
+      "200": ok("Orders in the caller's view: buyer pre-delivery items carry no assetRef, the seller view carries no paymentRef. Unpaid checkouts past expiry read as cancelled.", obj(["orders"], {
+        orders: { type: "array", items: shopOrder },
+      })),
+    },
+  },
+  "GET /api/v1/shop/orders/:id": {
+    summary: "Get one order (buyer, seller or ops)",
+    responses: {
+      "200": ok("The order in the caller's view (assetRef/paymentRef redaction as on my-orders).", shopOrder),
+      "403": err("403 FORBIDDEN — only the buyer, seller or ops can view this order."),
+      "404": err("404 NOT_FOUND — unknown order id."),
     },
   },
 });

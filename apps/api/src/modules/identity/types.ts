@@ -815,10 +815,17 @@ export interface LoginEvent {
  * config versions and keeps acceptance records in process memory
  * (placeholder honestly true); the wired server always injects one.
  */
+/** SEC-36: placeholder consent is named, never dressed as the real thing. */
+export type TermsConsentKind = "placeholder-consent" | "terms-consent";
+
 export interface TermsVersionRecord {
   version: string;
   status: "draft" | "effective" | "retired";
   contentRef: string | null;
+  /** SHA-256 pin of the approved text; null while placeholder. */
+  contentHash: string | null;
+  /** True once actual content verified against contentHash. */
+  contentVerified: boolean;
   placeholder: boolean;
   effectiveFrom: string | null;
 }
@@ -829,10 +836,20 @@ export interface TermsAcceptanceRecord {
   acceptedAt: string;
   source: string;
   placeholder: boolean;
+  consentKind: TermsConsentKind;
+  /** Exact text hash consented to; null for placeholder-consent. */
+  contentHash: string | null;
 }
 
 export interface TermsRegistryPort {
   currentVersion(): TermsVersionRecord | null;
+  getVersion?(version: string): TermsVersionRecord | null;
+  readiness?(): {
+    ok: boolean; state: string; version: string | null;
+    placeholder: boolean; consentKind: TermsConsentKind;
+    contentRef: string | null; contentHash: string | null;
+    reason: string | null;
+  };
   acceptedVersions(at?: string): string[];
   identityTermsConfig(at?: string): {
     currentTermsVersion: string;

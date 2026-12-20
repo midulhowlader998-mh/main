@@ -36,8 +36,10 @@
  *       pg.appAdapter / pg.withAppTenant(tenantId, fn), which sets
  *       SET LOCAL ROLE main_app AND app.tenant_id in one
  *       transaction so RLS policies scope every row. Wave 24:
- *       pilot tenant-scoped modules (chat/exam/notifications)
- *       route their tenant reads/writes through it via
+ *       app-path tenant-scoped modules (Wave 24 pilot chat/exam/
+ *       notifications; Wave 25 + audit/files/institution/language/
+ *       learning/support — every non-money tenant module) route
+ *       their tenant reads/writes through it via
  *       createTenantModuleAdapter below; every other module stays
  *       on the service path for a counted reason
  *       (docs/db/APP-PATH-MODULES.md) and readiness names both
@@ -409,18 +411,28 @@ export function createRoleScopedAdapter(base, role) {
 }
 
 /**
- * Wave 24 — tenant-scoped module adapter: the per-module routing
+ * Wave 24/25 — tenant-scoped module adapter: the per-module routing
  * decision between the app path and the service path.
  *
- * Pilot modules (chat/exam/notifications, chosen in
- * postgres-wiring.js POSTGRES_APP_PATH_MODULES) have exactly two
- * kinds of SQL in their postgres-store:
+ * App-path modules (chosen in postgres-wiring.js
+ * POSTGRES_APP_PATH_MODULES; Wave 25 audited every non-money
+ * tenant module) have exactly two kinds of SQL in their
+ * postgres-store:
  *  - tenant operations, always through db.withTenant(tenantId, fn)
  *    with a tenant_id filter in SQL (hydrate reads and every
  *    write-through mutation), and
  *  - platform operations through plain db.query (kill-switch
- *    load/flip), which their migrations make deny-all or read-only
- *    for main_app — those MUST stay on the BYPASSRLS service path.
+ *    load/flip, platform audit rows with tenant_id NULL,
+ *    pre-context reads like learning's certificate-serial lookup),
+ *    which their migrations make deny-all or read-only for
+ *    main_app — those MUST stay on the BYPASSRLS service path.
+ *    Audit is the one module whose service-only operations
+ *    (retention purge, legal-hold set/release: UPDATE/DELETE are
+ *    revoked from main_app) also arrive through withTenant, so
+ *    tenant-persistence additionally routes those two store
+ *    methods to a service-path store via routeServiceMethods
+ *    below — the whole purge transaction stays atomic on
+ *    main_service, never split statement-by-statement.
  *
  * So withTenant() routes to the app adapter (SET LOCAL ROLE
  * main_app + app.tenant_id, RLS binds every row) and refuses an
@@ -428,8 +440,8 @@ export function createRoleScopedAdapter(base, role) {
  * query()/transaction() — the platform surface — route to the
  * service adapter. The boundary is only sound for a module whose
  * store really splits SQL that way; postgres-wiring therefore
- * applies this adapter to the audited pilot list only, and the
- * fake-pool tests assert every pilot tenant-table statement was
+ * applies this adapter to the audited app-path list only, and the
+ * fake-pool tests assert every app-path tenant-table statement was
  * issued under main_app with the right tenant context and every
  * kill-switch statement under main_service. A module whose store
  * issues tenant SQL through plain query() must NOT be added here.
@@ -494,6 +506,46 @@ export function createTenantModuleAdapter({
 }
 
 /**
+ * Wave 25 — method-level service routing for a tenant store whose
+ * service-only operations share the withTenant surface with its
+ * tenant operations (audit: purgePrefix + setLegalHold need
+ * UPDATE/DELETE that the platform migration revokes from
+ * main_app, while append/read are exactly what main_app is for).
+ * The adapter above cannot tell those calls apart — both arrive
+ * as withTenant(tenantId, fn) — and splitting a purge
+ * transaction across connections would break its atomicity
+ * (advisory lock + hold check + DELETE + anchor must commit
+ * together). So tenant-persistence builds the store twice (app
+ * adapter + service adapter) and this proxy dispatches the named
+ * methods, whole, to the service store; everything else goes to
+ * the app store. Roles off never constructs the proxy: the single
+ * store on the login/service connection is the old behaviour.
+ */
+export function routeServiceMethods(appStore, serviceStore, methods) {
+  if (!appStore || !serviceStore || !Array.isArray(methods) ||
+      methods.length === 0) {
+    throw new TypeError(
+      "routeServiceMethods needs appStore, serviceStore and a " +
+      "non-empty methods list");
+  }
+  const serviceMethods = new Set(methods);
+  for (const method of serviceMethods) {
+    if (typeof serviceStore[method] !== "function" ||
+        typeof appStore[method] !== "function") {
+      throw new TypeError(
+        `routeServiceMethods: ${method} must exist on both stores`);
+    }
+  }
+  return new Proxy(appStore, {
+    get(target, prop) {
+      const owner = serviceMethods.has(prop) ? serviceStore : target;
+      const value = Reflect.get(owner, prop, owner);
+      return typeof value === "function" ? value.bind(owner) : value;
+    },
+  });
+}
+
+/**
  * The honest readiness shape for platform/roles state. ok only when
  * the platform migration is applied (tracked), both roles have the
  * exact attributes, AND runtime role selection is on and was probed
@@ -537,7 +589,7 @@ export function databaseRolesReadiness({ config, assessed, probed,
       serviceRole: SERVICE_ROLE,
       appRole: APP_ROLE,
       separateServiceLogin,
-      // Wave 24 counted routing: pilot modules actually routed
+      // Wave 24/25 counted routing: app-path modules actually routed
       // (caller-injected ones excluded by the wiring), the rest
       // named as service-path. Roles off routes nothing.
       appPathModules: config.runtimeRoles ? [...appPathModules] : [],
@@ -546,13 +598,13 @@ export function databaseRolesReadiness({ config, assessed, probed,
         ? "not available (roles off); every module runs on the " +
           "login/service path"
         : appPathModules.length
-          ? `pilot modules [${appPathModules.join(", ")}] tenant ` +
+          ? `app-path modules [${appPathModules.join(", ")}] tenant ` +
             `reads/writes via ${APP_ROLE} + app.tenant_id ` +
-            `(kill-switch platform ops stay ${SERVICE_ROLE}); ` +
+            `(platform/pre-context/purge ops stay ${SERVICE_ROLE}); ` +
             `${servicePathModules.length} modules still on the ` +
             `service path (docs/db/APP-PATH-MODULES.md)`
           : "available via withAppTenant; no module routed " +
-            "(pilot modules caller-injected or absent)",
+            "(app-path modules caller-injected or absent)",
     },
     roles: assessed
       ? { app: assessed.app, service: assessed.service } : null,

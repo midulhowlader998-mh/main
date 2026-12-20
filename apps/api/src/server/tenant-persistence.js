@@ -13,13 +13,23 @@
  * killSwitch, store, …) are honored in construction; a caller
  * killSwitch keeps its flags (toggles still write through).
  *
- * Wave 24: `dbForModule(module)` optionally supplies a per-module
- * adapter (postgres-wiring passes the tenant module adapter for
- * the app-path pilot — chat/exam/notifications — when runtime
- * roles are on, so their per-tenant hydrate reads and
- * write-through mutations run under main_app + app.tenant_id
- * while kill-switch platform ops stay on main_service). Modules
- * without an override get `db` exactly as before.
+ * Wave 24/25: `dbForModule(module)` optionally supplies a
+ * per-module adapter (postgres-wiring passes the tenant module
+ * adapter for the app-path modules — every non-money tenant
+ * module since Wave 25 — when runtime roles are on, so their
+ * per-tenant hydrate reads and write-through mutations run under
+ * main_app + app.tenant_id while platform ops (kill switches,
+ * tenant_id-NULL platform audit rows, pre-context reads) stay on
+ * main_service). Modules without an override get `db` exactly as
+ * before. Audit is the one split the adapter cannot express:
+ * purgePrefix/setLegalHold arrive through withTenant like tenant
+ * ops but need UPDATE/DELETE revoked from main_app, so when the
+ * audit adapter is the tenant module adapter (tenantPath set)
+ * those two methods dispatch whole to a second store on `db`
+ * (the service path) via routeServiceMethods — the purge
+ * transaction stays atomic on main_service. Roles off, `dbFor`
+ * returns `db` with no tenantPath and audit keeps the single
+ * store it always had.
  */
 import { randomBytes, randomUUID } from "node:crypto";
 import { PostgresWalletStore } from "../modules/wallet/postgres-store.ts";
@@ -64,6 +74,7 @@ import {
   attachFilesWriteThrough, attachAuditWriteThrough,
   attachLanguageWriteThrough,
 } from "./tenant-write-through.js";
+import { routeServiceMethods } from "./postgres-boot.js";
 
 function omit(obj, keys) {
   const out = { ...(obj ?? {}) };
@@ -272,7 +283,13 @@ export async function hydrateTenantModules(
   });
 
   await hydrate("audit", "auditDeps", deps.auditDeps?.service, async () => {
-    const pg = new PostgresAuditStore(dbFor("audit"));
+    const auditDb = dbFor("audit");
+    const pg = auditDb.tenantPath
+      ? routeServiceMethods(
+          new PostgresAuditStore(auditDb),
+          new PostgresAuditStore(db),
+          ["purgePrefix", "setLegalHold"])
+      : new PostgresAuditStore(auditDb);
     // tenantId/onError in auditDeps are the login-chain binding,
     // not AuditService options.
     const config = omit(deps.auditDeps, ["service", "tenantId", "onError"]);

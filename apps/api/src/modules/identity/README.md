@@ -112,8 +112,19 @@ are the authenticated status/accept pair. Today's `v1` is a
 **placeholder** (`placeholder: true`, `contentRef: null`) — no
 approved legal text exists yet, and acceptance records carry the
 flag so consent can never later be read as agreement to approved
-text. In database mode the registry hydrates from
-`platform_terms_versions/acceptances` (migration 0005 seeds v1) and
+text. SEC-36 (Wave 25): that consent is named
+`consentKind: "placeholder-consent"` on every path (register
+answer, acceptance record, `terms/me`, `terms/accept`), readiness
+fails its `terms` gate with the reason while a placeholder is
+effective, and a real version needs operator `contentRef` +
+SHA-256 `contentHash` with the actual content verifying against
+the pin before it can become effective (mismatch refuses, nothing
+changes). Placeholder acceptances never count toward a real
+version — `terms/me` reports `requiresReconsent` until the
+account accepts the real version itself. The legal text is the
+operator's to write; none is invented here. In database mode the
+registry hydrates from `platform_terms_versions/acceptances`
+(migration 0005 seeds v1, 0006 adds hash/consent-kind) and
 acceptances write through.
 
 **Contacts are claims until verified.** `POST /api/v1/identity/contacts`

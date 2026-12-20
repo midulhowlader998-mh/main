@@ -20,7 +20,11 @@ import type { DeliveryState } from "./types.ts";
  * hardened by the Security return cycle in section 7):
  * - Register and resend answer 202 with one acceptance shape for new and
  *   duplicate contacts alike: { accepted, emailVerified,
- *   verificationDelivery }. No accountId/handle ever leaves these routes,
+ *   verificationDelivery } plus, on register only, the terms consent
+ *   summary { version, placeholder, consentKind, contentHash } naming
+ *   placeholder consent as "placeholder-consent" (SEC-36; it describes
+ *   the public version consented to, identical fresh or duplicate).
+ *   No accountId/handle ever leaves these routes,
  *   so the response cannot reveal whether an email/phone already exists.
  *   Even if the core mistakenly throws IDENTITY_DUPLICATE/CONTACT_IN_USE,
  *   the register route converts it to the acceptance shape and the
@@ -363,7 +367,10 @@ export interface RegistrationService {
     locale?: unknown;
     termsAccepted: unknown;
     termsVersion: unknown;
-  }): Promise<{ verificationDelivery: DeliveryState }>;
+  }): Promise<{
+    verificationDelivery: DeliveryState;
+    terms: RegisterAcceptanceBody["terms"];
+  }>;
   verifyEmail(token: unknown): Promise<{ verified: true }>;
   resendVerification(
     email: unknown,
@@ -613,6 +620,16 @@ export interface AcceptanceBody {
   verificationDelivery: DeliveryState;
 }
 
+/** Register acceptance: same shape plus the named terms consent (SEC-36). */
+export interface RegisterAcceptanceBody extends AcceptanceBody {
+  terms: {
+    version: string;
+    placeholder: boolean;
+    consentKind: "placeholder-consent" | "terms-consent";
+    contentHash: string | null;
+  };
+}
+
 /**
  * Every DeliveryState the service may report (types.ts). "accepted" is the
  * existence-safe answer resend/recovery give when a mailer is configured:
@@ -651,6 +668,40 @@ function acceptanceBody(result: unknown): AcceptanceBody {
     verificationDelivery: deliveryState(
       record.verificationDelivery ?? record.delivery,
     ),
+  };
+}
+
+/**
+ * Register body: acceptance shape plus the terms consent summary,
+ * copied field-by-field and cross-checked (SEC-36) so a placeholder
+ * can never leave this route labelled as terms-consent, and a real
+ * version must carry its content hash. A missing/inconsistent
+ * summary is a contract breach, never papered over.
+ */
+function registerAcceptanceBody(result: unknown): RegisterAcceptanceBody {
+  const record = (result ?? {}) as Record<string, unknown>;
+  const terms = (record.terms ?? {}) as Record<string, unknown>;
+  const placeholder = terms.placeholder;
+  const consentKind = terms.consentKind;
+  const contentHash = terms.contentHash ?? null;
+  if (typeof terms.version !== "string" || !terms.version ||
+      typeof placeholder !== "boolean" ||
+      consentKind !== (placeholder ? "placeholder-consent" : "terms-consent") ||
+      (placeholder && contentHash !== null) ||
+      (!placeholder &&
+        (typeof contentHash !== "string" ||
+          !/^sha256:[0-9a-f]{64}$/.test(contentHash)))) {
+    throw new Error(
+      "identity service contract breach: missing/inconsistent terms consent summary",
+    );
+  }
+  return {
+    ...acceptanceBody(result),
+    terms: {
+      version: terms.version, placeholder,
+      consentKind: consentKind as RegisterAcceptanceBody["terms"]["consentKind"],
+      contentHash: contentHash as string | null,
+    },
   };
 }
 
@@ -768,7 +819,7 @@ export function identityRoutes(
     try {
       return {
         status: 202,
-        body: acceptanceBody(
+        body: registerAcceptanceBody(
           await registration.register({
             email: ctx.body.email,
             phone: ctx.body.phone,
@@ -796,7 +847,11 @@ export function identityRoutes(
             accepted: true,
             emailVerified: false,
             verificationDelivery: "accepted",
-          } satisfies AcceptanceBody,
+            terms: service.termsConsentSummary(
+              typeof ctx.body.termsVersion === "string"
+                ? ctx.body.termsVersion.trim()
+                : service.getCurrentTerms().version),
+          } satisfies RegisterAcceptanceBody,
         };
       }
       throw error;

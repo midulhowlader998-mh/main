@@ -47,7 +47,10 @@ export const OPENAPI_INFO = Object.freeze({
     "balance/top-up/payout/points and payout destinations, billing " +
     "checkout/payment-intent/subscription/invoices, payments " +
     "charge/refund/webhook, institution onboarding, exam attempt " +
-    "start/submit, fees invoices/collections) carry real body " +
+    "start/submit, fees invoices/collections, community, chat, " +
+    "support, notifications, and the learning/courses/books/shop " +
+    "core catalog, authoring, enrolment, reading and checkout " +
+    "routes) carry real body " +
     "schemas read from the handlers " +
     "(x-schema-status: documented); every other operation is " +
     "envelope-only — the route table does not carry body schemas, " +
@@ -194,11 +197,53 @@ function validateSchemaNode(node, where, fail) {
     }
   }
   if (node.not !== undefined) validateSchemaNode(node.not, `${where}.not`, fail);
-  for (const key of ["minLength", "maxLength", "minimum", "maximum", "minItems", "maxItems"]) {
+  if (node.additionalProperties !== undefined &&
+      typeof node.additionalProperties === "object" &&
+      node.additionalProperties !== null) {
+    validateSchemaNode(node.additionalProperties, `${where}.additionalProperties`, fail);
+  }
+  // Length/item/property counts are non-negative integers (JSON
+  // Schema); numeric bounds are any finite number — a negative
+  // minimum is legitimate (e.g. utcOffsetMinutes in [-720, 840])
+  // and must not be rejected just for its sign. In OpenAPI 3.1
+  // exclusiveMinimum/exclusiveMaximum are numbers, not booleans.
+  for (const key of ["minLength", "maxLength", "minItems", "maxItems",
+                     "minProperties", "maxProperties"]) {
     if (node[key] !== undefined &&
-        (typeof node[key] !== "number" || !Number.isFinite(node[key]) || node[key] < 0)) {
-      fail(`${where}: ${key} must be a non-negative number`);
+        (!Number.isInteger(node[key]) || node[key] < 0)) {
+      fail(`${where}: ${key} must be a non-negative integer`);
     }
+  }
+  for (const key of ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"]) {
+    if (node[key] !== undefined &&
+        (typeof node[key] !== "number" || !Number.isFinite(node[key]))) {
+      fail(`${where}: ${key} must be a finite number`);
+    }
+  }
+  if (node.multipleOf !== undefined &&
+      (typeof node.multipleOf !== "number" || !Number.isFinite(node.multipleOf) ||
+       node.multipleOf <= 0)) {
+    fail(`${where}: multipleOf must be a positive finite number`);
+  }
+  // Contradictory bounds document an empty value set no client can
+  // satisfy — a typo'd bound must fail loudly, not ship.
+  for (const [lo, hi] of [["minLength", "maxLength"], ["minItems", "maxItems"],
+                          ["minProperties", "maxProperties"], ["minimum", "maximum"]]) {
+    if (node[lo] !== undefined && node[hi] !== undefined && node[lo] > node[hi]) {
+      fail(`${where}: ${lo} (${node[lo]}) exceeds ${hi} (${node[hi]})`);
+    }
+  }
+  if (node.exclusiveMinimum !== undefined && node.maximum !== undefined &&
+      node.exclusiveMinimum >= node.maximum) {
+    fail(`${where}: exclusiveMinimum (${node.exclusiveMinimum}) must be below maximum (${node.maximum})`);
+  }
+  if (node.exclusiveMaximum !== undefined && node.minimum !== undefined &&
+      node.exclusiveMaximum <= node.minimum) {
+    fail(`${where}: exclusiveMaximum (${node.exclusiveMaximum}) must be above minimum (${node.minimum})`);
+  }
+  if (node.exclusiveMinimum !== undefined && node.exclusiveMaximum !== undefined &&
+      node.exclusiveMinimum >= node.exclusiveMaximum) {
+    fail(`${where}: exclusiveMinimum (${node.exclusiveMinimum}) must be below exclusiveMaximum (${node.exclusiveMaximum})`);
   }
   if (node.pattern !== undefined) {
     if (typeof node.pattern !== "string") fail(`${where}: pattern must be a string`);

@@ -34,7 +34,10 @@ import type {
  * + 0004 + 0005 applied (0002 aligns contacts/token-state with design
  * 7.2-7.4; 0003 adds session tenant binding/last-rotation; 0004 adds
  * MFA + session activity/step-up stamps, SEC-30; 0005 adds MFA login
- * challenges SEC-35, kill-switch history and the terms registry).
+ * challenges SEC-35, kill-switch history and the terms registry;
+ * 0006 adds the SEC-36 terms content hash / consent kind — the terms
+ * queries below fall back to the 0005 shape until it lands, so boot
+ * never breaks on a not-yet-migrated database).
  *
  * Atomicity contract from types.ts, honoured in SQL, never read-then-write
  * where a race could break it:
@@ -1181,26 +1184,55 @@ export class PostgresIdentityRepository implements IdentityRepository {
     return killSwitch;
   }
 
-  // ---- terms registry (0005; deny-all RLS, service connection) ------
+  // ---- terms registry (0005+0006; deny-all RLS, service conn.) ----
   // Versions + append-only acceptances. The registry object itself
   // lives in the server layer; this adapter only persists its
-  // snapshot shape and each acceptance (write-through).
+  // snapshot shape and each acceptance (write-through). SEC-36:
+  // content_hash/content_verified/consent_kind ride along; until
+  // migration 0006 lands the queries fall back to the 0005 shape
+  // (undefined_column 42703) and consent kind is derived from the
+  // stored placeholder flag — never upgraded.
+
+  private async termsQuery<T>(
+    withHash: () => Promise<T>, legacy: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await withHash();
+    } catch (err) {
+      if ((err as { code?: unknown })?.code === "42703") return legacy();
+      throw err;
+    }
+  }
 
   async loadTermsSnapshot(): Promise<{
     versions: Record<string, unknown>[];
     acceptances: TermsAcceptanceRecord[];
   }> {
-    const versions = await this.db.query(
-      "SELECT version, status, content_ref, placeholder, effective_from, " +
-        "accepted_until, registered_at, retired_at " +
-        "FROM platform_terms_versions ORDER BY registered_at, version");
-    const acceptances = await this.db.query(
-      "SELECT account_id, version, accepted_at, source, placeholder " +
-        "FROM platform_terms_acceptances ORDER BY id");
+    const versions = await this.termsQuery(
+      () => this.db.query(
+        "SELECT version, status, content_ref, content_hash, " +
+          "content_verified, placeholder, effective_from, " +
+          "accepted_until, registered_at, retired_at " +
+          "FROM platform_terms_versions ORDER BY registered_at, version"),
+      () => this.db.query(
+        "SELECT version, status, content_ref, placeholder, effective_from, " +
+          "accepted_until, registered_at, retired_at " +
+          "FROM platform_terms_versions ORDER BY registered_at, version"));
+    const acceptances = await this.termsQuery(
+      () => this.db.query(
+        "SELECT account_id, version, accepted_at, source, placeholder, " +
+          "consent_kind, content_hash " +
+          "FROM platform_terms_acceptances ORDER BY id"),
+      () => this.db.query(
+        "SELECT account_id, version, accepted_at, source, placeholder " +
+          "FROM platform_terms_acceptances ORDER BY id"));
     return {
       versions: versions.rows.map((r: any) => ({
         version: r.version, status: r.status,
-        contentRef: r.content_ref ?? null, placeholder: r.placeholder === true,
+        contentRef: r.content_ref ?? null,
+        contentHash: r.content_hash ?? null,
+        contentVerified: r.content_verified === true,
+        placeholder: r.placeholder === true,
         effectiveFrom: r.effective_from ? iso(r.effective_from) : null,
         acceptedUntil: r.accepted_until ? iso(r.accepted_until) : null,
         registeredAt: iso(r.registered_at),
@@ -1210,6 +1242,9 @@ export class PostgresIdentityRepository implements IdentityRepository {
         accountId: r.account_id, version: r.version,
         acceptedAt: iso(r.accepted_at), source: r.source,
         placeholder: r.placeholder === true,
+        consentKind: r.consent_kind ??
+          (r.placeholder === true ? "placeholder-consent" : "terms-consent"),
+        contentHash: r.content_hash ?? null,
       })),
     };
   }
@@ -1217,31 +1252,59 @@ export class PostgresIdentityRepository implements IdentityRepository {
   /** Upsert one version row (seed/hydrate write-back). */
   async upsertTermsVersion(record: {
     version: string; status: string; contentRef: string | null;
+    contentHash?: string | null; contentVerified?: boolean;
     placeholder: boolean; effectiveFrom: string | null;
     acceptedUntil?: string | null; registeredAt: string;
     retiredAt: string | null;
   }): Promise<void> {
-    await this.db.query(
-      "INSERT INTO platform_terms_versions (version, status, content_ref, " +
-        "placeholder, effective_from, accepted_until, registered_at, retired_at) " +
-        "VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (version) DO UPDATE SET " +
-        "status = EXCLUDED.status, content_ref = EXCLUDED.content_ref, " +
-        "placeholder = EXCLUDED.placeholder, " +
-        "effective_from = EXCLUDED.effective_from, " +
-        "accepted_until = EXCLUDED.accepted_until, " +
-        "retired_at = EXCLUDED.retired_at",
-      [record.version, record.status, record.contentRef, record.placeholder,
-        record.effectiveFrom, record.acceptedUntil ?? null,
-        record.registeredAt, record.retiredAt]);
+    await this.termsQuery(
+      () => this.db.query(
+        "INSERT INTO platform_terms_versions (version, status, content_ref, " +
+          "content_hash, content_verified, placeholder, effective_from, " +
+          "accepted_until, registered_at, retired_at) " +
+          "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) " +
+          "ON CONFLICT (version) DO UPDATE SET " +
+          "status = EXCLUDED.status, content_ref = EXCLUDED.content_ref, " +
+          "content_hash = EXCLUDED.content_hash, " +
+          "content_verified = EXCLUDED.content_verified, " +
+          "placeholder = EXCLUDED.placeholder, " +
+          "effective_from = EXCLUDED.effective_from, " +
+          "accepted_until = EXCLUDED.accepted_until, " +
+          "retired_at = EXCLUDED.retired_at",
+        [record.version, record.status, record.contentRef,
+          record.contentHash ?? null, record.contentVerified === true,
+          record.placeholder, record.effectiveFrom,
+          record.acceptedUntil ?? null, record.registeredAt,
+          record.retiredAt]),
+      () => this.db.query(
+        "INSERT INTO platform_terms_versions (version, status, content_ref, " +
+          "placeholder, effective_from, accepted_until, registered_at, retired_at) " +
+          "VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (version) DO UPDATE SET " +
+          "status = EXCLUDED.status, content_ref = EXCLUDED.content_ref, " +
+          "placeholder = EXCLUDED.placeholder, " +
+          "effective_from = EXCLUDED.effective_from, " +
+          "accepted_until = EXCLUDED.accepted_until, " +
+          "retired_at = EXCLUDED.retired_at",
+        [record.version, record.status, record.contentRef, record.placeholder,
+          record.effectiveFrom, record.acceptedUntil ?? null,
+          record.registeredAt, record.retiredAt]));
   }
 
   async insertTermsAcceptance(record: TermsAcceptanceRecord): Promise<void> {
-    await this.db.query(
-      "INSERT INTO platform_terms_acceptances " +
-        "(account_id, version, accepted_at, source, placeholder) " +
-        "VALUES ($1,$2,$3,$4,$5)",
-      [record.accountId, record.version, record.acceptedAt,
-        record.source, record.placeholder]);
+    await this.termsQuery(
+      () => this.db.query(
+        "INSERT INTO platform_terms_acceptances " +
+          "(account_id, version, accepted_at, source, placeholder, " +
+          "consent_kind, content_hash) VALUES ($1,$2,$3,$4,$5,$6,$7)",
+        [record.accountId, record.version, record.acceptedAt,
+          record.source, record.placeholder, record.consentKind,
+          record.contentHash]),
+      () => this.db.query(
+        "INSERT INTO platform_terms_acceptances " +
+          "(account_id, version, accepted_at, source, placeholder) " +
+          "VALUES ($1,$2,$3,$4,$5)",
+        [record.accountId, record.version, record.acceptedAt,
+          record.source, record.placeholder]));
   }
 }
 

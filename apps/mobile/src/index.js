@@ -6,6 +6,7 @@ export * from "./modules.js";
 export * from "./navigation.js";
 export * from "./session.js";
 export * from "./tenant.js";
+export * from "./tenant-members.js";
 export * from "./security.js";
 export * from "./payout.js";
 export * from "./terms.js";

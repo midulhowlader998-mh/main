@@ -1,4 +1,4 @@
-# MAIN Mobile (Wave 20 Dev2, Wave 22 Dev3, Wave 23 Dev5, Wave 24 Dev5) — code only, no APK
+# MAIN Mobile (Wave 20 Dev2, Wave 22 Dev3, Wave 23 Dev5, Wave 24 Dev5, Wave 25 Dev5) — code only, no APK
 
 Mobile app **code structure** for the MAIN platform. This folder contains
 **no APK, AAB or IPA**, no `android/`/`ios/` native projects, no signing
@@ -20,6 +20,7 @@ apps/mobile/
     navigation.js       5 tabs, routes, auth guard, deep-link allowlist
     session.js          session state reducer (+ server tenantId) + preference allowlist
     tenant.js           tenant picker state/flows, switch confirmation, scoped cache/loaders
+    tenant-members.js   tenant member/invite management state/flows (Wave 25)
     security.js         step-up/MFA state/flows (secret + backup codes shown once)
                         + MFA login challenge flow (SEC-35)
     payout.js           payout destination state/flows (SEC-03, step-up prompt)
@@ -61,6 +62,8 @@ Root `npm test` already covers this folder (`apps/**/*.test.js`).
   logout, recovery (+consume), `/health/modules` (paginated),
   notifications inbox/mark-read, learning courses/my-enrollments,
   tenants (list/create-draft/context-switch/submit-review),
+  tenant members (list/invite/pending-invites/accept/decline/revoke/
+  role-change/remove incl. self-leave),
   step-up/MFA (status/enroll/confirm/disable/backup-codes),
   payout destinations (list/register/verify/reject/disable) +
   wallet open/payout request, terms (current/me/accept), the
@@ -172,8 +175,8 @@ toggle whose label is the target language (`EN` ⇄ `বাংলা`).
   super-admin fixture (`services.rbac.bootstrapPlatformSuperAdmin`,
   host-only, never HTTP) verifies one member destination and
   rejects another through the mobile model; the member re-read
-  agrees. Tenant invite/accept in that test is a raw-HTTP fixture
-  only — the mobile core still has no member-management model.
+  agrees. (Wave 25 replaced that test's raw-HTTP invite fixture
+  with the mobile member model — see below.)
 - Kill-switch: 15 systems with a snapshot endpoint are catalogued
   (`api-client.KILL_SWITCH_SYSTEMS`); reading needs
   `platform.audit.read`, toggling `platform.kill_switch.toggle`
@@ -188,6 +191,41 @@ toggle whose label is the target language (`EN` ⇄ `বাংলা`).
   mobile registration honestly refuses `503 MODULE_DISABLED`
   while login still works, then revives and registers for real.
 
+## Tenant member management (Wave 25)
+
+- `src/tenant-members.js` + `tenantMembersScreen` (route
+  `tenant-members`, profile entry): member list, pending invites,
+  invite by accountId, revoke, role change, remove, self-leave,
+  and my-invite accept/decline — all server state verbatim
+  (members are `{accountId, role, joinedAt}`; the server sends no
+  name/handle and none is invented). Inviting answers a PENDING
+  invite; membership exists only after the invited account
+  accepts for itself. Controls follow the server-reported own
+  role (owner/admin manage, manager read-only, member/viewer get
+  the server's 403 as an honest forbidden state); every refusal
+  (`ACCOUNT_NOT_FOUND`, `MEMBER_DUPLICATE`, `ESCALATION_BLOCKED`,
+  `LAST_OWNER`, `INVITE_INVALID`, `PERMISSION_DENIED`…) is shown
+  verbatim with loaded rows left standing.
+- Management is scoped to the me-confirmed current tenant:
+  no-tenant / not-current is a zero-network local state, rows are
+  cached per tenant in memory and dropped on every switch
+  attempt, and self-leave drops the cache (the server unbinds
+  the session context too). `refresh: true` re-reads past cache.
+- Honest server limits, not papered over: there is NO
+  "my invites" list endpoint and NO account lookup by
+  email/handle, so invites are sent to an accountId and my-invite
+  accept/decline take an inviteId the shell was handed
+  (notification/link/manual entry); tenant/role are claimed only
+  from the accept answer, and accepting does not switch context.
+- `tests/real-api-e2e.test.js` proves the whole chain against
+  the real wired server with four mobile-registered accounts
+  (invite → supersede → stale/wrong-accepter refusals → accept →
+  member-list 403 → decline → revoke → role up/down → manager
+  invite refusal → duplicate refusal → remove + context unbind →
+  re-invite → self-leave → last-owner refusal), and the Wave 24
+  ops test now invites/accepts through the model too — the
+  raw-HTTP fixture is gone.
+
 ## Not done yet (needs later waves / Midul)
 
 - Native shell itself (React Native/Expo choice, native projects,
@@ -195,8 +233,8 @@ toggle whose label is the target language (`EN` ⇄ `বাংলা`).
 - Real-device verification: cookie-jar persistence, login/logout,
   CSRF writes, deep links, push notifications (no push keys yet).
 - Per-module native screens beyond home/systems/module/auth/
-  notifications/profile/settings/tenant/learning/security/payout/
-  terms/kill-switch models; tenant member management; offline
+  notifications/profile/settings/tenant/tenant-members/learning/
+  security/payout/terms/kill-switch models; offline
   cache/sync; biometric unlock (device passkeys only, never on
   the server).
 - Production API domain/TLS for the mobile base URL.

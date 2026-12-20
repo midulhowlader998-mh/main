@@ -1,18 +1,22 @@
 /**
- * Wave 24 Dev3: pilot app-path routing (chat/exam/notifications)
- * proven against an RLS-emulating recording fake pool.
+ * Wave 24 Dev3 pilot + Wave 25 Dev1 expansion: app-path routing
+ * for every non-money tenant module (audit/chat/exam/files/
+ * institution/language/learning/notifications/support) proven
+ * against an RLS-emulating recording fake pool.
  *
- * What this proves: with DATABASE_RUNTIME_ROLES=on, the pilot
+ * What this proves: with DATABASE_RUNTIME_ROLES=on, the app-path
  * modules' per-tenant hydrate reads and write-through mutations
  * are issued under SET LOCAL ROLE main_app with app.tenant_id set
  * to the acting tenant (statement/role/context captured per
- * statement), their kill-switch platform ops stay under
- * main_service, a cross-tenant insert under main_app is denied
- * (42501, emulated RLS WITH CHECK), tenant context missing is
- * refused before any statement, and roles off keeps the old
- * behaviour with honest readiness. What it does NOT prove: live
- * PostgreSQL semantics — the fake emulates RLS; the disposable-DB
- * gate is tools/pg-proof.mjs (app-path-pilot-modules step).
+ * statement), their platform ops stay under main_service
+ * (kill switches, tenant_id-NULL platform audit rows, audit
+ * purge/legal-hold dispatched whole-method to the service store),
+ * a cross-tenant insert under main_app is denied (42501, emulated
+ * RLS WITH CHECK), tenant context missing is refused before any
+ * statement, and roles off keeps the old behaviour with honest
+ * readiness. What it does NOT prove: live PostgreSQL semantics —
+ * the fake emulates RLS; the disposable-DB gate is
+ * tools/pg-proof.mjs (app-path-pilot-modules step, 9 tables).
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -22,7 +26,8 @@ import {
   POSTGRES_DURABLE_MODULES, POSTGRES_SNAPSHOT_MODULES,
   POSTGRES_TENANT_MODULES,
 } from "../postgres-wiring.js";
-import { createTenantModuleAdapter } from "../postgres-boot.js";
+import { createTenantModuleAdapter, routeServiceMethods }
+  from "../postgres-boot.js";
 import { MembershipDirectory } from "../../modules/chat/index.js";
 
 const GOOD_ROLES = [
@@ -130,6 +135,18 @@ function fakePool() {
         return { rows: visible, rowCount: visible.length };
       }
       if (/AS seq\b/.test(sql)) return { rows: [{ seq: 0 }], rowCount: 1 };
+      // Audit purge (service path): one retained entry to purge,
+      // anchor insert echoes via the generic RETURNING path below.
+      if (sql.includes("FROM audit_entries") && sql.includes("seq <=")) {
+        return { rows: [{ seq: 1, hash: "a".repeat(64) }], rowCount: 1 };
+      }
+      if (sql.startsWith("DELETE FROM audit_entries")) {
+        return { rows: [{ seq: 1 }], rowCount: 1 };
+      }
+      // Learning outbox append: DB assigns the event seq.
+      if (/^INSERT INTO learning_events\b/.test(sql)) {
+        return { rows: [{ seq: 1 }], rowCount: 1 };
+      }
       if (/count\(\*\)/i.test(sql)) {
         return { rows: [{ n: 0, count: 0 }], rowCount: 1 };
       }
@@ -178,10 +195,16 @@ function chatDeps() {
   return { chatDeps: { directory } };
 }
 
-test("counted lists: 3 pilot + 36 service = 39 wired, disjoint, reasons present", () => {
-  assert.deepEqual([...POSTGRES_APP_PATH_MODULES],
-    ["chat", "exam", "notifications"]);
-  assert.equal(POSTGRES_SERVICE_PATH_MODULES.length, 36);
+const APP_PATH_9 = ["audit", "chat", "exam", "files", "institution",
+  "language", "learning", "notifications", "support"];
+
+test("counted lists: 9 app-path + 30 service = 39 wired, disjoint, reasons present", () => {
+  assert.deepEqual([...POSTGRES_APP_PATH_MODULES], APP_PATH_9);
+  assert.equal(POSTGRES_SERVICE_PATH_MODULES.length, 30);
+  // The money pair is the only tenant-module remainder.
+  for (const m of ["billing", "wallet"]) {
+    assert.match(POSTGRES_SERVICE_PATH_REASONS[m], /^money-deferred/);
+  }
   const wired = [...POSTGRES_DURABLE_MODULES, ...POSTGRES_SNAPSHOT_MODULES,
     ...POSTGRES_TENANT_MODULES].sort();
   assert.equal(wired.length, 39);
@@ -200,8 +223,8 @@ test("roles on: pilot hydrate reads + writes under main_app/tenant, kill-switch 
     pool, env: { DATABASE_RUNTIME_ROLES: "on" }, deps: chatDeps(),
   });
   try {
-    assert.deepEqual(pg.appPathModules, ["chat", "exam", "notifications"]);
-    assert.equal(pg.servicePathModules.length, 36);
+    assert.deepEqual(pg.appPathModules, APP_PATH_9);
+    assert.equal(pg.servicePathModules.length, 30);
 
     // Hydrate reads: each pilot module read each tenant under
     // main_app with that tenant as context (2 tenants enumerated
@@ -272,11 +295,11 @@ test("roles on: pilot hydrate reads + writes under main_app/tenant, kill-switch 
 
     const check = await pg.rolesCheck();
     assert.equal(check.ok, true, JSON.stringify(check));
-    assert.deepEqual(check.runtimeRoles.appPathModules,
-      ["chat", "exam", "notifications"]);
-    assert.equal(check.runtimeRoles.servicePathModules.length, 36);
-    assert.match(check.runtimeRoles.appPath, /pilot modules \[chat, exam, notifications\]/);
-    assert.match(check.runtimeRoles.appPath, /36 modules still on the service path/);
+    assert.deepEqual(check.runtimeRoles.appPathModules, APP_PATH_9);
+    assert.equal(check.runtimeRoles.servicePathModules.length, 30);
+    assert.match(check.runtimeRoles.appPath,
+      /app-path modules \[audit, chat, exam, files, institution, language, learning, notifications, support\]/);
+    assert.match(check.runtimeRoles.appPath, /30 modules still on the service path/);
   } finally { await pg.close(); }
 });
 
@@ -355,6 +378,25 @@ test("tenant module adapter: routing split, refusals, no fake app path", async (
   assert.throws(
     () => createTenantModuleAdapter({ module: "exam", serviceAdapter }),
     /refusing to fake the app path/);
+
+  // Wave 25 method dispatch (audit purge/legal-hold): named
+  // methods run whole on the service store, the rest on the app
+  // store, `this` bound to the owning store either way.
+  const appStore = { name: "app",
+    appendEntry() { return this.name; },
+    purgePrefix() { return this.name; } };
+  const serviceStore = { name: "service",
+    appendEntry() { return this.name; },
+    purgePrefix() { return this.name; } };
+  const routed = routeServiceMethods(
+    appStore, serviceStore, ["purgePrefix"]);
+  assert.equal(routed.appendEntry(), "app");
+  assert.equal(routed.purgePrefix(), "service");
+  assert.throws(() => routeServiceMethods(appStore, serviceStore, []),
+    /non-empty/);
+  assert.throws(
+    () => routeServiceMethods(appStore, serviceStore, ["nope"]),
+    /must exist on both stores/);
 });
 
 test("roles off: old behaviour, honest readiness, pilot on service path", async () => {
@@ -376,18 +418,165 @@ test("roles off: old behaviour, honest readiness, pilot on service path", async 
   } finally { await pg.close(); }
 });
 
-test("caller-injected pilot module is not claimed as app-path routed", async () => {
+test("caller-injected app-path module is not claimed as app-path routed", async () => {
   const { pool } = fakePool();
   const pg = await createPostgresWiring({
     pool, env: { DATABASE_RUNTIME_ROLES: "on" },
     deps: { ...chatDeps(), examDeps: { service: { caller: true } } },
   });
   try {
-    assert.deepEqual(pg.appPathModules, ["chat", "notifications"]);
-    assert.equal(pg.servicePathModules.length, 37);
+    assert.deepEqual(pg.appPathModules,
+      APP_PATH_9.filter((m) => m !== "exam"));
+    assert.equal(pg.servicePathModules.length, 31);
     assert.ok(pg.servicePathModules.includes("exam"));
     const check = await pg.rolesCheck();
     assert.deepEqual(check.runtimeRoles.appPathModules,
-      ["chat", "notifications"]);
+      APP_PATH_9.filter((m) => m !== "exam"));
+  } finally { await pg.close(); }
+});
+
+test("roles on: Wave 25 modules tenant ops under main_app, platform/purge under main_service", async () => {
+  const { pool, state } = fakePool();
+  let clockMs = Date.UTC(2026, 0, 1, 12);
+  const pg = await createPostgresWiring({
+    pool, env: { DATABASE_RUNTIME_ROLES: "on" }, deps: chatDeps(),
+    now: () => new Date(clockMs),
+  });
+  try {
+    const stmts = (from, re) => state.statements.slice(from)
+      .filter((s) => re.test(s.sql));
+    const assertRole = (list, role, label) => {
+      assert.ok(list.length >= 1, `${label}: no statement issued`);
+      for (const s of list) assert.equal(s.role, role, `${label}: ${s.sql}`);
+    };
+
+    // Hydrate: each Wave 25 head table read per tenant under
+    // main_app with that tenant as context.
+    for (const table of ["audit_entries", "support_tickets",
+        "files_files", "institution_institutions",
+        "language_enrollments", "learning_courses"]) {
+      const reads = stmts(0, new RegExp(`^SELECT .* FROM ${table}\\b`));
+      assertRole(reads, "main_app", `${table} hydrate`);
+      for (const t of TENANTS) {
+        assert.ok(reads.some((s) => s.tenantId === t),
+          `${table} hydrate under tenant ${t}`);
+      }
+    }
+    // Platform hydrate stays service: kill-switch loads and the
+    // tenantless support audit list. (Language's snapshot read of
+    // language_kill_switches inside the tenant tx is the one
+    // read-only-policy exception and is not asserted here.)
+    for (const table of ["support_kill_switch_history",
+        "files_kill_switches", "institution_kill_switch",
+        "audit_kill_switch_history"]) {
+      assertRole(stmts(0, new RegExp(`\\b${table}\\b`)),
+        "main_service", `${table} platform`);
+    }
+    assertRole(stmts(0, /FROM support_audit_log WHERE tenant_id IS NOT DISTINCT/)
+      .filter((s) => s.params[0] === null),
+      "main_service", "support platform audit list");
+
+    const before = state.statements.length;
+
+    // Support: ticket + tenant audit under app; kill-switch flip
+    // (history + platform audit row) under service.
+    const support = pg.deps.supportDeps.service;
+    await support.createTicket("t1", { id: "user-1", role: "requester" },
+      { subject: "Cannot log in", body: "Login page loops" });
+    await support.setKillSwitch("macros", false,
+      { by: "ops-1", reason: "proof" });
+    await support.setKillSwitch("macros", true, { by: "ops-1" });
+
+    // Files: upload initiation (file + quota + tenant audit) app.
+    await pg.deps.filesDeps.service.initiateUpload({
+      tenantId: "t2", ownerId: "u3", filename: "photo.png",
+      contentType: "image/png", sizeBytes: 1000,
+    });
+
+    // Institution: onboarding bundle under app, one tenant context.
+    await pg.deps.institutionDeps.service.onboard({
+      tenantId: "t1",
+      actor: { accountId: "owner1", tenantId: "t1", role: "owner" },
+      idempotencyKey: "onboard-key-1", type: "school",
+      name: "Demo School", academicYear: 2026,
+    });
+
+    // Language: enroll under app; kill-switch flip is platform.
+    const language = pg.deps.languageDeps.service;
+    await language.enroll({ tenantId: "t2", userId: "u3" },
+      { languageCode: "en", sourceLanguageCode: "bn" });
+    await language.setKillSwitch(
+      { tenantId: "t2", userId: "ops-1", role: "ops" },
+      "drills", false, "proof");
+    await language.setKillSwitch(
+      { tenantId: "t2", userId: "ops-1", role: "ops" },
+      "drills", true);
+
+    // Learning: course + outbox event under app. (Tenant ids must
+    // be UUIDs against live PG — uuid-shaped policy/column; the
+    // fake pool proves statement routing only.)
+    await pg.deps.learningDeps.service.createCourse(
+      { accountId: "teacher-1", tenantId: "t1", roles: ["teacher"] },
+      { slug: "some-course", titleBn: "কোর্স", titleEn: "Course" });
+
+    // Audit: append under app; legal hold set/release and the
+    // retention purge dispatch whole to the service store.
+    const audit = pg.deps.auditDeps.service;
+    await audit.append({ tenantId: "t1", actorId: "user-1",
+      action: "user.role_changed", resourceType: "user",
+      resourceId: "user-2" });
+    await audit.setLegalHold("t1", { by: "ops-1", reason: "case 1" });
+    await audit.releaseLegalHold("t1",
+      { by: "ops-1", reason: "case closed" });
+    clockMs += 45 * 24 * 3600 * 1000;
+    const retention = await audit.applyRetention("t1",
+      { by: "ops-1", reason: "policy", retentionDays: 30 });
+    assert.equal(retention.purged, 1);
+
+    // Tenant writes: app role, context = owning tenant.
+    const tenantWrites = [
+      [/^INSERT INTO support_tickets\b/, "t1"],
+      [/^INSERT INTO files_files\b/, "t2"],
+      [/^INSERT INTO files_quota_usage\b/, "t2"],
+      [/^INSERT INTO institution_institutions\b/, "t1"],
+      [/^INSERT INTO institution_classes\b/, "t1"],
+      [/^INSERT INTO language_enrollments\b/, "t2"],
+      [/^INSERT INTO learning_courses\b/, "t1"],
+      [/^INSERT INTO learning_events\b/, "t1"],
+      [/^INSERT INTO audit_entries\b/, "t1"],
+    ];
+    for (const [re, tenant] of tenantWrites) {
+      const list = stmts(before, re);
+      assertRole(list, "main_app", String(re));
+      for (const s of list) assert.equal(s.tenantId, tenant, s.sql);
+    }
+    // Tenant audit-log rows (support/files) under app; the
+    // platform (tenant_id NULL) support row under service.
+    const supportAuditInserts = stmts(before,
+      /^INSERT INTO support_audit_log\b/);
+    assert.ok(supportAuditInserts.some(
+      (s) => s.role === "main_app" && s.tenantId === "t1"),
+      "support tenant audit row under main_app/t1");
+    assert.ok(supportAuditInserts.some(
+      (s) => s.role === "main_service" && s.params[0] === null),
+      "support platform audit row under main_service");
+    assertRole(stmts(before, /^INSERT INTO files_audit_log\b/),
+      "main_app", "files tenant audit row");
+
+    // Platform writes: service role, counted per surface.
+    assertRole(stmts(before, /^INSERT INTO support_kill_switch_history\b/),
+      "main_service", "support kill-switch history");
+    assertRole(stmts(before, /^INSERT INTO language_kill_switches\b/),
+      "main_service", "language kill-switch flip");
+    // Audit legal hold + purge: service role WITH tenant context
+    // (whole transaction on main_service, never split).
+    for (const re of [/^INSERT INTO audit_legal_holds\b/,
+        /^DELETE FROM audit_legal_holds\b/,
+        /^DELETE FROM audit_entries\b/,
+        /^INSERT INTO audit_anchors\b/]) {
+      const list = stmts(before, re);
+      assertRole(list, "main_service", String(re));
+      for (const s of list) assert.equal(s.tenantId, "t1", s.sql);
+    }
   } finally { await pg.close(); }
 });

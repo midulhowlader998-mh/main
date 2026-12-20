@@ -176,7 +176,7 @@ import { CORE_SCHEMA_OVERRIDES } from "./openapi-overrides.js";
 import { registerInfraModules } from "./infra-wiring.js";
 import { registerGrowthModules, identityUserProfileProvider } from "./growth-wiring.js";
 import { createServerMail } from "./mail-wiring.js";
-import { createDefaultTermsRegistry } from "./terms-registry.js";
+import { createDefaultTermsRegistry, consentKindFor } from "./terms-registry.js";
 
 export { createServerMail } from "./mail-wiring.js";
 
@@ -538,13 +538,18 @@ export async function createWiredApp({
         logger?.error?.(`identity mail job failed (${job.kind})`, error),
     };
   }
+  // Wave 23: terms registry wired into identity — current/accepted
+  // versions and acceptance records come from the registry (v1
+  // placeholder, honestly marked), not a hardcoded string.
+  // Caller/postgres-injected registry wins. SEC-36: the same
+  // instance feeds the readiness terms gate below, resolved live
+  // per call so an operator making a real version effective flips
+  // it without a restart.
+  const termsRegistry = identityDeps.termsRegistry ??
+    createDefaultTermsRegistry();
   const identity = new IdentityService({
     repo: new InMemoryIdentityRepository(),
-    // Wave 23: terms registry wired into identity — current/accepted
-    // versions and acceptance records come from the registry (v1
-    // placeholder, honestly marked), not a hardcoded string.
-    // Caller/postgres-injected registry wins via identityDeps below.
-    termsRegistry: createDefaultTermsRegistry(),
+    termsRegistry,
     ...(now ? { now } : {}),
     ...(loginAuditBound
       ? {
@@ -638,6 +643,32 @@ export async function createWiredApp({
       // re-assessed; ok:false until applied + roles on + probed.
       ...(pg ? { databaseRoles: () => pg.rolesCheck() } : {}),
       ...(serverMail ? { mail: () => serverMail.readiness() } : {}),
+      // SEC-36: placeholder terms are not production-ready. While
+      // the effective version has no published, hash-verified text
+      // this fails with the reason (ops detail; public sees ok
+      // only) — readiness cannot go green on placeholder-consent.
+      terms: () => {
+        if (typeof termsRegistry.readiness === "function") {
+          return termsRegistry.readiness();
+        }
+        const current = termsRegistry.currentVersion?.() ?? null;
+        const placeholder = current ? current.placeholder : true;
+        return {
+          ok: Boolean(current) && !placeholder &&
+            current.contentVerified === true,
+          state: !current ? "none_effective"
+            : placeholder ? "placeholder" : "effective",
+          version: current?.version ?? null,
+          placeholder,
+          consentKind: consentKindFor(placeholder),
+          contentRef: current?.contentRef ?? null,
+          contentHash: current?.contentHash ?? null,
+          reason: placeholder
+            ? "effective terms is a placeholder: no approved legal text " +
+              "is published, acceptance records are placeholder-consent"
+            : null,
+        };
+      },
       persistence: persistent
         ? { mode: "injected", ok: true }
         : pg

@@ -36,6 +36,7 @@ import {
   type RecoveryToken,
   type Session,
   type TermsAcceptanceRecord,
+  type TermsConsentKind,
   type TermsRegistryPort,
   type TrustedDevice,
   type VerificationLevel,
@@ -72,11 +73,29 @@ export interface RegisterInput {
  * no handle, so the response cannot reveal whether the contact already
  * has an account. The delivery state stays honest in both cases.
  */
+/**
+ * The terms consent presented with a registration, named for what
+ * it is (SEC-36): while the effective version is a placeholder
+ * this is "placeholder-consent" with contentHash null — never
+ * presented as consent to published legal text. Identical for a
+ * fresh and a duplicate contact (it describes the version the
+ * requester consented to, which is public), so it leaks nothing
+ * about whether the contact already has an account; the duplicate
+ * path still records no acceptance for the existing account.
+ */
+export interface TermsConsentSummary {
+  version: string;
+  placeholder: boolean;
+  consentKind: TermsConsentKind;
+  contentHash: string | null;
+}
+
 export interface RegisterResult {
   accepted: true;
   emailVerified: false;
   /** Honest delivery state; "queued" only when a real mailer accepted it. */
   verificationDelivery: DeliveryState;
+  terms: TermsConsentSummary;
 }
 
 /**
@@ -87,7 +106,7 @@ export interface RegisterResult {
  * or making the request wait for the mailer would leak whether the
  * account exists (design 7.4).
  */
-export type ResendVerificationResult = RegisterResult;
+export type ResendVerificationResult = Omit<RegisterResult, "terms">;
 
 export interface VerifyEmailResult {
   verified: true;
@@ -367,11 +386,16 @@ export class IdentityService {
    * "already registered" notice goes to the existing owner's mailbox,
    * never to an address the requester supplied.
    */
-  private async duplicateAcceptance(ownerEmail: string): Promise<RegisterResult> {
+  private async duplicateAcceptance(
+    ownerEmail: string, termsVersion: string,
+  ): Promise<RegisterResult> {
     const verificationDelivery = await this.deliver(
       this.mailer ? () => this.mailer!.sendExistingAccountEmail(ownerEmail) : undefined,
     );
-    return { accepted: true, emailVerified: false, verificationDelivery };
+    return {
+      accepted: true, emailVerified: false, verificationDelivery,
+      terms: this.termsConsentSummary(termsVersion),
+    };
   }
 
   /** The account a registration would collide with, if any (design 7.2). */
@@ -416,18 +440,40 @@ export class IdentityService {
     }
   }
 
+  /**
+   * Consent summary for one version (SEC-36). Unknown to the
+   * registry (or no registry) = no approved text known, so it is
+   * honestly placeholder-consent, never terms-consent.
+   */
+  termsConsentSummary(version: string): TermsConsentSummary {
+    const record = this.termsRegistry?.getVersion?.(version) ??
+      (this.termsRegistry?.currentVersion()?.version === version
+        ? this.termsRegistry.currentVersion() : null);
+    const placeholder = record ? record.placeholder : true;
+    return {
+      version,
+      placeholder,
+      consentKind: placeholder ? "placeholder-consent" : "terms-consent",
+      contentHash: placeholder ? null : record?.contentHash ?? null,
+    };
+  }
+
   /** Current terms as clients must see them, placeholder explicit. */
   getCurrentTerms(): {
-    version: string; placeholder: boolean; contentRef: string | null;
+    version: string; placeholder: boolean; consentKind: TermsConsentKind;
+    contentRef: string | null; contentHash: string | null;
     acceptedVersions: string[];
   } {
     const config = this.termsConfig();
     const current = this.termsRegistry?.currentVersion() ?? null;
+    const placeholder = current ? current.placeholder : true;
     return {
       version: config.currentTermsVersion,
       // No registry record = no approved text known: placeholder.
-      placeholder: current ? current.placeholder : true,
+      placeholder,
+      consentKind: placeholder ? "placeholder-consent" : "terms-consent",
       contentRef: current?.contentRef ?? null,
+      contentHash: placeholder ? null : current?.contentHash ?? null,
       acceptedVersions: config.acceptedTermsVersions,
     };
   }
@@ -442,8 +488,8 @@ export class IdentityService {
             accountId, version, at: this.iso(this.now()), source,
           })
         : {
-            accountId, version, acceptedAt: this.iso(this.now()), source,
-            placeholder: true,
+            ...this.termsConsentSummary(version),
+            accountId, acceptedAt: this.iso(this.now()), source,
           };
     } catch (err) {
       // Registry refused after the account row already landed (e.g.
@@ -451,8 +497,8 @@ export class IdentityService {
       // record, surface the failure, never fail a completed
       // registration or claim a registry record that does not exist.
       record = {
-        accountId, version, acceptedAt: this.iso(this.now()), source,
-        placeholder: true,
+        ...this.termsConsentSummary(version),
+        accountId, acceptedAt: this.iso(this.now()), source,
       };
       this.fallbackAcceptances.push({ ...record });
       this.onTermsAcceptanceError?.(err, record);
@@ -473,8 +519,13 @@ export class IdentityService {
 
   async getTermsStatus(accountId: string): Promise<{
     currentVersion: string; placeholder: boolean;
-    contentRef: string | null; acceptedVersions: string[];
-    acceptedVersion: string | null; hasAcceptedCurrent: boolean;
+    consentKind: TermsConsentKind;
+    contentRef: string | null; contentHash: string | null;
+    acceptedVersions: string[];
+    acceptedVersion: string | null;
+    acceptedPlaceholder: boolean | null;
+    acceptedConsentKind: TermsConsentKind | null;
+    hasAcceptedCurrent: boolean; requiresReconsent: boolean;
   }> {
     const account = await this.requireAccount(accountId);
     const current = this.getCurrentTerms();
@@ -486,22 +537,43 @@ export class IdentityService {
     // only account.termsVersion; report that honestly as the
     // accepted version instead of pretending no consent happened.
     const acceptedVersion = latest?.version ?? account.termsVersion ?? null;
+    const acceptedSummary = acceptedVersion
+      ? this.termsConsentSummary(acceptedVersion) : null;
+    // SEC-36: when an acceptance record exists it decides — a
+    // placeholder acceptance never counts toward a real current
+    // version, whatever account.termsVersion says. The bare
+    // termsVersion fallback only applies with no record at all
+    // (pre-record accounts; version records are immutable, so a
+    // stored real version string was real when consented to).
+    const hasAcceptedCurrent = latest
+      ? (this.termsRegistry
+          ? this.termsRegistry.hasAcceptedCurrent(accountId)
+          : latest.version === current.version &&
+            latest.placeholder === current.placeholder &&
+            (current.placeholder ||
+              latest.contentHash === current.contentHash))
+      : acceptedVersion === current.version;
     return {
       currentVersion: current.version,
       placeholder: current.placeholder,
+      consentKind: current.consentKind,
       contentRef: current.contentRef,
+      contentHash: current.contentHash,
       acceptedVersions: current.acceptedVersions,
       acceptedVersion,
-      hasAcceptedCurrent: this.termsRegistry
-        ? this.termsRegistry.hasAcceptedCurrent(accountId) ||
-          acceptedVersion === current.version
-        : acceptedVersion === current.version,
+      acceptedPlaceholder: latest
+        ? latest.placeholder : acceptedSummary?.placeholder ?? null,
+      acceptedConsentKind: latest
+        ? latest.consentKind : acceptedSummary?.consentKind ?? null,
+      hasAcceptedCurrent,
+      requiresReconsent: !hasAcceptedCurrent,
     };
   }
 
   /** Accept a (newer) terms version; appends a real acceptance record. */
   async acceptTerms(accountId: string, versionRaw: unknown): Promise<{
     accepted: true; version: string; placeholder: boolean;
+    consentKind: TermsConsentKind; contentHash: string | null;
     hasAcceptedCurrent: boolean;
   }> {
     this.killSwitch.assertEnabled("module");
@@ -516,7 +588,9 @@ export class IdentityService {
     await this.repo.updateAccount(account);
     return {
       accepted: true, version, placeholder: record.placeholder,
-      hasAcceptedCurrent: version === this.getCurrentTerms().version,
+      consentKind: record.consentKind, contentHash: record.contentHash,
+      hasAcceptedCurrent: version === this.getCurrentTerms().version &&
+        record.placeholder === this.getCurrentTerms().placeholder,
     };
   }
 
@@ -555,7 +629,7 @@ export class IdentityService {
     // the handle is public identity, so HANDLE_TAKEN stays explicit,
     // but only when no email/phone block exists.
     const blocker = await this.registrationBlocker(email, phone);
-    if (blocker) return this.duplicateAcceptance(blocker.email);
+    if (blocker) return this.duplicateAcceptance(blocker.email, termsVersion);
     if (await this.repo.findAccountByHandle(handle)) {
       throw new IdentityError("HANDLE_TAKEN", { handle });
     }
@@ -612,7 +686,7 @@ export class IdentityService {
       // requester (design 7.2).
       if (err instanceof IdentityError && err.code === "IDENTITY_DUPLICATE") {
         const existing = await this.registrationBlocker(email, phone);
-        return this.duplicateAcceptance(existing?.email ?? email);
+        return this.duplicateAcceptance(existing?.email ?? email, termsVersion);
       }
       throw err;
     }
@@ -641,7 +715,10 @@ export class IdentityService {
         this.iso(this.now()),
       );
     }
-    return { accepted: true, emailVerified: false, verificationDelivery };
+    return {
+      accepted: true, emailVerified: false, verificationDelivery,
+      terms: this.termsConsentSummary(termsVersion),
+    };
   }
 
   /**

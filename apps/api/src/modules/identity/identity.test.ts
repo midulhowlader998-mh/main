@@ -98,6 +98,10 @@ test("register creates one pending account, honest unverified state without a ma
     accepted: true,
     emailVerified: false,
     verificationDelivery: "not_configured",
+    terms: {
+      version: "v1", placeholder: true,
+      consentKind: "placeholder-consent", contentHash: null,
+    },
   });
   const account = await repo.findAccountByEmail("midul@example.com");
   assert.ok(account);
@@ -150,6 +154,10 @@ test("duplicate email gets the identical acceptance; an unverified phone claim b
     accepted: true,
     emailVerified: false,
     verificationDelivery: "queued",
+    terms: {
+      version: "v1", placeholder: true,
+      consentKind: "placeholder-consent", contentHash: null,
+    },
   });
   const before = await repo.findAccountByEmail("midul@example.com");
   assert.ok(before);
@@ -456,6 +464,10 @@ test("routes declare permissions and login sets a session cookie token", async (
     accepted: true,
     emailVerified: false,
     verificationDelivery: "not_configured",
+    terms: {
+      version: "v1", placeholder: true,
+      consentKind: "placeholder-consent", contentHash: null,
+    },
   });
   const login = routes.find((r) => r.path === "/api/v1/auth/login")!;
   const result = await login.handler({

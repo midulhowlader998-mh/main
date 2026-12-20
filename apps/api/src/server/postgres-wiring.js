@@ -64,17 +64,25 @@
  * readiness gains a databaseRoles check that stays ok:false until
  * platform is applied AND roles are on and probed.
  *
- * Wave 24: pilot app-path routing. With roles on, the tenant
- * reads/writes of POSTGRES_APP_PATH_MODULES (chat/exam/
- * notifications) run under main_app + app.tenant_id via
- * createTenantModuleAdapter (per-tenant hydrate + write-through);
- * their kill-switch platform ops stay on main_service, as their
- * migrations require. Roles off = the old behaviour byte-for-byte
- * (pilot modules on the login/service path, readiness says so).
- * The other 36 wired modules stay service-path for the counted
- * reasons in POSTGRES_SERVICE_PATH_REASONS /
- * docs/db/APP-PATH-MODULES.md — this is a pilot, not a claim that
- * tenant queries generally run under main_app yet.
+ * Wave 24: pilot app-path routing (chat/exam/notifications).
+ * Wave 25: every non-money tenant module joins it — audit, files,
+ * institution, language, learning, support were audited store by
+ * store: tenant SQL always goes through withTenant with a
+ * tenant_id filter, while platform rows (tenant_id NULL audit
+ * entries), pre-context reads (learning certificate serial),
+ * kill-switch ops and audit's purge/legal-hold (UPDATE/DELETE
+ * revoked from main_app; routed whole-method to the service
+ * store, see tenant-persistence.js) stay on main_service, as
+ * their migrations require. With roles on, the tenant
+ * reads/writes of POSTGRES_APP_PATH_MODULES (9 of 39) run under
+ * main_app + app.tenant_id via createTenantModuleAdapter
+ * (per-tenant hydrate + write-through). Roles off = the old
+ * behaviour byte-for-byte (app-path modules on the login/service
+ * path, readiness says so). The other 30 wired modules stay
+ * service-path for the counted reasons in
+ * POSTGRES_SERVICE_PATH_REASONS / docs/db/APP-PATH-MODULES.md —
+ * money tenant modules (billing/wallet) deliberately wait for
+ * live-PostgreSQL proof, which still does not exist.
  *
  * Caller-injected deps win per module: if the caller already
  * supplied e.g. coursesDeps.service, that module is not hydrated
@@ -186,29 +194,38 @@ export const POSTGRES_WRITE_THROUGH_MODULES = Object.freeze([
 export const POSTGRES_IN_MEMORY_MODULES = Object.freeze([]);
 
 /**
- * Wave 24 pilot: tenant-scoped modules whose tenant reads/writes
- * route through the app path (main_app + app.tenant_id) when
- * DATABASE_RUNTIME_ROLES=on. Audited split in each store: every
- * tenant operation goes through db.withTenant(tenantId) with a
- * tenant_id SQL filter; only kill-switch platform ops use plain
- * db.query and stay on main_service (deny-all/read-only for
- * main_app in their migrations). Sorted; 3 of 39 wired modules.
+ * Wave 24 pilot + Wave 25 expansion: tenant-scoped modules whose
+ * tenant reads/writes route through the app path (main_app +
+ * app.tenant_id) when DATABASE_RUNTIME_ROLES=on — every tenant
+ * module except the money pair (billing/wallet). Audited split in
+ * each store: every tenant operation goes through
+ * db.withTenant(tenantId) with a tenant_id SQL filter; platform
+ * ops use plain db.query and stay on main_service (kill switches,
+ * tenant_id-NULL platform audit rows in support/files, learning's
+ * pre-context certificate-serial read — deny-all/read-only for
+ * main_app in their migrations). Audit additionally routes
+ * purgePrefix/setLegalHold whole-method to the service store
+ * (routeServiceMethods): UPDATE/DELETE on audit tables are
+ * revoked from main_app on purpose (append-only), and the purge
+ * transaction must stay atomic. Learning tenant ids must be
+ * UUIDs (its RLS policy is uuid-shaped; a non-uuid tenant matches
+ * no rows and its inserts fail on the uuid column either way).
+ * Sorted; 9 of 39 wired modules.
  */
 export const POSTGRES_APP_PATH_MODULES = Object.freeze([
-  "chat", "exam", "notifications",
+  "audit", "chat", "exam", "files", "institution", "language",
+  "learning", "notifications", "support",
 ]);
 
 /**
- * Counted reasons the other 36 wired modules still run on the
+ * Counted reasons the other 30 wired modules still run on the
  * service path (main_service / login role). One entry per module;
  * docs/db/APP-PATH-MODULES.md is the readable version. Categories:
  * global-registry (identity/tenant are cross-tenant by design),
  * snapshot-hydrate (whole-store boot hydrate is cross-tenant;
  * mixed platform/tenant writes need a per-module audit first),
- * platform-rows (tenantless/deny-all rows in the same store),
- * app-role-denied (grants revoked from main_app on purpose),
- * money-deferred / sequencing (routable in shape, deliberately
- * after live-PostgreSQL proof of the pilot).
+ * money-deferred (billing/wallet: routable in shape, deliberately
+ * after live-PostgreSQL proof of the app path).
  */
 export const POSTGRES_SERVICE_PATH_REASONS = Object.freeze({
   // Durable async repositories (2): global by design.
@@ -241,18 +258,12 @@ export const POSTGRES_SERVICE_PATH_REASONS = Object.freeze({
   shop: "snapshot-hydrate: whole-store boot hydrate; public catalogue rows are tenantless",
   "site-builder": "snapshot-hydrate: whole-store boot hydrate; per-module write audit pending",
   sso: "snapshot-hydrate: whole-store boot hydrate; IdP config is platform/pre-tenant",
-  // Tenant modules not in the pilot (8).
-  audit: "app-role-denied: retention purge DELETE + anchor/legal-hold UPDATE revoked from main_app (append-only)",
-  billing: "platform-rows + money-deferred: webhook events are tenantless deny-all; money path after live pilot proof",
-  files: "platform-rows: files_audit_log platform rows (tenant_id NULL) are service-only; signed-link redemption is pre-context",
-  institution: "sequencing: onboarding bundle + ops reads need their own audit; routable in shape after pilot proof",
-  language: "sequencing: routable in shape (kill-switch platform ops aside); after pilot proof",
-  learning: "platform-rows: certificate serial verification is a cross-tenant pre-context read; uuid tenant ids",
-  support: "platform-rows: support_audit_log platform rows (tenant_id NULL) + kill-switch history deny-all for main_app",
-  wallet: "money-deferred: ledger/escrow/payout after live pilot proof; settlement sweeps are cross-tenant service work",
+  // Tenant modules not routed (2): the money pair.
+  billing: "money-deferred: webhook events are tenantless deny-all; money path after live app-path proof",
+  wallet: "money-deferred: ledger/escrow/payout after live app-path proof; settlement sweeps are cross-tenant service work",
 });
 
-/** Service-path module names, sorted; 36 of 39 wired modules. */
+/** Service-path module names, sorted; 30 of 39 wired modules. */
 export const POSTGRES_SERVICE_PATH_MODULES = Object.freeze(
   Object.keys(POSTGRES_SERVICE_PATH_REASONS).sort());
 
@@ -339,7 +350,7 @@ export async function createPostgresWiring({
     ? createRoleScopedAdapter(serviceDb ?? db, SERVICE_ROLE) : db;
   const appDb = boot.runtimeRoles
     ? createRoleScopedAdapter(db, APP_ROLE) : null;
-  // Wave 24 pilot routing: pilot tenant modules get the tenant
+  // Wave 24/25 app-path routing: app-path tenant modules get the tenant
   // module adapter (tenant ops -> main_app, platform ops ->
   // main_service); everything else keeps workDb. Roles off ->
   // null, so tenant-persistence uses workDb exactly as before.
@@ -432,7 +443,7 @@ export async function createPostgresWiring({
         `postgres boot: runtime roles on — service path ` +
         `SET LOCAL ROLE ${SERVICE_ROLE} (BYPASSRLS), app path ` +
         `SET LOCAL ROLE ${APP_ROLE} (NOBYPASSRLS) + app.tenant_id; ` +
-        `pilot app-path modules [${POSTGRES_APP_PATH_MODULES.join(", ")}] ` +
+        `app-path modules [${POSTGRES_APP_PATH_MODULES.join(", ")}] ` +
         `(${POSTGRES_SERVICE_PATH_MODULES.length} modules stay service-path); ` +
         `${serviceDb ? "separate service login" : "single login, member of both roles"}`);
     }
@@ -736,9 +747,10 @@ export async function createPostgresWiring({
   }
 
   const describe = typeof db.describe === "function" ? db.describe() : null;
-  // Actually-routed pilot modules: roles on and not caller-injected
-  // (a caller service is not ours to route). Everything else wired
-  // is service-path, including pilot modules when roles are off.
+  // Actually-routed app-path modules: roles on and not
+  // caller-injected (a caller service is not ours to route).
+  // Everything else wired is service-path, including app-path
+  // modules when roles are off.
   const appPathModules = boot.runtimeRoles
     ? POSTGRES_APP_PATH_MODULES.filter(
         (m) => !callerInjected.includes(m))
@@ -797,7 +809,7 @@ export async function createPostgresWiring({
     serviceAdapter: workDb,
     /** App-path adapter (main_app), null when roles are off. */
     appAdapter: appDb,
-    /** Pilot modules actually routed via main_app (Wave 24). */
+    /** App-path modules actually routed via main_app (Wave 24/25). */
     appPathModules,
     /** Wired modules still on the service path, counted. */
     servicePathModules,

@@ -206,3 +206,87 @@ test("SEC-35 + kill-switch + terms over HTTP", async () => {
     assert.equal(regOk.status, 202, JSON.stringify(regOk.json));
   });
 });
+
+test("SEC-36: placeholder-consent named on register/me/accept + readiness gate", async () => {
+  const { createDefaultTermsRegistry, hashTermsContent } =
+    await import("../terms-registry.js");
+  const registry = createDefaultTermsRegistry();
+  const app = await createWiredApp({
+    loadModuleCode: false, rateLimit: false,
+    identityDeps: { termsRegistry: registry },
+  });
+  const { port } = await app.start(0);
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    // Register answer names placeholder-consent explicitly.
+    const c = new Client(base);
+    const reg = await c.post("/api/v1/auth/register", {
+      email: "sec36@example.com", handle: "sec36_user",
+      displayName: "Sec36", password: PASSWORD,
+      dateOfBirth: "2000-01-15", termsAccepted: true, termsVersion: "v1",
+    });
+    assert.equal(reg.status, 202, JSON.stringify(reg.json));
+    assert.deepEqual(reg.data.terms, {
+      version: "v1", placeholder: true,
+      consentKind: "placeholder-consent", contentHash: null,
+    });
+    // Duplicate registration: identical terms summary, no new record.
+    const dup = await new Client(base).post("/api/v1/auth/register", {
+      email: "sec36@example.com", handle: "sec36_other",
+      displayName: "Other", password: PASSWORD,
+      dateOfBirth: "2000-01-15", termsAccepted: true, termsVersion: "v1",
+    });
+    assert.equal(dup.status, 202);
+    assert.deepEqual(dup.data.terms, reg.data.terms);
+
+    const login = await c.post("/api/v1/auth/login",
+      { email: "sec36@example.com", password: PASSWORD });
+    assert.equal(login.status, 200, JSON.stringify(login.json));
+
+    const me = await c.get("/api/v1/identity/terms/me");
+    assert.equal(me.data.placeholder, true);
+    assert.equal(me.data.consentKind, "placeholder-consent");
+    assert.equal(me.data.acceptedConsentKind, "placeholder-consent");
+    assert.equal(me.data.hasAcceptedCurrent, true);
+    assert.equal(me.data.requiresReconsent, false);
+
+    // Readiness: terms gate fails while placeholder (public ok-only).
+    const ready = await (await fetch(`${base}/health/ready`)).json();
+    assert.deepEqual(ready.data.checks.terms, { ok: false });
+    assert.equal(registry.readiness().ok, false);
+    assert.match(registry.readiness().reason, /placeholder-consent/);
+
+    // Operator publishes real text as v2 (hash-pinned, verified).
+    const content = "operator-approved terms text (test fixture)";
+    registry.registerVersion({
+      version: "v2", contentRef: "docs/legal/terms-v2",
+      contentHash: hashTermsContent(content), content,
+    });
+    registry.makeEffective("v2");
+
+    // Old placeholder acceptance does not count: re-consent required.
+    const meAfter = await c.get("/api/v1/identity/terms/me");
+    assert.equal(meAfter.data.currentVersion, "v2");
+    assert.equal(meAfter.data.placeholder, false);
+    assert.equal(meAfter.data.consentKind, "terms-consent");
+    assert.equal(meAfter.data.acceptedVersion, "v1");
+    assert.equal(meAfter.data.acceptedConsentKind, "placeholder-consent");
+    assert.equal(meAfter.data.hasAcceptedCurrent, false);
+    assert.equal(meAfter.data.requiresReconsent, true);
+
+    const readyAfter = await (await fetch(`${base}/health/ready`)).json();
+    assert.deepEqual(readyAfter.data.checks.terms, { ok: true });
+
+    const accepted = await c.post("/api/v1/identity/terms/accept",
+      { termsVersion: "v2" });
+    assert.equal(accepted.status, 200, JSON.stringify(accepted.json));
+    assert.equal(accepted.data.placeholder, false);
+    assert.equal(accepted.data.consentKind, "terms-consent");
+    assert.equal(accepted.data.contentHash, hashTermsContent(content));
+    assert.equal(accepted.data.hasAcceptedCurrent, true);
+    const meFinal = await c.get("/api/v1/identity/terms/me");
+    assert.equal(meFinal.data.requiresReconsent, false);
+  } finally {
+    await app.close();
+  }
+});

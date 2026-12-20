@@ -243,12 +243,14 @@ test("roles on: service path selects main_service, app path main_app + tenant", 
     const check = await pg.rolesCheck();
     assert.equal(check.ok, true, JSON.stringify(check));
     assert.equal(check.runtimeRoles.separateServiceLogin, false);
-    // Wave 24: pilot modules routed, the rest counted service-path.
+    // Wave 24/25: app-path modules routed, the rest counted.
     assert.deepEqual(check.runtimeRoles.appPathModules,
-      ["chat", "exam", "notifications"]);
-    assert.equal(check.runtimeRoles.servicePathModules.length, 36);
-    assert.match(check.runtimeRoles.appPath, /pilot modules \[chat, exam, notifications\]/);
-    assert.match(check.runtimeRoles.appPath, /36 modules still on the service path/);
+      ["audit", "chat", "exam", "files", "institution", "language",
+        "learning", "notifications", "support"]);
+    assert.equal(check.runtimeRoles.servicePathModules.length, 30);
+    assert.match(check.runtimeRoles.appPath,
+      /app-path modules \[audit, chat, exam, files, institution, language, learning, notifications, support\]/);
+    assert.match(check.runtimeRoles.appPath, /30 modules still on the service path/);
   } finally { await pg.close(); }
 });
 

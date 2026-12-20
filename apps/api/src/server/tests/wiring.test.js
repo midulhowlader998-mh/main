@@ -20,6 +20,9 @@ import { BooksService } from "../../modules/books/index.js";
 import { InMemoryWalletStore } from "../../modules/wallet/index.ts";
 import { InMemoryBillingStore } from "../../modules/billing/index.ts";
 import { PaymentsService } from "../../modules/payments/index.js";
+import {
+  createDefaultTermsRegistry, hashTermsContent,
+} from "../terms-registry.js";
 
 // Every module createWiredApp mounts, sorted (Wave 12: content, money,
 // comms, platform, education and marketplace wiring; Wave 13: ai +
@@ -94,6 +97,10 @@ async function makeUser(base, handle) {
   assert.equal(registered.status, 202, JSON.stringify(registered.json));
   assert.deepEqual(registered.data, {
     accepted: true, emailVerified: false, verificationDelivery: "not_configured",
+    terms: {
+      version: "v1", placeholder: true,
+      consentKind: "placeholder-consent", contentHash: null,
+    },
   });
   const login = await client.post("/api/v1/auth/login", {
     email: `${handle}@example.com`, password: PASSWORD,
@@ -156,6 +163,10 @@ test("register -> login -> session: cookie flags, me/profile, honest failures", 
     assert.equal(dupe.status, 202);
     assert.deepEqual(dupe.data, {
       accepted: true, emailVerified: false, verificationDelivery: "not_configured",
+      terms: {
+        version: "v1", placeholder: true,
+        consentKind: "placeholder-consent", contentHash: null,
+      },
     });
     const wrong = await anon.post("/api/v1/auth/login", {
       email: "alice_a@example.com", password: "wrong-password-1",
@@ -537,6 +548,8 @@ test("readiness is honest: wired + auth + rbac green, in-memory persistence not 
     assert.equal(data.checks.modulesWired.ok, true);
     // Public persistence detail is the ok flag only (mode is ops detail).
     assert.deepEqual(data.checks.persistence, { ok: false });
+    // SEC-36: placeholder terms also fail readiness, ok-flag only.
+    assert.deepEqual(data.checks.terms, { ok: false });
   } finally {
     await app.close();
   }
@@ -554,11 +567,22 @@ test("persistent declaration requires injected stores; with them readiness can g
     // module without a persistent dep fails this test loudly.
     const probe = await createWiredApp({ loadModuleCode: false, rateLimit: false });
     const svc = probe.services;
+    // SEC-36: green readiness also needs real, hash-verified terms
+    // effective — the default placeholder registry fails the gate.
+    const termsRegistry = createDefaultTermsRegistry();
+    const termsContent = "operator-approved terms text (test fixture)";
+    termsRegistry.registerVersion({
+      version: "v2", contentRef: "docs/legal/terms-v2",
+      contentHash: hashTermsContent(termsContent), content: termsContent,
+    });
+    termsRegistry.makeEffective("v2");
     await withWired({
       modulesDir: dir,
       loadModuleCode: true,
       persistent: true,
-      identityDeps: { repo: new InMemoryIdentityRepository() },
+      identityDeps: {
+        repo: new InMemoryIdentityRepository(), termsRegistry,
+      },
       tenantDeps: { repo: new InMemoryTenantRepository() },
       rbacDeps: { store: new RbacStore() },
       learningDeps: { service: new LearningService() },

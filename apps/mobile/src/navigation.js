@@ -34,6 +34,7 @@ export const ROUTES = Object.freeze({
   "notifications": Object.freeze({ authRequired: true, tab: "notifications" }),
   "tenants": Object.freeze({ authRequired: true, tab: "profile" }),
   "tenant-create": Object.freeze({ authRequired: true, tab: "profile" }),
+  "tenant-members": Object.freeze({ authRequired: true, tab: "profile" }),
   "learning": Object.freeze({ authRequired: true, tab: "systems" }),
   "security": Object.freeze({ authRequired: true, tab: "profile" }),
   "payout-destinations": Object.freeze({ authRequired: true, tab: "profile" }),

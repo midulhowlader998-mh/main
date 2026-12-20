@@ -36,6 +36,10 @@ function makeFakeService(overrides: Record<string, unknown> = {}) {
         handle: "someone",
         emailVerified: false,
         verificationDelivery: "not_configured",
+        terms: {
+          version: "v1", placeholder: true,
+          consentKind: "placeholder-consent", contentHash: null,
+        },
       };
     },
     verifyEmail: async (token: unknown) => {
@@ -54,6 +58,15 @@ function makeFakeService(overrides: Record<string, unknown> = {}) {
       }
       return { verified: true, accountId: "acct-secret" };
     },
+    termsConsentSummary: (version: string) => ({
+      version, placeholder: true,
+      consentKind: "placeholder-consent", contentHash: null,
+    }),
+    getCurrentTerms: () => ({
+      version: "v1", placeholder: true,
+      consentKind: "placeholder-consent", contentRef: null,
+      contentHash: null, acceptedVersions: ["v1"],
+    }),
     resendVerification: async (email: unknown) => {
       calls.resendVerification.push(email);
       return { accepted: true, verificationDelivery: "not_configured" };
@@ -209,6 +222,10 @@ test("register: 202 acceptance shape, terms forwarded, no account fields", async
       accepted: true,
       emailVerified: false,
       verificationDelivery: "not_configured",
+      terms: {
+      version: "v1", placeholder: true,
+      consentKind: "placeholder-consent", contentHash: null,
+    },
     });
   }
   assert.equal(calls.register.length, 2);
@@ -373,6 +390,10 @@ test("register: core IDENTITY_DUPLICATE/CONTACT_IN_USE never leaves the route (P
         accepted: true,
         emailVerified: false,
         verificationDelivery: "accepted",
+        terms: {
+        version: "v1", placeholder: true,
+        consentKind: "placeholder-consent", contentHash: null,
+    },
       });
       assert.ok(!JSON.stringify(result.body).includes(code));
     }

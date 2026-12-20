@@ -12,7 +12,7 @@ import { totpCode } from "./secrets.ts";
 import { IdentityService } from "./service.ts";
 // The real registry the server injects — wiring shape proven here.
 // @ts-expect-error plain JS module, no types
-import { createDefaultTermsRegistry } from "../../server/terms-registry.js";
+import { createDefaultTermsRegistry, hashTermsContent } from "../../server/terms-registry.js";
 
 const NOW = new Date("2026-12-20T00:00:00.000Z");
 const valid = {
@@ -260,16 +260,24 @@ test("terms registry: acceptance recorded, placeholder explicit, v2 flow", async
   const registry = createDefaultTermsRegistry();
   const ctx = makeService({ termsRegistry: registry });
   assert.deepEqual(ctx.service.getCurrentTerms(), {
-    version: "v1", placeholder: true, contentRef: null,
-    acceptedVersions: ["v1"],
+    version: "v1", placeholder: true,
+    consentKind: "placeholder-consent", contentRef: null,
+    contentHash: null, acceptedVersions: ["v1"],
   });
 
-  await ctx.service.register(valid);
+  const registered = await ctx.service.register(valid);
+  // SEC-36: register answer names the consent placeholder-consent.
+  assert.deepEqual(registered.terms, {
+    version: "v1", placeholder: true,
+    consentKind: "placeholder-consent", contentHash: null,
+  });
   const account = await ctx.repo.findAccountByEmail(valid.email);
   const acceptances = registry.acceptancesFor(account!.id);
   assert.equal(acceptances.length, 1);
   assert.equal(acceptances[0].version, "v1");
   assert.equal(acceptances[0].placeholder, true);
+  assert.equal(acceptances[0].consentKind, "placeholder-consent");
+  assert.equal(acceptances[0].contentHash, null);
   assert.equal(acceptances[0].source, "registration");
 
   // Duplicate registration records nothing for the existing account.
@@ -288,13 +296,46 @@ test("terms registry: acceptance recorded, placeholder explicit, v2 flow", async
   const status = await ctx.service.getTermsStatus(account!.id);
   assert.equal(status.currentVersion, "v2");
   assert.equal(status.acceptedVersion, "v1");
+  assert.equal(status.acceptedConsentKind, "placeholder-consent");
   assert.equal(status.hasAcceptedCurrent, false);
+  assert.equal(status.requiresReconsent, true);
   const accepted = await ctx.service.acceptTerms(account!.id, "v2");
   assert.equal(accepted.placeholder, true);
+  assert.equal(accepted.consentKind, "placeholder-consent");
   assert.equal(accepted.hasAcceptedCurrent, true);
   assert.equal(registry.acceptancesFor(account!.id).length, 2);
   assert.equal(
     (await ctx.repo.findAccountById(account!.id))!.termsVersion, "v2");
+
+  // SEC-36: real text lands as a new hash-pinned version. The old
+  // placeholder acceptance does NOT count toward it — status says
+  // re-consent is required until the account accepts v3 itself.
+  const content = "operator-approved terms text (test fixture)";
+  registry.registerVersion({
+    version: "v3", contentRef: "docs/legal/terms-v3",
+    contentHash: hashTermsContent(content), content,
+  });
+  registry.makeEffective("v3");
+  const realStatus = await ctx.service.getTermsStatus(account!.id);
+  assert.equal(realStatus.currentVersion, "v3");
+  assert.equal(realStatus.placeholder, false);
+  assert.equal(realStatus.consentKind, "terms-consent");
+  assert.equal(realStatus.acceptedVersion, "v2");
+  assert.equal(realStatus.acceptedConsentKind, "placeholder-consent");
+  assert.equal(realStatus.hasAcceptedCurrent, false,
+    "placeholder acceptance never counts toward real terms");
+  assert.equal(realStatus.requiresReconsent, true);
+  // Placeholder v2 consent is no longer accepted at all.
+  await expectCode(ctx.service.acceptTerms(account!.id, "v2"),
+    "VALIDATION_ERROR");
+  const realAccepted = await ctx.service.acceptTerms(account!.id, "v3");
+  assert.equal(realAccepted.placeholder, false);
+  assert.equal(realAccepted.consentKind, "terms-consent");
+  assert.equal(realAccepted.contentHash, hashTermsContent(content));
+  assert.equal(realAccepted.hasAcceptedCurrent, true);
+  assert.equal(
+    (await ctx.service.getTermsStatus(account!.id)).requiresReconsent,
+    false);
 });
 
 function ctxFor(overrides: Partial<RouteContext> = {}): RouteContext {
@@ -353,7 +394,8 @@ test("routes: challenge body carries no cookie; kill-switch gates re-checked", a
 
   const terms = await find("GET", "/api/v1/identity/terms").handler(ctxFor());
   assert.deepEqual(terms.body, {
-    version: "v1", placeholder: true, contentRef: null,
-    acceptedVersions: ["v1"],
+    version: "v1", placeholder: true,
+    consentKind: "placeholder-consent", contentRef: null,
+    contentHash: null, acceptedVersions: ["v1"],
   });
 });

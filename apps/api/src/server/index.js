@@ -23,7 +23,8 @@ export {
 export { CORE_SCHEMA_OVERRIDES } from "./openapi-overrides.js";
 export {
   TermsRegistry, TermsRegistryError, createDefaultTermsRegistry,
-  TERMS_STATUSES, TERMS_REGISTRY_SQL,
+  TERMS_STATUSES, TERMS_REGISTRY_SQL, TERMS_CONSENT_KINDS,
+  consentKindFor, hashTermsContent, normalizeTermsContentHash,
 } from "./terms-registry.js";
 export {
   createPostgresWiring,

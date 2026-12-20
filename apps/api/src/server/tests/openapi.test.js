@@ -238,7 +238,7 @@ test("drift: committed docs/api/parts match the wired route table", async () => 
   assert.ok(doc.tags.length >= 40, `expected >=40 module tags, got ${doc.tags.length}`);
 });
 
-test("core overrides: 90 documented operations with real fields, rest envelope-only", async () => {
+test("core overrides: 135 documented operations with real fields, rest envelope-only", async () => {
   const app = await createWiredApp({ rateLimit: { enabled: false } });
   let doc;
   try {
@@ -251,11 +251,12 @@ test("core overrides: 90 documented operations with real fields, rest envelope-o
     for (const [method, op] of Object.entries(item)) ops.push([method.toUpperCase(), path, op]);
   }
   const documented = ops.filter(([, , op]) => op["x-schema-status"] === "documented");
-  assert.equal(documented.length, 90,
+  assert.equal(documented.length, 135,
     "auth 9 + tenant 2 + wallet destinations 5 + wallet 10 + billing 6 + " +
     "payments 4 + institution 2 + exam 2 + fees 9 + community 12 + " +
-    "chat 10 + support 10 + notifications 9");
-  assert.equal(Object.keys(CORE_SCHEMA_OVERRIDES).length, 90);
+    "chat 10 + support 10 + notifications 9 + learning 11 + courses 11 + " +
+    "books 11 + shop 12");
+  assert.equal(Object.keys(CORE_SCHEMA_OVERRIDES).length, 135);
   for (const [, , op] of ops) {
     if (op["x-schema-status"] !== "documented") {
       assert.equal(op["x-schema-status"], "envelope-only");
@@ -436,6 +437,116 @@ test("core overrides: 90 documented operations with real fields, rest envelope-o
     "on replay only the flag that fired (duplicate/deduped) is present");
   const cancel = doc.paths["/api/v1/notifications/{id}/cancel"].post;
   assert.ok("409" in cancel.responses);
+  // Negative numeric bounds are real schema, not description prose:
+  // utcOffsetMinutes carries minimum -720 in request and response.
+  assert.equal(
+    prefs.requestBody.content["application/json"].schema
+      .properties.quietHours.properties.utcOffsetMinutes.minimum, -720);
+  assert.equal(
+    prefs.requestBody.content["application/json"].schema
+      .properties.quietHours.properties.utcOffsetMinutes.maximum, 840);
+  const prefsData = doc.paths["/api/v1/notifications/preferences"].get
+    .responses["200"].content["application/json"].schema.properties.data;
+  assert.equal(
+    prefsData.properties.preferences.properties.quietHours
+      .properties.utcOffsetMinutes.minimum, -720);
+
+  // Wave 25 content batch: exact fields/bounds/statuses from handlers.
+  const learnCreate = doc.paths["/api/v1/learning/courses"].post;
+  assert.deepEqual(
+    learnCreate.requestBody.content["application/json"].schema.required,
+    ["slug", "titleBn", "titleEn"]);
+  assert.equal(
+    learnCreate.requestBody.content["application/json"].schema
+      .properties.priceMinor.maximum, 1000000000);
+  const learnList = doc.paths["/api/v1/learning/courses"].get;
+  assert.ok(learnList.parameters.some((x) => x.name === "status"));
+  assert.ok("400" in learnList.responses,
+    "learning paging is validated, not clamped");
+  const learnPatch = doc.paths["/api/v1/learning/courses/{id}"].patch;
+  assert.deepEqual(
+    learnPatch.requestBody.content["application/json"].schema.required,
+    ["expectedVersionNo"]);
+  const transition = doc.paths["/api/v1/learning/courses/{id}/transition"].post;
+  assert.ok("409" in transition.responses && "400" in transition.responses,
+    "illegal move 409 and publish gate 400 are distinct");
+  const learnEnroll = doc.paths["/api/v1/learning/courses/{id}/enroll"].post;
+  assert.ok("402" in learnEnroll.responses && "422" in learnEnroll.responses);
+  const complete = doc.paths[
+    "/api/v1/learning/enrollments/{id}/lessons/{lessonId}/complete"].post;
+  assert.equal(
+    complete.requestBody.content["application/json"].schema
+      .properties.activityDate.format, "date");
+
+  const coursesCreate = doc.paths["/api/v1/courses"].post;
+  assert.deepEqual(
+    coursesCreate.requestBody.content["application/json"].schema.required,
+    ["slug", "title"]);
+  assert.match(
+    coursesCreate.requestBody.content["application/json"].schema
+      .properties.certificateEnabled.description, /Boolean\(value\)/,
+    "the Boolean() coercion is documented, not hidden");
+  const coursesPublic = doc.paths["/api/v1/courses"].get;
+  assert.deepEqual(coursesPublic.security, []);
+  assert.ok(!("401" in coursesPublic.responses));
+  const enrol = doc.paths["/api/v1/courses/{id}/enrol"].post;
+  assert.deepEqual(
+    enrol.responses["201"].content["application/json"].schema
+      .properties.data.properties.status.enum,
+    ["pending_payment", "active", "suspended", "completed", "expired", "cancelled"]);
+  assert.ok("409" in enrol.responses && "422" in enrol.responses);
+  const lessonList = doc.paths["/api/v1/courses/{id}/lessons"].get;
+  assert.ok(lessonList.parameters.some((x) => x.name === "includeDrafts"));
+
+  const booksList = doc.paths["/api/v1/books"].get;
+  assert.deepEqual(booksList.security, []);
+  assert.ok(booksList.parameters.some((x) => x.name === "sort"));
+  assert.match(
+    booksList.parameters.find((x) => x.name === "limit").description,
+    /clamped/, "books paging clamps instead of erroring, and says so");
+  const bookCreate = doc.paths["/api/v1/books"].post;
+  assert.deepEqual(
+    bookCreate.requestBody.content["application/json"].schema.required,
+    ["title", "author"]);
+  assert.equal(
+    bookCreate.requestBody.content["application/json"].schema
+      .properties.chapters.items.required.join(","), "title,body");
+  const readChapter = doc.paths["/api/v1/books/{id}/chapters/{chapterId}"].get;
+  assert.ok("402" in readChapter.responses,
+    "the paid gate on chapter bodies is documented");
+  const bookmark = doc.paths["/api/v1/books/bookmarks"].post;
+  assert.ok("201" in bookmark.responses && "422" in bookmark.responses);
+
+  const shopProducts = doc.paths["/api/v1/shop/products"].get;
+  const publicProduct = shopProducts.responses["200"].content["application/json"]
+    .schema.properties.data.properties.products.items;
+  assert.ok(!("assetRef" in publicProduct.properties) &&
+    !("licenseStock" in publicProduct.properties),
+    "public product view strips the paid asset and stock");
+  const productCreate = doc.paths["/api/v1/shop/shops/{id}/products"].post;
+  assert.deepEqual(
+    productCreate.requestBody.content["application/json"].schema.required,
+    ["title", "kind", "priceMinor", "currency"]);
+  assert.match(
+    productCreate.requestBody.content["application/json"].schema
+      .properties.currency.description, /uppercased/,
+    "shop currency coercion differs from courses/books and says so");
+  assert.ok("shippingAddress" in
+    productCreate.requestBody.content["application/json"].schema.properties,
+    "physical-goods fields are documented as rejected, not omitted");
+  const checkout = doc.paths["/api/v1/shop/checkouts"].post;
+  assert.deepEqual(
+    checkout.requestBody.content["application/json"].schema.required,
+    ["items"]);
+  assert.ok(checkout.parameters.some((x) => x.name === "Idempotency-Key"));
+  assert.ok("403" in checkout.responses && "409" in checkout.responses &&
+    "422" in checkout.responses);
+  const orderItem = checkout.responses["201"].content["application/json"]
+    .schema.properties.data.properties.items.items;
+  assert.ok(!orderItem.required.includes("assetRef"),
+    "buyer pre-delivery items carry no assetRef");
+  const myOrders = doc.paths["/api/v1/shop/my-orders"].get;
+  assert.ok(myOrders.parameters.some((x) => x.name === "as"));
   assert.deepEqual(validateOpenApiDocument(doc), []);
 });
 
@@ -470,6 +581,57 @@ test("override validation: malformed overrides fail loud, summary-only is not do
       } } } },
     },
   }, /pattern does not compile/);
+  // Numeric bounds: negative minimum/maximum/exclusive bounds are
+  // legitimate (utcOffsetMinutes [-720, 840]); contradictory or
+  // non-numeric bounds and bad counts fail loud.
+  const withSchema = (schema) => ({
+    "POST /api/v1/auth/login": {
+      requestBody: { content: { "application/json": { schema } } },
+    },
+  });
+  const negDoc = buildOpenApiDocument(SAMPLE, {
+    overrides: withSchema({
+      type: "object",
+      properties: {
+        utcOffsetMinutes: { type: "integer", minimum: -720, maximum: 840 },
+        delta: { type: "number", exclusiveMinimum: -1.5, exclusiveMaximum: -0.5 },
+        belowZero: { type: "integer", maximum: -1 },
+      },
+    }),
+  });
+  const negProps = negDoc.paths["/api/v1/auth/login"].post
+    .requestBody.content["application/json"].schema.properties;
+  assert.equal(negProps.utcOffsetMinutes.minimum, -720);
+  assert.equal(negProps.delta.exclusiveMinimum, -1.5);
+  assert.equal(negProps.belowZero.maximum, -1);
+  bad(withSchema({ type: "integer", minimum: 10, maximum: 5 }),
+    /minimum \(10\) exceeds maximum \(5\)/);
+  bad(withSchema({ type: "integer", minimum: -5, maximum: -10 }),
+    /exceeds maximum/);
+  bad(withSchema({ type: "number", exclusiveMinimum: 5, maximum: 5 }),
+    /exclusiveMinimum.*must be below maximum/);
+  bad(withSchema({ type: "number", minimum: 5, exclusiveMaximum: 5 }),
+    /exclusiveMaximum.*must be above minimum/);
+  bad(withSchema({ type: "number", exclusiveMinimum: 1, exclusiveMaximum: 1 }),
+    /exclusiveMinimum.*must be below exclusiveMaximum/);
+  bad(withSchema({ type: "integer", minimum: "-720" }),
+    /minimum must be a finite number/);
+  bad(withSchema({ type: "integer", maximum: Number.NaN }),
+    /maximum must be a finite number/);
+  bad(withSchema({ type: "integer", exclusiveMinimum: true }),
+    /exclusiveMinimum must be a finite number/);
+  bad(withSchema({ type: "string", minLength: -1 }),
+    /minLength must be a non-negative integer/);
+  bad(withSchema({ type: "string", minLength: 2.5 }),
+    /minLength must be a non-negative integer/);
+  bad(withSchema({ type: "string", minLength: 5, maxLength: 2 }),
+    /minLength \(5\) exceeds maxLength \(2\)/);
+  bad(withSchema({ type: "array", minItems: 3, maxItems: 1 }),
+    /minItems \(3\) exceeds maxItems \(1\)/);
+  bad(withSchema({ type: "number", multipleOf: 0 }),
+    /multipleOf must be a positive finite number/);
+  bad(withSchema({ type: "number", multipleOf: -2 }),
+    /multipleOf must be a positive finite number/);
   // A stale core override (route renamed away) is the same loud fail.
   bad({ "POST /api/v1/auth/sign-in": { summary: "x" } }, /stale OpenAPI override/);
 
@@ -566,7 +728,7 @@ test("live wired openapi.json serves the same CORE overrides as docs/api", async
     const documented = Object.values(live.paths)
       .flatMap((item) => Object.values(item))
       .filter((op) => op["x-schema-status"] === "documented");
-    assert.equal(documented.length, 90);
+    assert.equal(documented.length, 135);
     const payout = live.paths["/api/v1/wallet/payouts"].post;
     assert.equal(payout["x-schema-status"], "documented");
     assert.deepEqual(
