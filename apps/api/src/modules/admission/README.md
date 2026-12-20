@@ -1,0 +1,106 @@
+# Admission module (cycle · application · document · review · seat)
+
+Plain JS ESM, no dependencies, in-memory reference store.
+Run: `node --test tests/*.test.js`
+
+```js
+import { AdmissionService } from "./index.js";
+const svc = new AdmissionService();
+const cycle = svc.createCycle({ actorId: adminId, institutionId, title: "Class 6 Admission 2026",
+  program: "Class 6", session: "2026", capacity: 120, ranking: "fifo", // or "merit"
+  reviewerIds: [reviewerId],
+  requiredDocuments: [{ key: "transcript", label: "Transcript" }, { key: "photo", label: "Photo" }] });
+svc.openCycle(cycle.id, { actorId: adminId });
+const app = svc.createApplication(cycle.id, { applicantId, fullName, contactEmail });
+svc.uploadDocument(app.id, "transcript", { applicantId, fileRef });   // submitted, NOT verified
+svc.uploadDocument(app.id, "photo", { applicantId, fileRef });
+svc.submitApplication(app.id, { applicantId });                        // needs docs submitted
+svc.startReview(app.id, { actorId: reviewerId });
+svc.verifyDocument(app.id, "transcript", { actorId: reviewerId });     // staff decision
+svc.verifyDocument(app.id, "photo", { actorId: reviewerId });
+svc.approveApplication(app.id, { actorId: reviewerId });               // offered, or waitlisted if full
+svc.acceptOffer(app.id, { applicantId });
+svc.enrolApplication(app.id, { applicantId });                         // accepted offer required
+svc.summary(cycle.id);                                                 // recorded counts only
+```
+
+## State machines
+
+- **Cycle** `draft → open → closed → archived`. Applications are accepted
+  only while `open` and inside `opensAt`/`closesAt` (time is checked, not
+  just status). Closing stops new applications; review, offers and
+  enrolment of existing applicants continue. Archiving is refused while
+  live applications remain (enrolled/terminal/draft do not block).
+  Ranking and window freeze once an application is submitted — the terms
+  applicants applied under cannot be silently rewritten.
+- **Application** `draft → submitted → under_review → offered / waitlisted /
+  rejected`, with `documents_required` looping back to `submitted`, and
+  `offered → accepted → enrolled`. Terminal: `rejected`, `declined`,
+  `withdrawn`, `expired` (offer lapsed). One live application per applicant
+  per cycle; after a terminal outcome the applicant may apply again and the
+  old record stays as history.
+- **Document** `pending → submitted → verified | rejected`. One slot per
+  required document is created with the application; extra documents are
+  allowed, labelled `required: false`, and never satisfy a required slot.
+- **Seat** is not a row: it is the count of `offered + accepted + enrolled`
+  against `capacity`, reported on every cycle read as
+  `seats {capacity, allocated, available, offered, accepted, enrolled, waitlisted}`.
+
+## Honest by construction — no fake seats, no fake verification
+
+- **Capacity is a hard ceiling.** Approving into a full cycle waitlists
+  (with a real `waitlistPosition`); it never over-offers. Capacity cannot
+  be cut below seats already allocated (`CAPACITY_BELOW_ALLOCATED`).
+  Increasing capacity promotes the waitlist immediately, in order.
+- **Upload proves nothing.** Submission requires every required document
+  at least `submitted`; an offer requires every required document
+  `verified` by staff (`DOCUMENTS_NOT_VERIFIED` otherwise). Rejection needs
+  a reason, is shown to the applicant, and re-upload bumps `version`.
+  A verified document cannot be silently replaced, and documents of an
+  offered/accepted/enrolled application cannot be rejected out from under
+  the offer — revoke the offer first (reason required).
+- **Waitlist order is explicit.** `fifo`: waitlisted time, then submission
+  time. `merit`: review score descending (score is required to approve in
+  a merit cycle), then time. A new approval never jumps an existing
+  waitlist. When a seat frees — decline, withdraw, revoke, offer expiry,
+  capacity increase — the head is promoted automatically and audited
+  (`promoted_from_waitlist` review record). If the head's documents are
+  not all verified, promotion stops at the head rather than skipping them;
+  verifying the last document then promotes them if a seat is free.
+- **Offers expire.** `offerValidityDays` (default 7) sets `offerExpiresAt`;
+  expiry is reflected lazily on any read/mutation, frees the seat and
+  promotes the waitlist. Accepting after expiry fails (`OFFER_EXPIRED` /
+  already `expired`). Accepted offers do not expire.
+- **People gates.** Only cycle staff (creator, listed `reviewerIds`, or
+  admin) review, verify documents, assign reviewers or change capacity.
+  Nobody reviews or verifies their own application
+  (`SELF_REVIEW_FORBIDDEN`). Applicants read/act only on their own
+  application; application lists are staff-only.
+- **Enrolment is a recorded transition, not a payment claim.**
+  `enrolApplication` requires an accepted offer and verified documents.
+  This module collects no fee and verifies no identity/payment — the
+  parent must gate the call on its own checks.
+- **Reporting.** `summary()` counts recorded state only
+  (`source: "recorded_applications_only"`); every decision is in the
+  append-only review history (`listReviews`) and audit log (`listAudit`).
+
+## Kill-switch
+
+Flags: `module`, `cycles`, `applications`, `review`, `documents`, `seats`.
+Disabling requires actor + reason and is audit-logged. Reads stay available
+while disabled, and offer expiry is still reflected (it is time truth) —
+but the waitlist promotion it would cause is a new seat allocation, so it
+waits until `seats` is re-enabled (`promoteWaitlist` then fills the seat).
+
+## Honest limits
+
+Storage is an in-memory reference implementation; `migrations/` holds the
+matching PostgreSQL schema (up/down: one-live-application partial UNIQUE,
+one document slot UNIQUE, state-coherence CHECKs, and a trigger refusing
+seat allocation beyond capacity) but it has not been applied to a live
+database here. The parent app must wire HTTP routes, authentication/roles
+(`actorId`/`applicantId`/`isAdmin` are inputs, not proof of identity),
+file storage/signed URLs for `fileRef`, notifications, any fee payment
+before enrolment, and per-cycle serialisation of seat decisions
+(`SELECT … FOR UPDATE` on the cycle row; the trigger is the backstop).
+Nothing here claims a real admission, a verified identity, or a collected fee.

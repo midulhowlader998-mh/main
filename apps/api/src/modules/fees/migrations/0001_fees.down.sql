@@ -1,0 +1,11 @@
+BEGIN;
+DROP TABLE IF EXISTS fees_audit_log;
+DROP TABLE IF EXISTS fees_idempotency_keys;
+DROP TRIGGER IF EXISTS fees_invoices_paid_guard ON fees_invoices;
+DROP FUNCTION IF EXISTS fees_invoice_paid_guard();
+DROP TRIGGER IF EXISTS fees_collections_cap ON fees_collections;
+DROP FUNCTION IF EXISTS fees_collection_cap();
+DROP TABLE IF EXISTS fees_collections;
+DROP TABLE IF EXISTS fees_invoices;
+DROP TABLE IF EXISTS fees_plans;
+COMMIT;
