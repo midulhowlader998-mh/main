@@ -49,7 +49,7 @@ export function createSupportRoutes(service) {
       if (joined === "tickets" && method === "POST") {
         const { subject, body: text, category, channel, priority, tags,
           attachments, idempotencyKey, requesterId, assigneeId, team } = body;
-        const result = service.createTicket(tenantId, actor, {
+        const result = await service.createTicket(tenantId, actor, {
           subject, body: text, category, channel, priority, tags,
           attachments, idempotencyKey, requesterId, assigneeId, team,
         });
@@ -146,4 +146,6 @@ export function createSupportRoutes(service) {
     }
   };
 }
-const ok = (status, body) => ({ status, body });
+// Write-through services resolve mutations after persistence; the
+// body may be that promise and must be awaited, never serialized.
+const ok = async (status, body) => ({ status, body: await body });

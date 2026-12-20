@@ -50,4 +50,22 @@ export class SupportStore {
     }
     return out;
   }
+
+  /** Replace all buckets from snapshot() (host write-through rollback;
+   * the idempotency index is rebuilt from the tickets). */
+  restoreSnapshot(snapshot) {
+    this.#tenants = new Map();
+    for (const [tenantId, b] of Object.entries(snapshot ?? {})) {
+      const bucket = this.bucket(tenantId, true);
+      for (const t of structuredClone(b.tickets ?? [])) {
+        bucket.tickets.set(t.id, t);
+        if (t.idempotencyKey) {
+          bucket.idempotency.set(`${t.requesterId}:${t.idempotencyKey}`, t.id);
+        }
+      }
+      for (const m of structuredClone(b.macros ?? [])) bucket.macros.set(m.id, m);
+      bucket.slaPolicies = structuredClone(b.slaPolicies ?? null);
+      bucket.auditLog = structuredClone(b.auditLog ?? []);
+    }
+  }
 }

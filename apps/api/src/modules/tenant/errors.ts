@@ -20,7 +20,9 @@ export type TenantErrorCode =
   | "ASSIGNMENT_CONFLICT"
   | "ESCALATION_BLOCKED"
   | "INVALID_TRANSITION"
-  | "LAST_OWNER";
+  | "LAST_OWNER"
+  | "INVITE_NOT_FOUND"
+  | "INVITE_INVALID";
 
 const CATALOG: Record<TenantErrorCode, { status: number; en: string; bn: string }> = {
   VALIDATION_ERROR: { status: 400, en: "The request data is invalid.", bn: "অনুরোধের তথ্য সঠিক নয়।" },
@@ -40,6 +42,8 @@ const CATALOG: Record<TenantErrorCode, { status: number; en: string; bn: string 
   ASSIGNMENT_CONFLICT: { status: 409, en: "This role assignment conflicts with the current state.", bn: "এই ভূমিকা বরাদ্দ বর্তমান অবস্থার সঙ্গে মেলে না।" },
   ESCALATION_BLOCKED: { status: 403, en: "You cannot grant more access than you hold.", bn: "নিজের অধিকারের বেশি অধিকার দেওয়া যাবে না।" },
   INVALID_TRANSITION: { status: 409, en: "This status change is not allowed.", bn: "এই অবস্থা-বদল অনুমোদিত নয়।" },
+  INVITE_NOT_FOUND: { status: 404, en: "Invitation not found.", bn: "আমন্ত্রণ পাওয়া যায়নি।" },
+  INVITE_INVALID: { status: 409, en: "This invitation is no longer valid.", bn: "এই আমন্ত্রণ আর বৈধ নয়।" },
   LAST_OWNER: { status: 409, en: "The last owner cannot be removed or demoted.", bn: "শেষ মালিককে অপসারণ বা পদাবনত করা যাবে না।" },
 };
 

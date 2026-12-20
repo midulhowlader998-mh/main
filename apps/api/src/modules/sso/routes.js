@@ -2,10 +2,13 @@ import { SsoError, fail } from "./errors.js";
 
 /**
  * Framework-agnostic route handler. The host app adapts its framework's
- * request to { method, path, query, body, headers, authUserId } and writes
- * back { status, body, headers }. `authUserId` is the platform session user
- * (owner for client management, end user for authorize/consent) — this
- * module never authenticates passwords itself.
+ * request to { method, path, query, body, headers, authUserId,
+ * reauthenticated } and writes back { status, body, headers }.
+ * `authUserId` is the platform session user (owner for client management,
+ * end user for authorize/consent) — this module never authenticates
+ * passwords itself. `reauthenticated` is HOST-asserted only (true right
+ * after a fresh login, to satisfy prompt=login); it is never read from
+ * query/body, so a client cannot forge it.
  *
  *   POST   /sso/clients                  register client (secret shown once)
  *   GET    /sso/clients                  list own clients
@@ -28,7 +31,7 @@ import { SsoError, fail } from "./errors.js";
  * or client_id/client_secret in the form body (public clients: id only).
  */
 export function createSsoRoutes(service) {
-  return async function handle({ method, path, query = {}, body = {}, headers = {}, authUserId = null } = {}) {
+  return async function handle({ method, path, query = {}, body = {}, headers = {}, authUserId = null, reauthenticated = false } = {}) {
     try {
       const seg = String(path).split("/").filter(Boolean);
       if (seg[0] !== "sso") fail("NOT_FOUND", "not found", { status: 404 });
@@ -37,29 +40,32 @@ export function createSsoRoutes(service) {
 
       switch (true) {
         case route === "POST /clients":
-          return ok(201, service.registerClient(requireAuth(authUserId), body));
+          return ok(201, await service.registerClient(requireAuth(authUserId), body));
         case route === "GET /clients":
           return ok(200, { clients: service.listClients(requireAuth(authUserId)) });
         case method === "PATCH" && seg[1] === "clients" && seg.length === 3:
-          return ok(200, { client: service.updateClient(requireAuth(authUserId), seg[2], body) });
+          return ok(200, { client: await service.updateClient(requireAuth(authUserId), seg[2], body) });
         case method === "POST" && seg[1] === "clients" && seg[3] === "rotate-secret":
-          return ok(200, service.rotateClientSecret(requireAuth(authUserId), seg[2]));
+          return ok(200, await service.rotateClientSecret(requireAuth(authUserId), seg[2]));
         case method === "POST" && seg[1] === "clients" && seg[3] === "disable":
-          return ok(200, service.disableClient(requireAuth(authUserId), seg[2]));
+          return ok(200, await service.disableClient(requireAuth(authUserId), seg[2]));
         case method === "POST" && seg[1] === "clients" && seg[3] === "enable":
-          return ok(200, { client: service.enableClient(requireAuth(authUserId), seg[2]) });
+          return ok(200, { client: await service.enableClient(requireAuth(authUserId), seg[2]) });
 
         case route === "GET /authorize":
-          return ok(200, service.authorizeRequest({ ...authorizeParams(query), userId: authUserId }));
+          return ok(200, await service.authorizeRequest(
+            { ...authorizeParams(query), userId: authUserId, reauthenticated: reauthenticated === true }));
         case route === "POST /authorize/approve":
-          return ok(200, service.approveConsent(
-            { ...authorizeParams(body), userId: requireAuth(authUserId), grantedScopes: body.granted_scopes ?? body.grantedScopes }));
+          return ok(200, await service.approveConsent(
+            { ...authorizeParams(body), userId: requireAuth(authUserId),
+              reauthenticated: reauthenticated === true,
+              grantedScopes: body.granted_scopes ?? body.grantedScopes }));
         case route === "POST /authorize/deny":
-          return ok(200, service.denyConsent(
+          return ok(200, await service.denyConsent(
             { ...authorizeParams(body), userId: requireAuth(authUserId) }));
 
         case route === "POST /token":
-          return ok(200, service.token({
+          return ok(200, await service.token({
             grantType: body.grant_type ?? body.grantType,
             code: body.code,
             redirectUri: body.redirect_uri ?? body.redirectUri,
@@ -69,7 +75,7 @@ export function createSsoRoutes(service) {
             ...clientAuth,
           }), { "cache-control": "no-store", pragma: "no-cache" });
         case route === "POST /revoke":
-          service.revoke({ token: body.token, ...clientAuth });
+          await service.revoke({ token: body.token, ...clientAuth });
           return ok(200, {}); // RFC 7009: 200 even for unknown tokens
         case route === "POST /introspect":
           return ok(200, service.introspect({ token: body.token, ...clientAuth }));
@@ -78,7 +84,7 @@ export function createSsoRoutes(service) {
         case route === "GET /consents":
           return ok(200, { consents: service.listConsents(requireAuth(authUserId)) });
         case method === "DELETE" && seg[1] === "consents" && seg.length === 3:
-          return ok(200, service.revokeConsent(requireAuth(authUserId), seg[2]));
+          return ok(200, await service.revokeConsent(requireAuth(authUserId), seg[2]));
         default:
           fail("NOT_FOUND", `no route for ${method} ${path}`, { status: 404 });
       }

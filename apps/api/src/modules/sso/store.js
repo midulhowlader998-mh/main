@@ -22,6 +22,7 @@ export class SsoStore {
 
   putCode(code) { this.codesByHash.set(code.codeHash, code); return code; }
   getCodeByHash(hash) { return this.codesByHash.get(hash) ?? null; }
+  codesWhere(predicate) { return [...this.codesByHash.values()].filter(predicate); }
 
   putToken(token) { this.tokensByHash.set(token.tokenHash, token); return token; }
   getTokenByHash(hash) { return this.tokensByHash.get(hash) ?? null; }

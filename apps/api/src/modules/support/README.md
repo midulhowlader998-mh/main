@@ -171,3 +171,16 @@ priority|tags|escalate|csat`, `POST …/:id/macros/:macroId/apply`,
 ```sh
 node --test tests/*.test.js   # or: npm test
 ```
+
+## PostgreSQL adapter (Wave 16)
+
+`postgres-store.js` (`PostgresSupportStore`) persists tickets (with
+messages/events/CSAT), macros, SLA policies, audit log and kill-switch
+history over the packages/db port (migrations 0001+0002+0003; 0003 adds
+`last_reopened_at`): creation is idempotent per requester+key,
+`saveTicket` is version-conditional, and `hydrate(tenantId)` loads a
+`SupportStore` bucket with the idempotency map rebuilt. It is the
+durable layer beside the synchronous service, not yet wired into the
+live path (host/coordinator work), and is tested against a recording
+fake pool (`tests/postgres-store.test.js`, 9 tests), NOT a live
+PostgreSQL.

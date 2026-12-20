@@ -1,21 +1,32 @@
-export { TenantError, type TenantErrorCode } from "./errors.js";
-export { TenantService } from "./service.js";
-export type { CreateTenantInput, TenantView } from "./service.js";
-export { InMemoryTenantRepository } from "./memory-repository.js";
-export { tenantRoutes } from "./routes.js";
-export type { TenantRoute, TenantRouteContext, TenantRouteResult } from "./routes.js";
-export { RESERVED_SLUGS, SYSTEM_SUBDOMAINS, isReservedSlug, normalizeSlug, parseHostLabel } from "./slug.js";
+export { TenantError, type TenantErrorCode } from "./errors.ts";
+export { TenantService } from "./service.ts";
+export type { CreateTenantInput, TenantInviteView, TenantView } from "./service.ts";
+export { InMemoryTenantRepository } from "./memory-repository.ts";
+export {
+  PostgresTenantRepository,
+  createPostgresTenantRepository,
+  type PostgresDbPort,
+} from "./postgres-repository.ts";
+export { tenantRoutes } from "./routes.ts";
+export type { TenantRoute, TenantRouteContext, TenantRouteResult } from "./routes.ts";
+export { RESERVED_SLUGS, SYSTEM_SUBDOMAINS, isReservedSlug, normalizeSlug, parseHostLabel } from "./slug.ts";
 export {
   DEFAULT_TENANT_CONFIG,
+  PLATFORM_TENANT_REVIEW,
+  PLATFORM_TENANT_SUSPEND,
   ROLE_PERMISSIONS,
   ROLE_RANK,
   TENANT_KINDS,
   TENANT_TRANSITIONS,
-} from "./types.js";
+} from "./types.ts";
 export type {
   HostResolution,
   Membership,
+  PlatformActor,
   Tenant,
+  TenantInvite,
+  TenantInviteStatus,
+  TenantPlanLimits,
   TenantConfig,
   TenantContext,
   TenantDeps,
@@ -25,4 +36,4 @@ export type {
   TenantRole,
   TenantSettings,
   TenantStatus,
-} from "./types.js";
+} from "./types.ts";

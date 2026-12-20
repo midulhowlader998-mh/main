@@ -38,6 +38,8 @@ export class SsoService {
     accessTokenTtlMs = 60 * 60_000,
     refreshTokenTtlMs = 30 * 24 * 60 * 60_000,
     refreshFamilyTtlMs = 90 * 24 * 60 * 60_000,
+    consentTtlMs = 180 * 24 * 60 * 60_000,
+    trustedIntrospectClientIds = [],
     userProfileProvider = null,
   } = {}) {
     for (const [name, v, lo, hi] of [
@@ -45,6 +47,7 @@ export class SsoService {
       ["accessTokenTtlMs", accessTokenTtlMs, 60_000, 24 * 60 * 60_000],
       ["refreshTokenTtlMs", refreshTokenTtlMs, 60 * 60_000, 90 * 24 * 60 * 60_000],
       ["refreshFamilyTtlMs", refreshFamilyTtlMs, refreshTokenTtlMs, 365 * 24 * 60 * 60_000],
+      ["consentTtlMs", consentTtlMs, 60_000, 365 * 24 * 60 * 60_000],
     ]) {
       if (!Number.isFinite(v) || v < lo || v > hi)
         fail("INVALID_CONFIG", `${name} must be between ${lo} and ${hi} ms`);
@@ -56,6 +59,13 @@ export class SsoService {
     this.accessTokenTtlMs = accessTokenTtlMs;
     this.refreshTokenTtlMs = refreshTokenTtlMs;
     this.refreshFamilyTtlMs = refreshFamilyTtlMs;
+    this.consentTtlMs = consentTtlMs;
+    if (!Array.isArray(trustedIntrospectClientIds) ||
+        trustedIntrospectClientIds.some((id) => typeof id !== "string" || !id))
+      fail("INVALID_CONFIG", "trustedIntrospectClientIds must be an array of client ids");
+    // Resource servers (not token-issuing clients) allowed to introspect
+    // other clients' tokens. Empty by default: own-client only.
+    this.trustedIntrospectClientIds = new Set(trustedIntrospectClientIds);
     this.userProfileProvider = userProfileProvider;
   }
 
@@ -122,8 +132,13 @@ export class SsoService {
   updateClient(ownerId, clientId, patch = {}) {
     const client = this.#ownedClient(ownerId, clientId);
     if (patch.name !== undefined) client.name = validateClientName(patch.name);
-    if (patch.redirectUris !== undefined)
+    if (patch.redirectUris !== undefined) {
       client.redirectUris = validateRedirectUris(patch.redirectUris);
+      // SEC-10: a code bound to a now-deregistered redirect URI dies too.
+      for (const c of this.store.codesWhere(
+        (c) => c.clientId === clientId && !client.redirectUris.includes(c.redirectUri)))
+        this.#revokeCodeRecord(c, "redirect_uri_removed");
+    }
     if (patch.homepageUrl !== undefined)
       client.homepageUrl = validatePublicUrl(patch.homepageUrl, "homepageUrl");
     if (patch.logoUrl !== undefined)
@@ -132,11 +147,17 @@ export class SsoService {
       const scopes = parseScopes(patch.allowedScopes);
       if (!scopes.includes("openid")) invalidScope("allowedScopes must include openid");
       client.allowedScopes = scopes;
-      // Narrowing what a client may hold revokes tokens that now exceed it.
+      // Narrowing what a client may hold revokes tokens AND unused codes
+      // that now exceed it (SEC-10: codes used to survive and exchange
+      // into the old, wider scope).
       for (const t of this.store.tokensWhere(
         (t) => t.clientId === clientId && !t.revokedAt &&
           t.scopes.some((s) => !scopes.includes(s))))
         this.#revokeTokenRecord(t, "scope_narrowed");
+      for (const c of this.store.codesWhere(
+        (c) => c.clientId === clientId &&
+          c.scopes.some((s) => !scopes.includes(s))))
+        this.#revokeCodeRecord(c, "scope_narrowed");
     }
     client.updatedAt = iso(this.now());
     this.#audit("client_updated", { clientId, ownerId });
@@ -164,8 +185,13 @@ export class SsoService {
     for (const t of this.store.tokensWhere((t) => t.clientId === clientId && !t.revokedAt)) {
       this.#revokeTokenRecord(t, "client_disabled"); revoked += 1;
     }
-    this.#audit("client_disabled", { clientId, ownerId, tokensRevoked: revoked });
-    return { client: this.#publicClient(client), tokensRevoked: revoked };
+    // SEC-10: unused codes die with the client — re-enabling must not
+    // resurrect a code minted before the disable.
+    let codesRevoked = 0;
+    for (const c of this.store.codesWhere((c) => c.clientId === clientId))
+      if (this.#revokeCodeRecord(c, "client_disabled")) codesRevoked += 1;
+    this.#audit("client_disabled", { clientId, ownerId, tokensRevoked: revoked, codesRevoked });
+    return { client: this.#publicClient(client), tokensRevoked: revoked, codesRevoked };
   }
 
   enableClient(ownerId, clientId) {
@@ -195,7 +221,10 @@ export class SsoService {
    * Validate an authorization request end-to-end (client, exact redirect
    * URI, response_type=code only, mandatory PKCE S256, scopes inside the
    * client's allowance). Returns one of:
-   *  { status: "login_required" }                    no authenticated user
+   *  { status: "login_required" }                    no authenticated user,
+   *        or prompt=login without a fresh re-authentication (SEC-10: the
+   *        host re-authenticates the user, then retries with the
+   *        host-asserted `reauthenticated: true` — never a client param)
    *  { status: "consent_required", consent: {...} }  show the consent screen
    *  { status: "approved", code, redirectTo, ... }   prior consent covers it
    * Errors before redirect-URI validation are thrown, never redirected —
@@ -206,8 +235,13 @@ export class SsoService {
     const req = this.#validateAuthorizeParams(params);
     if (!params.userId) return { status: "login_required", client: this.#consentClient(req.client) };
     requireId(params.userId, "userId");
+    // prompt=login: prior consent/session is never enough — no code (and
+    // no consent screen shortcut) until the host proves a fresh login.
+    if (req.prompt?.includes("login") && params.reauthenticated !== true)
+      return { status: "login_required", prompt: "login", client: this.#consentClient(req.client) };
     const consent = this.store.getConsent(params.userId, req.client.clientId);
-    const covered = consent && req.scopes.every((s) => consent.scopes.includes(s));
+    const covered = consent &&
+      req.scopes.every((s) => this.#consentScopeLive(consent, s));
     if (covered && !req.prompt?.includes("consent"))
       return this.#issueCode(params.userId, req);
     if (req.prompt?.includes("none")) {
@@ -224,9 +258,22 @@ export class SsoService {
         scopes: describeScopes(req.scopes),
         redirectUri: req.redirectUri,
         state: req.state,
-        stateMissing: req.state === null, // client should send state (CSRF)
+        stateMissing: false, // state is mandatory (SEC-10); kept for descriptor compat
       },
     };
+  }
+
+  // Consent expires per scope: each granted scope is live only until its own
+  // expiry, so approving one scope never extends another, and a scope that
+  // was narrowed away and later re-requested needs fresh consent once its
+  // original grant has expired. Legacy records without expiry fail closed.
+  #consentScopeLive(consent, scope) {
+    if (!consent?.scopes?.includes(scope)) return false;
+    const exp = consent.scopeExpiresAt?.[scope] ?? consent.expiresAt;
+    return typeof exp === "string" && Date.parse(exp) > this.now();
+  }
+  #liveConsentScopes(consent) {
+    return (consent?.scopes ?? []).filter((s) => this.#consentScopeLive(consent, s));
   }
 
   /**
@@ -239,17 +286,30 @@ export class SsoService {
     this.killSwitch.assertEnabled("authorization");
     requireId(params.userId, "userId");
     const req = this.#validateAuthorizeParams(params);
+    // prompt=login cannot be satisfied by clicking consent: re-authenticate
+    // first (host-asserted), and record no consent until then.
+    if (req.prompt?.includes("login") && params.reauthenticated !== true)
+      return { status: "login_required", prompt: "login", client: this.#consentClient(req.client) };
     const granted = params.grantedScopes === undefined
       ? req.scopes : parseScopes(params.grantedScopes);
     assertScopesWithin(granted, req.scopes, "authorization request");
     if (!granted.includes("openid"))
       invalidScope("openid cannot be dropped from a login consent");
     const existing = this.store.getConsent(params.userId, req.client.clientId);
+    const liveExisting = existing ? this.#liveConsentScopes(existing) : [];
+    const scopeExpiresAt = {};
+    for (const s of liveExisting)
+      scopeExpiresAt[s] = existing.scopeExpiresAt?.[s] ?? existing.expiresAt;
+    const expiresAt = iso(this.now() + this.consentTtlMs);
+    for (const s of granted) scopeExpiresAt[s] = expiresAt;
+    const scopes = [...new Set([...liveExisting, ...granted])];
     this.store.putConsent({
       userId: params.userId,
       clientId: req.client.clientId,
-      scopes: [...new Set([...(existing?.scopes ?? []), ...granted])],
-      grantedAt: existing?.grantedAt ?? iso(this.now()),
+      scopes,
+      scopeExpiresAt,
+      expiresAt: iso(Math.max(...scopes.map((s) => Date.parse(scopeExpiresAt[s])))),
+      grantedAt: liveExisting.length ? existing.grantedAt : iso(this.now()),
       updatedAt: iso(this.now()),
     });
     this.#audit("consent_granted",
@@ -287,11 +347,17 @@ export class SsoService {
     const scopes = scope === undefined || scope === null || scope === ""
       ? ["openid"] : parseScopes(scope);
     assertScopesWithin(scopes, client.allowedScopes);
+    // SEC-10: state is mandatory (login-CSRF defence) — a missing/empty
+    // state is an invalid request, not a flag on the consent screen.
+    const cleanState = validateOpaqueParam(state, "state");
+    if (cleanState === null || cleanState.trim() === "")
+      fail("STATE_REQUIRED",
+        "state is required (unguessable value, echoed back for CSRF verification)");
     return {
       client,
       redirectUri,
       scopes,
-      state: validateOpaqueParam(state, "state"),
+      state: cleanState,
       nonce: validateOpaqueParam(nonce, "nonce"),
       codeChallenge: validateCodeChallenge(codeChallenge, codeChallengeMethod),
       prompt: validatePrompt(prompt),
@@ -326,6 +392,8 @@ export class SsoService {
       createdAt: iso(this.now()),
       expiresAt: iso(this.now() + this.codeTtlMs),
       usedAt: null,
+      revokedAt: null,
+      revokeReason: null,
     };
     this.store.putCode(record);
     this.#audit("code_issued", { userId, clientId: req.client.clientId, scopes: req.scopes });
@@ -369,6 +437,15 @@ export class SsoService {
       scope: scopes.join(" "),
       ...(refreshToken ? { refresh_token: refreshToken } : {}),
     };
+  }
+
+  /** Kill an unused code. Used/expired codes need no revoking. */
+  #revokeCodeRecord(record, reason) {
+    if (record.usedAt || record.revokedAt) return false;
+    if (Date.parse(record.expiresAt) <= this.now()) return false;
+    record.revokedAt = iso(this.now());
+    record.revokeReason = reason;
+    return true;
   }
 
   #revokeTokenRecord(record, reason) {
@@ -418,6 +495,9 @@ export class SsoService {
     // Burn the code on first presentation by its own client, even if a
     // later check fails, so verifiers/redirects cannot be brute-forced.
     record.usedAt = iso(this.now());
+    if (record.revokedAt)
+      invalidGrant("CODE_REVOKED",
+        "authorization code was revoked (consent withdrawn, client disabled, or scopes/redirect narrowed)");
     if (Date.parse(record.expiresAt) <= this.now())
       invalidGrant("CODE_EXPIRED", "authorization code has expired");
     if (redirectUri !== record.redirectUri)
@@ -426,6 +506,20 @@ export class SsoService {
     validateCodeVerifier(codeVerifier);
     if (!verifyPkce(codeVerifier, record.codeChallenge))
       invalidGrant("PKCE_VERIFICATION_FAILED", "code_verifier does not match code_challenge");
+    // SEC-10 defence in depth: re-validate at exchange time, so no path
+    // that forgot to revoke the code can mint tokens — the redirect URI
+    // must still be registered, scopes still within the client's current
+    // allowance, and consent still live for every scope.
+    if (!client.redirectUris.includes(record.redirectUri))
+      invalidGrant("REDIRECT_URI_MISMATCH",
+        "redirect_uri is no longer registered for this client");
+    if (record.scopes.some((s) => !client.allowedScopes.includes(s)))
+      invalidGrant("SCOPE_NO_LONGER_ALLOWED",
+        "code scopes exceed the client's current allowed scopes");
+    const consent = this.store.getConsent(record.userId, client.clientId);
+    if (!record.scopes.every((s) => this.#consentScopeLive(consent, s)))
+      invalidGrant("CONSENT_REVOKED",
+        "user consent for this code is no longer live");
     const tokens = this.#mintTokens({
       client, userId: record.userId, scopes: record.scopes, nonce: record.nonce,
       familyId: record.familyId,
@@ -458,6 +552,9 @@ export class SsoService {
     if (Date.parse(record.expiresAt) <= this.now() ||
         Date.parse(record.familyExpiresAt) <= this.now())
       invalidGrant("REFRESH_EXPIRED", "refresh token has expired; sign in again");
+    if (record.scopes.some((s) => !client.allowedScopes.includes(s)))
+      invalidGrant("SCOPE_NO_LONGER_ALLOWED",
+        "refresh token scopes exceed the client's current allowed scopes");
     let scopes = record.scopes;
     if (scope !== undefined && scope !== null && scope !== "") {
       scopes = parseScopes(scope);
@@ -498,8 +595,9 @@ export class SsoService {
   /**
    * RFC 7662 introspection for resource servers. Requires an authenticated
    * confidential client (a public client_id alone must not become an oracle
-   * for token validity). When the module kill-switch is off, every token
-   * reports inactive.
+   * for token validity) AND that client must own the token, unless it is in
+   * trustedIntrospectClientIds. When the module kill-switch is off, every
+   * token reports inactive.
    */
   introspect({ token, clientId, clientSecret } = {}) {
     const client = this.#authenticateClient(clientId, clientSecret);
@@ -509,6 +607,12 @@ export class SsoService {
     if (typeof token !== "string" || token === "") return { active: false };
     const record = this.store.getTokenByHash(hashSecret(token));
     if (!record || record.revokedAt || Date.parse(record.expiresAt) <= this.now())
+      return { active: false };
+    // Only the token's own client (or an explicitly trusted resource server)
+    // may introspect it; any other client gets the same non-revealing
+    // inactive answer as for an unknown token — no sub/scope oracle.
+    if (record.clientId !== client.clientId &&
+        !this.trustedIntrospectClientIds.has(client.clientId))
       return { active: false };
     return {
       active: true,
@@ -550,20 +654,27 @@ export class SsoService {
   // -------------------------------------------------------------- consents
   listConsents(userId) {
     requireId(userId, "userId");
-    return this.store.listConsentsByUser(userId).map((c) => {
-      const client = this.store.getClient(c.clientId);
-      return {
-        clientId: c.clientId,
-        clientName: client?.name ?? null,
-        homepageUrl: client?.homepageUrl ?? null,
-        scopes: describeScopes(c.scopes),
-        grantedAt: c.grantedAt,
-        updatedAt: c.updatedAt,
-      };
-    });
+    return this.store.listConsentsByUser(userId)
+      .map((c) => ({ consent: c, live: this.#liveConsentScopes(c) }))
+      .filter(({ live }) => live.length > 0)
+      .map(({ consent: c, live }) => {
+        const client = this.store.getClient(c.clientId);
+        return {
+          clientId: c.clientId,
+          clientName: client?.name ?? null,
+          homepageUrl: client?.homepageUrl ?? null,
+          scopes: describeScopes(live),
+          grantedAt: c.grantedAt,
+          updatedAt: c.updatedAt,
+          expiresAt: c.expiresAt ?? null,
+        };
+      });
   }
 
-  /** User withdraws consent: consent row gone, every token for the pair dead. */
+  /**
+   * User withdraws consent: consent row gone, every token AND unused code
+   * for the pair dead (SEC-10: a pre-revocation code must not exchange).
+   */
   revokeConsent(userId, clientId) {
     requireId(userId, "userId");
     const existed = this.store.deleteConsent(userId, clientId);
@@ -571,8 +682,12 @@ export class SsoService {
     for (const t of this.store.tokensWhere(
       (t) => t.userId === userId && t.clientId === clientId && !t.revokedAt))
       if (this.#revokeTokenRecord(t, "consent_revoked")) revoked += 1;
-    this.#audit("consent_revoked", { userId, clientId, tokensRevoked: revoked });
-    return { consentExisted: existed, tokensRevoked: revoked };
+    let codesRevoked = 0;
+    for (const c of this.store.codesWhere(
+      (c) => c.userId === userId && c.clientId === clientId))
+      if (this.#revokeCodeRecord(c, "consent_revoked")) codesRevoked += 1;
+    this.#audit("consent_revoked", { userId, clientId, tokensRevoked: revoked, codesRevoked });
+    return { consentExisted: existed, tokensRevoked: revoked, codesRevoked };
   }
 
   counts() { return this.store.counts(); }

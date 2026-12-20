@@ -515,3 +515,204 @@ test("audit log records lifecycle without secrets", () => {
   const dump = JSON.stringify(service.store.audit);
   assert.ok(!dump.includes(clientSecret) && !dump.includes(tokens.access_token));
 });
+
+test("introspect: another client's token is inactive, no oracle (SEC-10)", () => {
+  const { service } = makeService();
+  const { client, clientSecret, tokens } = fullFlow(service);
+  const other = register(service, { name: "Other App" });
+  // Authenticated confidential client, but not the token's owner: same
+  // answer as an unknown token, no sub/scope/client_id leak.
+  assert.deepEqual(service.introspect({
+    token: tokens.access_token,
+    clientId: other.client.clientId, clientSecret: other.clientSecret,
+  }), { active: false });
+  assert.equal(service.introspect({
+    token: tokens.access_token, clientId: client.clientId, clientSecret,
+  }).active, true);
+});
+
+test("introspect: explicitly trusted resource server may introspect", () => {
+  const { service } = makeService();
+  const { tokens } = fullFlow(service);
+  const rs = register(service, { name: "Resource Server" });
+  service.trustedIntrospectClientIds.add(rs.client.clientId);
+  const info = service.introspect({
+    token: tokens.access_token,
+    clientId: rs.client.clientId, clientSecret: rs.clientSecret,
+  });
+  assert.equal(info.active, true);
+  assert.equal(info.sub, USER);
+});
+
+test("consent expires: after consentTtlMs prior consent no longer auto-approves (SEC-10)", () => {
+  const { service, advance } = makeService({ consentTtlMs: 60_000 });
+  const { params } = fullFlow(service);
+  assert.equal(service.authorizeRequest(params).status, "approved");
+  advance(60_001);
+  assert.equal(service.authorizeRequest(params).status, "consent_required");
+  assert.deepEqual(service.listConsents(USER), []); // expired consent not listed
+  // Re-consent works and is live again.
+  assert.equal(service.approveConsent(params).status, "approved");
+  assert.equal(service.authorizeRequest(params).status, "approved");
+  assert.ok(service.listConsents(USER)[0].expiresAt);
+});
+
+test("consent expiry is per-scope: approving one scope does not extend another", () => {
+  const { service, advance } = makeService({ consentTtlMs: 60_000 });
+  const { client, params } = fullFlow(service, { scope: "openid email" });
+  advance(30_000);
+  // User re-consents to openid+profile only; email keeps its original expiry.
+  service.approveConsent({ ...params, scope: "openid profile" });
+  advance(30_001); // email grant now expired, profile grant still live
+  assert.equal(service.authorizeRequest(
+    { ...params, scope: "openid profile" }).status, "approved");
+  assert.equal(service.authorizeRequest(
+    { ...params, scope: "openid email" }).status, "consent_required");
+  const listed = service.listConsents(USER);
+  assert.deepEqual(listed[0].scopes.map((x) => x.scope), ["openid", "profile"]);
+  assert.equal(client.clientId, listed[0].clientId);
+});
+
+test("SEC-10: consent revoke / disable / scope-narrow kill unused codes (Wave11)", () => {
+  // (a) consent revoked after code issued -> exchange fails, even though
+  // the code itself was never used.
+  {
+    const { service } = makeService();
+    const { client, clientSecret, verifier, params } = fullFlow(service);
+    const again = service.authorizeRequest(params); // prior consent -> code
+    assert.equal(again.status, "approved");
+    const res = service.revokeConsent(USER, client.clientId);
+    assert.equal(res.codesRevoked, 1);
+    assert.throws(() => service.token({
+      grantType: "authorization_code", code: again.code,
+      clientId: client.clientId, clientSecret, redirectUri: REDIRECT,
+      codeVerifier: verifier,
+    }), (e) => e.code === "CODE_REVOKED" && e.oauthError === "invalid_grant");
+  }
+  // (b) disable -> enable does not resurrect a pre-disable code.
+  {
+    const { service } = makeService();
+    const { client, clientSecret, verifier, params } = fullFlow(service);
+    const again = service.authorizeRequest(params);
+    const res = service.disableClient(OWNER, client.clientId);
+    assert.equal(res.codesRevoked, 1);
+    service.enableClient(OWNER, client.clientId);
+    assert.throws(() => service.token({
+      grantType: "authorization_code", code: again.code,
+      clientId: client.clientId, clientSecret, redirectUri: REDIRECT,
+      codeVerifier: verifier,
+    }), (e) => e.code === "CODE_REVOKED");
+    // Fresh flow after re-enable still works (consent kept).
+    const fresh = service.authorizeRequest(params);
+    assert.equal(fresh.status, "approved");
+    assert.ok(service.token({
+      grantType: "authorization_code", code: fresh.code,
+      clientId: client.clientId, clientSecret, redirectUri: REDIRECT,
+      codeVerifier: verifier,
+    }).access_token);
+  }
+  // (c) narrowing allowedScopes kills a code carrying the dropped scope;
+  // a code inside the new allowance still exchanges.
+  {
+    const { service } = makeService();
+    const { client, clientSecret, verifier, params } =
+      fullFlow(service, { scope: "openid email" });
+    const wide = service.authorizeRequest(params);
+    service.updateClient(OWNER, client.clientId,
+      { allowedScopes: ["openid", "profile"] });
+    assert.throws(() => service.token({
+      grantType: "authorization_code", code: wide.code,
+      clientId: client.clientId, clientSecret, redirectUri: REDIRECT,
+      codeVerifier: verifier,
+    }), (e) => e.code === "CODE_REVOKED");
+  }
+  // (d) removing the bound redirect URI kills the code too.
+  {
+    const { service } = makeService();
+    const { client, clientSecret, verifier, params } = fullFlow(service);
+    const again = service.authorizeRequest(params);
+    service.updateClient(OWNER, client.clientId,
+      { redirectUris: ["https://app.example.com/other-callback"] });
+    assert.throws(() => service.token({
+      grantType: "authorization_code", code: again.code,
+      clientId: client.clientId, clientSecret, redirectUri: REDIRECT,
+      codeVerifier: verifier,
+    }), (e) => e.code === "CODE_REVOKED");
+  }
+});
+
+test("SEC-10: state is mandatory on authorize/approve/deny (Wave11)", () => {
+  const { service } = makeService();
+  const { client } = register(service);
+  const { challenge } = pkce();
+  for (const bad of [undefined, null, "", "   "]) {
+    const params = authorizeParams(client, challenge, { state: bad });
+    assert.throws(() => service.authorizeRequest(params),
+      (e) => e.code === "STATE_REQUIRED", String(bad));
+    assert.throws(() => service.approveConsent(params),
+      (e) => e.code === "STATE_REQUIRED", String(bad));
+    assert.throws(() => service.denyConsent(params),
+      (e) => e.code === "STATE_REQUIRED", String(bad));
+  }
+  assert.equal(service.counts().codes, 0);
+});
+
+test("SEC-10: prompt=login forces re-authentication, prior consent not enough (Wave11)", () => {
+  const { service } = makeService();
+  const { params } = fullFlow(service); // consent now on file
+  const res = service.authorizeRequest({ ...params, prompt: "login" });
+  assert.equal(res.status, "login_required");
+  assert.equal(res.prompt, "login");
+  assert.equal(res.code, undefined);
+  // Consent-clicking does not satisfy prompt=login either, and records
+  // no new consent/code.
+  const codesBefore = service.counts().codes;
+  assert.equal(service.approveConsent({ ...params, prompt: "login" }).status,
+    "login_required");
+  assert.equal(service.counts().codes, codesBefore);
+  // Host-asserted fresh login satisfies it; prior consent then issues.
+  const ok = service.authorizeRequest(
+    { ...params, prompt: "login", reauthenticated: true });
+  assert.equal(ok.status, "approved");
+  assert.ok(ok.code);
+  // prompt=login+consent: reauth first, then the consent screen.
+  assert.equal(service.authorizeRequest(
+    { ...params, prompt: "login consent" }).status, "login_required");
+  assert.equal(service.authorizeRequest(
+    { ...params, prompt: "login consent", reauthenticated: true }).status,
+    "consent_required");
+});
+
+test("SEC-10: exchange re-validates consent; route cannot forge reauthenticated (Wave11)", async () => {
+  // Consent expires between code issue and exchange (code TTL is longer):
+  // the code was never explicitly revoked, exchange must still fail.
+  const { service, advance } = makeService({ consentTtlMs: 60_000 });
+  const { client, clientSecret, verifier, params } = fullFlow(service);
+  const again = service.authorizeRequest(params);
+  assert.equal(again.status, "approved");
+  advance(60_001);
+  assert.throws(() => service.token({
+    grantType: "authorization_code", code: again.code,
+    clientId: client.clientId, clientSecret, redirectUri: REDIRECT,
+    codeVerifier: verifier,
+  }), (e) => e.code === "CONSENT_REVOKED");
+
+  // Over routes, `reauthenticated` in the query is client input and is
+  // ignored; only the host-supplied flag satisfies prompt=login.
+  const { service: svc2 } = makeService();
+  const flow = fullFlow(svc2);
+  const handle = createSsoRoutes(svc2);
+  const query = {
+    client_id: flow.client.clientId, redirect_uri: REDIRECT,
+    response_type: "code", scope: "openid profile", state: "state-123",
+    code_challenge: flow.challenge, code_challenge_method: "S256",
+    prompt: "login", reauthenticated: "true",
+  };
+  const forged = await handle(
+    { method: "GET", path: "/sso/authorize", query, authUserId: USER });
+  assert.equal(forged.body.status, "login_required");
+  const hostAsserted = await handle(
+    { method: "GET", path: "/sso/authorize", query, authUserId: USER,
+      reauthenticated: true });
+  assert.equal(hostAsserted.body.status, "approved");
+});

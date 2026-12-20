@@ -1,4 +1,4 @@
-import type { Membership, Tenant, TenantRepository } from "./types.js";
+import type { Membership, Tenant, TenantInvite, TenantRepository } from "./types.ts";
 
 /**
  * In-memory TenantRepository for tests and local development.
@@ -8,6 +8,7 @@ import type { Membership, Tenant, TenantRepository } from "./types.js";
 export class InMemoryTenantRepository implements TenantRepository {
   private tenants = new Map<string, Tenant>();
   private memberships = new Map<string, Membership>();
+  private invites = new Map<string, TenantInvite>();
 
   async insertTenant(tenant: Tenant): Promise<void> {
     this.tenants.set(tenant.id, structuredClone(tenant));
@@ -56,5 +57,21 @@ export class InMemoryTenantRepository implements TenantRepository {
     return [...this.memberships.values()]
       .filter((m) => m.accountId === accountId)
       .map((m) => structuredClone(m));
+  }
+
+  async insertInvite(invite: TenantInvite): Promise<void> {
+    this.invites.set(invite.id, structuredClone(invite));
+  }
+  async updateInvite(invite: TenantInvite): Promise<void> {
+    this.invites.set(invite.id, structuredClone(invite));
+  }
+  async findInviteById(id: string): Promise<TenantInvite | undefined> {
+    const found = this.invites.get(id);
+    return found ? structuredClone(found) : undefined;
+  }
+  async listInvites(tenantId: string): Promise<TenantInvite[]> {
+    return [...this.invites.values()]
+      .filter((i) => i.tenantId === tenantId)
+      .map((i) => structuredClone(i));
   }
 }
