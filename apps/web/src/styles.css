@@ -213,3 +213,9 @@ h3 { font-size: 19px; margin: 0 0 8px; }
 .page-form fieldset.field { border: 1.5px solid var(--border); border-radius: 12px; padding: 12px; }
 .page-form fieldset.field legend { font-weight: 700; padding: 0 6px; }
 .page-form .check-field { display: flex; gap: 10px; align-items: center; min-height: 44px; }
+
+/* Wave 22: one-time secrets/codes wrap on small screens instead of
+   overflowing; destination status badges stay readable in all themes. */
+.secret-code { overflow-wrap: anywhere; word-break: break-all; font-size: 15px; }
+.dest-status-verified { background: var(--accent); color: var(--on-accent); font-weight: 700; }
+.dest-status-rejected, .dest-status-disabled { opacity: .75; }

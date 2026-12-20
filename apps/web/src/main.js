@@ -37,6 +37,11 @@ import {
 } from "./pages.js";
 import { t } from "./i18n.js";
 import { REMAINING_FORMS, validateRemainingForm } from "./remaining-pages.js";
+import {
+  validateDestinationRegister, validateDestinationReject,
+  validateDestinationVerify, validateMfaConfirm, validateMfaDisable,
+  validatePasswordProof, validatePayout, validateStepUp,
+} from "./security-pages.js";
 
 const root = document.getElementById("app");
 const store = {
@@ -114,7 +119,7 @@ async function loadPage(name, { force = false } = {}) {
   // must never serve the previous tenant's cached page data.
   const key = `${name}:${signedIn ? `${auth.me?.accountId ?? "in"}:${auth.me?.tenantId ?? "none"}` : auth.status}`;
   if (!force && pageLoadedKey === key && pageState[name]?.status === "ready") return;
-  if (["learning", "wallet", "tenants", "institution", "exam", "fees", "chat",
+  if (["learning", "wallet", "security", "tenants", "institution", "exam", "fees", "chat",
       "support", "notifications",
       // Wave 18: no public sections on these pages.
       "attendance", "admission", "language", "ads", "automation",
@@ -134,7 +139,11 @@ async function loadPage(name, { force = false } = {}) {
       ["enrollments", () => api.learningMyEnrollments()],
       ["paths", () => api.learningPaths()],
       ["srs", () => api.learningSrsDue()]],
-    wallet: [],
+    // Wave 22: payout destinations + the platform gate that decides
+    // whether ops verify/reject controls may be offered at all.
+    wallet: [["destinations", () => api.walletPayoutDestinations()],
+      ["platformPermissions", () => api.rbacEffective("platform")]],
+    security: [["mfaStatus", () => api.mfaStatus()]],
     shop: [["products", () => api.shopProducts()], ["shops", () => api.shopShops()],
       ...(signedIn ? [["orders", () => api.shopMyOrders()],
         ["entitlements", () => api.shopMyEntitlements()]] : [])],
@@ -301,6 +310,85 @@ async function pageAction(name, busyKey, run, noticeKey) {
   }
 }
 
+/** Wave 22 money write (destination register / payout): like
+ * pageAction, but a STEP_UP_REQUIRED answer opens the step-up prompt
+ * and holds the (non-secret) request in memory so a successful
+ * step-up retries it exactly once. Every other refusal — e.g.
+ * DESTINATION_NOT_VERIFIED for a pending destination — is shown
+ * verbatim as the server's honest answer. */
+async function walletMoneyAction(busyKey, run, noticeKey, pending) {
+  if (pageState.wallet?.busy) return false;
+  pageState = { ...pageState, wallet: { ...pageState.wallet, busy: busyKey, actionError: null, noticeKey: null } };
+  paint();
+  try {
+    await run();
+    pageState = { ...pageState, wallet: { ...pageState.wallet, busy: null,
+      stepUpNeeded: false, pendingDestination: null, pendingPayout: null, noticeKey } };
+    paint();
+    await loadPage("wallet", { force: true });
+    pageState = { ...pageState, wallet: { ...pageState.wallet, noticeKey } };
+    paint();
+    return true;
+  } catch (err) {
+    const stepUpNeeded = err?.code === "STEP_UP_REQUIRED";
+    pageState = { ...pageState, wallet: { ...pageState.wallet, busy: null,
+      actionError: toDisplayError(err),
+      ...(stepUpNeeded ? {
+        stepUpNeeded: true,
+        pendingDestination: pending?.kind === "destination" ? pending.values : null,
+        pendingPayout: pending?.kind === "payout" ? pending.values : null,
+      } : {}) } };
+    paint({ focusError: true });
+    return false;
+  }
+}
+
+/** Wallet step-up submit: one proof to POST /auth/step-up; on the
+ * server's confirmation, retry the held destination/payout request
+ * once. A failed proof shows the server error and keeps the held
+ * request so the user can try another proof. */
+async function submitWalletStepUp(raw) {
+  const { values, errors } = validateStepUp(raw);
+  if (Object.keys(errors).length) {
+    pageState = { ...pageState, wallet: { ...pageState.wallet,
+      actionError: { message: t(locale, Object.values(errors)[0]), code: null } } };
+    paint({ focusError: true });
+    return;
+  }
+  if (pageState.wallet?.busy) return;
+  pageState = { ...pageState, wallet: { ...pageState.wallet, busy: "wallet-step-up", actionError: null, noticeKey: null } };
+  paint();
+  let result;
+  try {
+    result = await api.stepUp(values);
+  } catch (err) {
+    pageState = { ...pageState, wallet: { ...pageState.wallet, busy: null,
+      actionError: toDisplayError(err) } };
+    paint({ focusError: true });
+    return;
+  }
+  const pendingDestination = pageState.wallet?.pendingDestination ?? null;
+  const pendingPayout = pageState.wallet?.pendingPayout ?? null;
+  pageState = { ...pageState, wallet: { ...pageState.wallet, busy: null,
+    stepUpNeeded: false,
+    stepUp: { method: result?.method ?? null, stepUpVerifiedAt: result?.stepUpVerifiedAt ?? null },
+    noticeKey: "security.stepUpDone" } };
+  paint();
+  if (pendingDestination) {
+    await walletMoneyAction("wallet-destination-register",
+      () => api.walletRegisterPayoutDestination(pendingDestination),
+      "wallet.destRegistered", { kind: "destination", values: pendingDestination });
+  } else if (pendingPayout) {
+    const walletId = pageState.wallet?.walletId ?? store.get("main.walletId");
+    if (walletId) {
+      await walletMoneyAction("wallet-payout",
+        () => api.walletRequestPayout(walletId, pendingPayout.amountMinor,
+          pendingPayout.destinationRef, newIdempotencyKey()),
+        "wallet.payoutRequested", { kind: "payout", values: pendingPayout });
+    }
+  }
+}
+
 async function submitPageForm(kind, formEl, submitter = null) {
   // The clicked submit button (preview vs onboard intent) is only in
   // FormData when the submitter is passed explicitly.
@@ -363,6 +451,105 @@ async function submitPageForm(kind, formEl, submitter = null) {
       actionError: { message: t(locale, key), code: null } } };
     paint({ focusError: true });
   };
+  // ---- Wave 22: security settings + payout destinations ----
+  // Passwords/codes are read from the form, sent once, never kept in
+  // page state. The enroll secret and fresh backup codes are the one
+  // exception: memory-only, shown once, cleared on navigation away.
+  if (kind === "security-mfa-enroll") {
+    const { values, errors } = validatePasswordProof(raw);
+    if (Object.keys(errors).length) { invalid("security", Object.values(errors)[0]); return; }
+    await pageAction("security", kind, async () => {
+      const enrollment = await api.mfaEnroll(values.password);
+      pageState = { ...pageState, security: { ...pageState.security,
+        enrollment: typeof enrollment?.secret === "string"
+          ? { secret: enrollment.secret,
+              otpauthUri: typeof enrollment.otpauthUri === "string" ? enrollment.otpauthUri : null }
+          : null } };
+    }, "security.mfaEnrolled");
+    return;
+  }
+  if (kind === "security-mfa-confirm") {
+    const { values, errors } = validateMfaConfirm(raw);
+    if (Object.keys(errors).length) { invalid("security", Object.values(errors)[0]); return; }
+    await pageAction("security", kind, async () => {
+      await api.mfaConfirm(values.code);
+      pageState = { ...pageState, security: { ...pageState.security, enrollment: null } };
+    }, "security.mfaConfirmed");
+    return;
+  }
+  if (kind === "security-mfa-disable") {
+    const { values, errors } = validateMfaDisable(raw);
+    if (Object.keys(errors).length) { invalid("security", Object.values(errors)[0]); return; }
+    await pageAction("security", kind, async () => {
+      await api.mfaDisable(values.password, values.code);
+      pageState = { ...pageState, security: { ...pageState.security, enrollment: null } };
+    }, "security.mfaDisabledNotice");
+    return;
+  }
+  if (kind === "security-backup-codes") {
+    const { values, errors } = validatePasswordProof(raw);
+    if (Object.keys(errors).length) { invalid("security", Object.values(errors)[0]); return; }
+    await pageAction("security", kind, async () => {
+      const codes = await api.issueBackupCodes(values.password);
+      pageState = { ...pageState, security: { ...pageState.security,
+        freshBackupCodes: codes.filter((c) => typeof c === "string") } };
+    }, "security.backupRegenerated");
+    return;
+  }
+  if (kind === "security-step-up") {
+    const { values, errors } = validateStepUp(raw);
+    if (Object.keys(errors).length) { invalid("security", Object.values(errors)[0]); return; }
+    await pageAction("security", kind, async () => {
+      const result = await api.stepUp(values);
+      pageState = { ...pageState, security: { ...pageState.security,
+        stepUpNeeded: false,
+        stepUp: { method: result?.method ?? null,
+          stepUpVerifiedAt: result?.stepUpVerifiedAt ?? null } } };
+    }, "security.stepUpDone");
+    return;
+  }
+  if (kind === "wallet-step-up") {
+    await submitWalletStepUp(raw);
+    return;
+  }
+  if (kind === "wallet-destination-register") {
+    const { values, errors } = validateDestinationRegister(raw);
+    if (Object.keys(errors).length) { invalid("wallet", Object.values(errors)[0]); return; }
+    await walletMoneyAction(kind,
+      () => api.walletRegisterPayoutDestination(values),
+      "wallet.destRegistered", { kind: "destination", values });
+    return;
+  }
+  if (kind === "wallet-destination-verify" || kind === "wallet-destination-reject") {
+    const destinationId = formEl.dataset.destinationId;
+    const validate = kind === "wallet-destination-verify"
+      ? validateDestinationVerify : validateDestinationReject;
+    const { values, errors } = validate(raw);
+    if (!destinationId || Object.keys(errors).length) {
+      invalid("wallet", Object.values(errors)[0] ?? "wallet.destRef");
+      return;
+    }
+    await pageAction("wallet",
+      `${kind === "wallet-destination-verify" ? "destination-verify" : "destination-reject"}:${destinationId}`,
+      () => (kind === "wallet-destination-verify"
+        ? api.walletVerifyPayoutDestination(destinationId, values.verificationRef)
+        : api.walletRejectPayoutDestination(destinationId, values.reason)),
+      kind === "wallet-destination-verify" ? "wallet.destVerifiedNotice" : "wallet.destRejectedNotice");
+    return;
+  }
+  if (kind === "wallet-payout") {
+    const { values, errors } = validatePayout(raw);
+    const walletId = pageState.wallet?.walletId ?? store.get("main.walletId");
+    if (Object.keys(errors).length || !walletId) {
+      invalid("wallet", Object.values(errors)[0] ?? "wallet.id");
+      return;
+    }
+    await walletMoneyAction(kind,
+      () => api.walletRequestPayout(walletId, values.amountMinor,
+        values.destinationRef, newIdempotencyKey()),
+      "wallet.payoutRequested", { kind: "payout", values });
+    return;
+  }
   if (kind === "tenant-create") {
     const { values, errors } = validateTenantCreate(raw);
     if (Object.keys(errors).length) { invalid("tenants", Object.values(errors)[0]); return; }
@@ -986,6 +1173,9 @@ root.addEventListener("click", (event) => {
   } else if (el.dataset.action === "grade-srs") {
     void pageAction("learning", `grade:${el.dataset.id}`,
       () => api.learningGradeSrs(el.dataset.id, Number(el.dataset.grade)), "learning.graded");
+  } else if (el.dataset.action === "destination-disable") {
+    void pageAction("wallet", `destination-disable:${el.dataset.id}`,
+      () => api.walletDisablePayoutDestination(el.dataset.id), "wallet.destDisabledNotice");
   } else if (el.dataset.action === "checkout") {
     void pageAction("shop", `checkout:${el.dataset.id}`,
       () => api.shopCheckout(el.dataset.id, newIdempotencyKey()), "shop.orderCreated");
@@ -1204,6 +1394,13 @@ addEventListener("hashchange", () => {
   // Same for the one-time SSO client secret.
   if (parseRoute(location.hash).name !== "sso" && pageState.sso?.freshSecret) {
     pageState = { ...pageState, sso: { ...pageState.sso, freshSecret: null } };
+  }
+  // Wave 22: the one-time TOTP secret / otpauth text and fresh backup
+  // codes live only while the security page is open.
+  if (parseRoute(location.hash).name !== "security"
+      && (pageState.security?.enrollment || pageState.security?.freshBackupCodes)) {
+    pageState = { ...pageState, security: { ...pageState.security,
+      enrollment: null, freshBackupCodes: null } };
   }
   paint();
   void runVerify();

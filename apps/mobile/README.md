@@ -1,4 +1,4 @@
-# MAIN Mobile (Wave 20 Dev2) — code only, no APK
+# MAIN Mobile (Wave 20 Dev2, Wave 22 Dev3) — code only, no APK
 
 Mobile app **code structure** for the MAIN platform. This folder contains
 **no APK, AAB or IPA**, no `android/`/`ios/` native projects, no signing
@@ -18,10 +18,13 @@ apps/mobile/
     api-client.js       API client + form validation (injectable fetch)
     modules.js          39-module catalog (drift-tested vs API dirs + web)
     navigation.js       5 tabs, routes, auth guard, deep-link allowlist
-    session.js          session state reducer + preference-storage allowlist
+    session.js          session state reducer (+ server tenantId) + preference allowlist
+    tenant.js           tenant picker state/flows, switch confirmation, scoped cache/loaders
+    security.js         step-up/MFA state/flows (secret + backup codes shown once)
     screens.js          pure screen models the shell renders (no JSX)
     index.js            public surface for the shell
-  tests/                api-client / i18n-navigation-session / screens-structure
+  tests/                api-client / i18n-navigation-session / screens-structure /
+                        tenant-security / real-api-e2e (boots the wired API)
 ```
 
 Root `npm test` already covers this folder (`apps/**/*.test.js`).
@@ -51,8 +54,12 @@ Root `npm test` already covers this folder (`apps/**/*.test.js`).
   `items` array are `bad_response`, never an empty list.
 - Endpoints wired: login, register, verify-email (+resend), me, profile,
   logout, recovery (+consume), `/health/modules` (paginated),
-  notifications inbox/mark-read, learning courses/my-enrollments.
-  Registration validation mirrors web/identity (age 18–60, terms v1).
+  notifications inbox/mark-read, learning courses/my-enrollments,
+  tenants (list/create-draft/context-switch/submit-review) and
+  step-up/MFA (status/enroll/confirm/disable/backup-codes), all with
+  response shape validation — a malformed answer is `bad_response`,
+  never rendered half-true. Registration validation mirrors
+  web/identity (age 18–60, terms v1).
 
 ## BN/EN
 
@@ -79,6 +86,34 @@ toggle whose label is the target language (`EN` ⇄ `বাংলা`).
 - Deep links are an allowlist (`main://<route>[/<slug>]`, readable slugs
   only, never raw ids); anything else is not-found.
 
+## Tenant picker + step-up/MFA (Wave 22)
+
+- Current tenant is **server session state**: `POST /tenants/context`
+  binds it, `GET /auth/me` reports it. `tenant.switchTenant()` drops
+  the tenant-scoped cache before switching and claims success only
+  when a fresh `/auth/me` names the target; otherwise the picker
+  shows an honest unconfirmed state (current = whatever `/auth/me`
+  said, or none). No request body carries `tenantId` except the
+  context-switch call itself, whose contract that is — notifications,
+  learning and create bodies never do.
+- Create makes a **draft**; submit-review moves it to
+  `pending_review`. Neither is shown as active/live; approval is the
+  platform's. Suspended/closed tenants offer no switch action.
+- Tenant-less notifications/learning render a picker-pointing empty
+  state with **zero network calls** (the raw endpoints' honest 403
+  `TENANT_CONTEXT_REQUIRED` is still surfaced if called directly).
+  With context, rows are the API's, cached per tenant in memory
+  only and dropped on every switch attempt.
+- Step-up takes exactly one proof (password / TOTP / backup code);
+  success is the server stamp. MFA enroll secret and backup codes
+  exist in state only in their shown-once phase and are cleared on
+  confirm/dismiss; passwords/codes are never stored in state or on
+  device. `tests/real-api-e2e.test.js` proves the whole chain
+  against the real wired server (register → login → draft → switch
+  → notifications/learning → review → step-up → MFA
+  enroll/confirm/backup/disable) with a cookie-jar stand-in — that
+  proves the client contract, not device jar persistence.
+
 ## Not done yet (needs later waves / Midul)
 
 - Native shell itself (React Native/Expo choice, native projects,
@@ -89,11 +124,8 @@ toggle whose label is the target language (`EN` ⇄ `বাংলা`).
   notifications/profile/settings models; offline cache/sync;
   biometric unlock (device passkeys only, never on the server).
 - Production API domain/TLS for the mobile base URL.
-- Tenant context: a freshly registered user with no tenant gets an
-  honest 403 `TENANT_CONTEXT_REQUIRED` from notifications and 403
-  `PERMISSION_DENIED` from learning (verified live Wave 20 against the
-  in-memory server). The screens surface that server message; a
-  tenant-picker/onboarding flow is a later wave, not faked here.
+- Per-module native screens for the other 39 systems, offline
+  sync, push, and production domain remain later waves.
 
 ## Run
 

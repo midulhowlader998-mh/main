@@ -99,8 +99,9 @@ async function makeOps(app, base, superUser, handle) {
   return ops;
 }
 
-test("route tables: ai 5 + earning 33 mounted, 1 internal route never mounted", () => {
-  assert.equal(Object.keys(AI_ROUTE_PERMISSIONS).length, 5);
+test("route tables: ai 7 + earning 33 mounted, 1 internal route never mounted", () => {
+  // ai: status/complete/tutor/usage/budgets + kill-switch GET/POST (Wave 22).
+  assert.equal(Object.keys(AI_ROUTE_PERMISSIONS).length, 7);
   const moduleRoutes = earningRoutes(new EarningService());
   assert.equal(moduleRoutes.length, 34);
   assert.equal(Object.keys(EARNING_ROUTE_PERMISSIONS).length, 33);
@@ -146,6 +147,7 @@ test("honest defaults: no AI provider, no budget, empty earning catalog", async 
     assert.deepEqual(status.data, {
       providerConfigured: false, modelsConfigured: false,
       modelCount: null, configured: false,
+      killSwitch: { module: true, completions: true },
     });
     assert.equal((await anon.post("/api/v1/ai/complete",
       { task: "chat", prompt: "hi" })).status, 401);
@@ -227,6 +229,7 @@ test("ai with host provider: budget gate, redaction, tutor/quiz, sanitised error
     assert.deepEqual(status.data, {
       providerConfigured: true, modelsConfigured: true,
       modelCount: 2, configured: true,
+      killSwitch: { module: true, completions: true },
     });
     const user = await makeUser(base, "ai_user");
     const other = await makeUser(base, "ai_other");

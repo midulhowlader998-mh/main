@@ -45,9 +45,11 @@ const WIRED_MODULES = [
  * rows, except aggregates (real PostgreSQL always returns one row
  * for max()/count()) and SELECT 1. Writes report rowCount 1.
  */
-function fakePool({ failOn = null, tenantRows = [] } = {}) {
-  const state = { statements: [], ended: false, failHealth: false };
-  async function query(text) {
+function fakePool({ failOn = null, tenantRows = [], rateTable = true,
+  ratePrivileges = true } = {}) {
+  const state = { statements: [], ended: false, failHealth: false,
+    rateHits: new Map() };
+  async function query(text, params = []) {
     state.statements.push(text);
     const sql = text.trim();
     if (failOn && sql.includes(failOn)) {
@@ -62,6 +64,22 @@ function fakePool({ failOn = null, tenantRows = [] } = {}) {
         throw err;
       }
       return { rows: [{ ok: 1 }], rowCount: 1 };
+    }
+    // Wave 22 rate-limit auto-wire probe + shared-store hits.
+    if (sql.includes("to_regclass")) {
+      return { rows: [{ reg: rateTable ? "rate_limit_buckets" : null }],
+        rowCount: 1 };
+    }
+    if (sql.includes("has_table_privilege")) {
+      return { rows: [{ can_select: ratePrivileges,
+        can_insert: ratePrivileges, can_update: ratePrivileges }],
+        rowCount: 1 };
+    }
+    if (sql.includes("INSERT INTO rate_limit_buckets")) {
+      const key = `${params[0]}|${params[1]}`;
+      const count = Math.min((state.rateHits.get(key) ?? 0) + 1, params[3]);
+      state.rateHits.set(key, count);
+      return { rows: [{ hit_count: count }], rowCount: 1 };
     }
     if (sql.includes("FROM tenant_tenants")) {
       return { rows: tenantRows, rowCount: tenantRows.length };
@@ -276,4 +294,82 @@ test("tenant modules: tenants enumerated, mutation writes SQL (Wave 19)", async 
   } finally {
     await pg.adapter.close().catch(() => {});
   }
+});
+
+// ---- Wave 22: rate-limit shared store auto-wire ----
+
+test("database mode auto-wires shared rate-limit store; hits count in DB", async () => {
+  const { pool, state } = fakePool();
+  const app = await createWiredApp({
+    loadModuleCode: false, database: { pool },
+    rateLimit: { max: 2, windowMs: 60_000 },
+  });
+  const { port } = await app.start(0);
+  try {
+    assert.equal(app.limiter.shared, true);
+    assert.equal(app.database.rateLimitShared, true);
+    assert.ok(state.statements.some((sql) => sql.includes("to_regclass")),
+      "boot probes the platform table");
+    const base = `http://127.0.0.1:${port}`;
+    assert.equal((await fetch(`${base}/`)).status, 200);
+    assert.equal((await fetch(`${base}/`)).status, 200);
+    // Third hit trips the shared global limit of 2.
+    const third = await fetch(`${base}/`);
+    assert.equal(third.status, 429);
+    assert.equal((await third.json()).error.code, "RATE_LIMITED");
+    const hits = state.statements
+      .filter((sql) => sql.includes("INSERT INTO rate_limit_buckets"));
+    assert.equal(hits.length, 3, "every bucket hit is a DB upsert");
+  } finally {
+    await app.close();
+  }
+});
+
+test("missing platform migration aborts boot; no per-process fallback", async () => {
+  const { pool, state } = fakePool({ rateTable: false });
+  await assert.rejects(
+    createWiredApp({ loadModuleCode: false, database: { pool } }),
+    /rate_limit_buckets table is missing[\s\S]*platform/);
+  assert.equal(state.ended, true, "pool closed on boot abort");
+});
+
+test("missing rate-limit privileges abort boot naming the grant", async () => {
+  const { pool, state } = fakePool({ ratePrivileges: false });
+  await assert.rejects(
+    createWiredApp({ loadModuleCode: false, database: { pool } }),
+    /lacks SELECT\/INSERT\/UPDATE on rate_limit_buckets/);
+  assert.equal(state.ended, true);
+});
+
+test("caller store wins; rateLimit:false never probes", async () => {
+  const counts = new Map();
+  const store = {
+    async hit(key, { max, windowMs, now }) {
+      const count = (counts.get(key) ?? 0) + 1;
+      counts.set(key, count);
+      return { allowed: count <= max, remaining: Math.max(0, max - count),
+        resetAt: now + windowMs, retryAfterMs: count <= max ? 0 : windowMs };
+    },
+  };
+  const a = fakePool();
+  const appA = await createWiredApp({
+    loadModuleCode: false, database: { pool: a.pool },
+    rateLimit: { store },
+  });
+  try {
+    assert.equal(appA.limiter.shared, true);
+    assert.ok(!a.state.statements.some((sql) => sql.includes("to_regclass")),
+      "caller store: no platform probe");
+  } finally { await appA.close(); }
+
+  const b = fakePool({ rateTable: false });
+  const appB = await createWiredApp({
+    loadModuleCode: false, database: { pool: b.pool }, rateLimit: false,
+  });
+  try {
+    assert.equal(appB.limiter.shared, false);
+    assert.equal(appB.database.rateLimitShared, false);
+    assert.ok(!b.state.statements.some((sql) => sql.includes("to_regclass")),
+      "disabled: no platform probe, missing table is not an error");
+  } finally { await appB.close(); }
 });

@@ -366,6 +366,38 @@ export function createApiClient({ base = "", fetchImpl = null, cookieReader = nu
     walletTopup(walletId, amountMinor, idempotencyKey) {
       return write("POST", "/api/v1/wallet/topups", { walletId, amountMinor, idempotencyKey });
     },
+    /* ---- Wave 22: payout destinations + payout (SEC-03) ----
+     * Registering needs a fresh step-up stamp on the session (the
+     * server answers STEP_UP_REQUIRED without one) and lands as
+     * pending_verification; only platform ops can verify/reject and
+     * never their own. A payout to an unverified destination is
+     * refused DESTINATION_NOT_VERIFIED — shown verbatim, never
+     * dressed as success. */
+    walletPayoutDestinations() {
+      return request("GET", "/api/v1/wallet/payout-destinations")
+        .then((d) => expectField(d, "destinations"));
+    },
+    walletRegisterPayoutDestination(payload) {
+      return write("POST", "/api/v1/wallet/payout-destinations", payload);
+    },
+    walletVerifyPayoutDestination(id, verificationRef) {
+      return write("POST",
+        `/api/v1/wallet/payout-destinations/${encodeURIComponent(id)}/verify`,
+        { verificationRef });
+    },
+    walletRejectPayoutDestination(id, reason) {
+      return write("POST",
+        `/api/v1/wallet/payout-destinations/${encodeURIComponent(id)}/reject`,
+        { reason });
+    },
+    walletDisablePayoutDestination(id) {
+      return write("POST",
+        `/api/v1/wallet/payout-destinations/${encodeURIComponent(id)}/disable`, {});
+    },
+    walletRequestPayout(walletId, amountMinor, destinationRef, idempotencyKey) {
+      return write("POST", "/api/v1/wallet/payouts",
+        { walletId, amountMinor, destinationRef, idempotencyKey });
+    },
     shopProducts() {
       return request("GET", "/api/v1/shop/products")
         .then((data) => expectField(data, "products"));
@@ -999,7 +1031,13 @@ export function createApiClient({ base = "", fetchImpl = null, cookieReader = nu
     earningRegisterAffiliate(code) {
       return write("POST", "/api/v1/earning/affiliate/register", code ? { code } : {});
     },
-    rbacEffective() { return request("GET", "/api/v1/rbac/me/effective"); },
+    /** Own effective permissions; scope "platform" is how the wallet
+     * page knows whether ops verify/reject controls may be offered
+     * (platform.wallet.operate). The server still gates every write. */
+    rbacEffective(scope) {
+      const query = scope === "platform" ? "?scope=platform" : "";
+      return request("GET", `/api/v1/rbac/me/effective${query}`);
+    },
     rbacMatrix() { return request("GET", "/api/v1/rbac/matrix"); },
     rbacAssignments() { return request("GET", "/api/v1/rbac/assignments").then((d) => expectField(d, "assignments")); },
     rbacCustomRoles() { return request("GET", "/api/v1/rbac/custom-roles").then((d) => expectField(d, "customRoles")); },
@@ -1008,6 +1046,31 @@ export function createApiClient({ base = "", fetchImpl = null, cookieReader = nu
     rbacDeleteCustomRole(code) { return write("DELETE", `/api/v1/rbac/custom-roles/${encodeURIComponent(code)}`, {}); },
     rbacAssign(p) { return write("POST", "/api/v1/rbac/assignments", p); },
     rbacRevokeAssignment(id) { return write("DELETE", `/api/v1/rbac/assignments/${encodeURIComponent(id)}`, {}); },
+    /* ---- Wave 22: MFA / step-up / backup codes (SEC-30 / SEC-03) ----
+     * The enroll secret and fresh backup codes are in those one
+     * answers only; the caller keeps them in memory, never storage.
+     * Step-up sends exactly one proof; the server stamps the session
+     * and money routes read that stamp, never a client claim. */
+    mfaStatus() {
+      return request("GET", "/api/v1/auth/mfa");
+    },
+    mfaEnroll(password) {
+      return write("POST", "/api/v1/auth/mfa/enroll", { password });
+    },
+    mfaConfirm(code) {
+      return write("POST", "/api/v1/auth/mfa/confirm", { code });
+    },
+    mfaDisable(password, code) {
+      return write("POST", "/api/v1/auth/mfa/disable",
+        code ? { password, code } : { password });
+    },
+    stepUp(proof) {
+      return write("POST", "/api/v1/auth/step-up", proof);
+    },
+    issueBackupCodes(password) {
+      return write("POST", "/api/v1/auth/backup-codes", { password })
+        .then((d) => expectField(d, "codes"));
+    },
     /** POST /api/v1/auth/recovery/consume — resets password, revokes all
      * sessions, clears the session cookie. */
     consumeRecovery({ token, newPassword }) {

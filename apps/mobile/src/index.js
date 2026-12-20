@@ -5,4 +5,6 @@ export * from "./api-client.js";
 export * from "./modules.js";
 export * from "./navigation.js";
 export * from "./session.js";
+export * from "./tenant.js";
+export * from "./security.js";
 export * from "./screens.js";

@@ -46,6 +46,9 @@ export function parseRoute(hash) {
   for (const [k, v] of new URLSearchParams(queryPart)) query[k] = v;
   if (path === "/" || path === "") return { name: "landing", query };
   if (path === "/dashboard") return { name: "dashboard", query };
+  // Security settings lives at #/settings/security; #/security is the
+  // flat page-name alias the header nav links to. Same page either way.
+  if (path === "/settings/security") return { name: "security", query };
   for (const name of PAGE_NAMES) if (path === `/${name}`) return { name, query };
   if (path === "/modules") return { name: "modules", query };
   const moduleMatch = path.match(/^\/modules\/([a-z][a-z0-9-]*)$/);

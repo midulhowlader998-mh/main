@@ -16,9 +16,10 @@
 import { normalizeLocale, t } from "./i18n.js";
 import { escapeHtml } from "./register.js";
 import { REMAINING_PAGE_NAMES, renderRemainingPage } from "./remaining-pages.js";
+import { renderPayoutDestinations, renderSecurityPage } from "./security-pages.js";
 
 export const PAGE_NAMES = Object.freeze([
-  "learning", "wallet", "shop", "community",
+  "learning", "wallet", "security", "shop", "community",
   "tenants", "institution", "exam", "fees",
   "creator", "freelance", "jobs", "booking", "portfolio", "chat",
   "site-builder", "developer", "search", "reputation", "support", "notifications",
@@ -28,6 +29,9 @@ export const PAGE_NAMES = Object.freeze([
  * instead of claiming the UI is not built). */
 export const BUILT_MODULE_PAGES = Object.freeze({
   learning: "#/learning", wallet: "#/wallet", shop: "#/shop", community: "#/community",
+  // Wave 22: identity's built page is the security settings page
+  // (MFA/step-up/backup codes); auth/profile screens also exist.
+  identity: "#/settings/security",
   tenant: "#/tenants", institution: "#/institution", exam: "#/exam", fees: "#/fees",
   creator: "#/creator", freelance: "#/freelance", jobs: "#/jobs",
   booking: "#/booking", portfolio: "#/portfolio", chat: "#/chat",
@@ -225,7 +229,13 @@ function walletPage(locale, state, auth) {
         <button type="submit" class="btn btn-primary"${busyAttr(state, "wallet-topup")}>${escapeHtml(t(locale, "wallet.topup"))}</button>
       </form></section>` : ""}`;
   }
-  return pageShell(locale, "wallet", state, auth, tenantNote(locale, auth) + openForm + detail);
+  // Wave 22: payout destinations + payout + step-up prompt. Shown
+  // regardless of wallet detail state: destinations are account/
+  // tenant state, not wallet state, and their own section errors
+  // render inside the section.
+  return pageShell(locale, "wallet", state, auth,
+    tenantNote(locale, auth) + openForm + detail
+    + renderPayoutDestinations(locale, state, auth));
 }
 
 /* ---- Shop ------------------------------------------------------------ */
@@ -340,6 +350,7 @@ export function renderPage(name, locale, state, auth) {
   const loc = normalizeLocale(locale);
   if (name === "learning") return learningPage(loc, state, auth);
   if (name === "wallet") return walletPage(loc, state, auth);
+  if (name === "security") return renderSecurityPage(loc, state, auth);
   if (name === "shop") return shopPage(loc, state, auth);
   if (name === "community") return communityPage(loc, state, auth);
   if (name === "tenants") return tenantsPage(loc, state, auth);

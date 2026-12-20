@@ -197,6 +197,36 @@ export function createMobileApiClient({ base = "", dev = false, fetchImpl = null
     return data;
   }
 
+  function badResponse() {
+    throw new ApiError({ kind: "bad_response", status: 200 });
+  }
+  const isStr = (v) => typeof v === "string" && v.length > 0;
+  const TENANT_STATUSES = ["draft", "pending_review", "active", "suspended", "closed"];
+  const TENANT_ROLES = ["owner", "admin", "manager", "member", "viewer"];
+
+  /** TenantView shape (tenant service view()): picked fields only.
+   * A malformed tenant is bad_response, never rendered half-true. */
+  function expectTenant(data, { withRole = false } = {}) {
+    if (!data || typeof data !== "object"
+        || !isStr(data.id) || !isStr(data.slug) || !isStr(data.kind)
+        || !TENANT_STATUSES.includes(data.status)
+        || !data.settings || typeof data.settings !== "object"
+        || typeof data.settings.displayName !== "string"
+        || !Number.isInteger(data.memberCount) || data.memberCount < 0
+        || !Number.isInteger(data.maxMembers) || data.maxMembers < 0
+        || (withRole && !TENANT_ROLES.includes(data.role))) badResponse();
+    const tenant = {
+      id: data.id, slug: data.slug, kind: data.kind, status: data.status,
+      displayName: data.settings.displayName,
+      locale: typeof data.settings.locale === "string" ? data.settings.locale : null,
+      timezone: typeof data.settings.timezone === "string" ? data.settings.timezone : null,
+      memberCount: data.memberCount, maxMembers: data.maxMembers,
+      createdAt: typeof data.createdAt === "string" ? data.createdAt : null,
+    };
+    if (withRole) tenant.role = data.role;
+    return tenant;
+  }
+
   return {
     base: apiBase,
     configError,
@@ -285,6 +315,89 @@ export function createMobileApiClient({ base = "", dev = false, fetchImpl = null
     },
     learningMyEnrollments() {
       return request("GET", "/api/v1/learning/my-enrollments?limit=50&offset=0").then(expectItems);
+    },
+    /* ---- Tenants (Wave 22) ----
+     * Tenant context lives in the server session: notifications /
+     * learning / create bodies NEVER carry a tenantId (the server
+     * derives it from the session and ignores spoofed body values).
+     * The single exception is POST /tenants/context itself, whose
+     * whole contract is "bind this tenant to my session" — the
+     * server revalidates membership on every switch. */
+    async myTenants() {
+      const data = await request("GET", "/api/v1/tenants");
+      if (!data || !Array.isArray(data.tenants)) badResponse();
+      return { tenants: data.tenants.map((t) => expectTenant(t, { withRole: true })) };
+    },
+    async createTenant({ slug, kind, displayName, locale, timezone }) {
+      // Allowlist body only: no tenantId, no maxMembers (plan property).
+      const body = { slug, kind, displayName, locale: normalizeLocale(locale) };
+      if (typeof timezone === "string" && timezone) body.timezone = timezone;
+      return expectTenant(await write("POST", "/api/v1/tenants", body));
+    },
+    async switchTenant(tenantId) {
+      const data = await write("POST", "/api/v1/tenants/context", { tenantId });
+      if (!data || !isStr(data.tenantId) || !isStr(data.slug)
+          || !isStr(data.accountId) || !TENANT_ROLES.includes(data.role)
+          || !Array.isArray(data.permissions)
+          || !data.permissions.every((x) => typeof x === "string")) badResponse();
+      return { tenantId: data.tenantId, slug: data.slug,
+        accountId: data.accountId, role: data.role, permissions: [...data.permissions] };
+    },
+    async submitTenantReview(tenantId) {
+      const data = await write("POST",
+        `/api/v1/tenants/${encodeURIComponent(tenantId)}/submit-review`, {});
+      return expectTenant(data);
+    },
+    /* ---- Step-up / MFA (Wave 21 identity routes) ----
+     * Passwords/codes go in the request body only; nothing here
+     * caches or returns them. The enroll secret and backup codes
+     * are shown once by the server — callers must drop them from
+     * UI state after display (see security.js). */
+    async mfaStatus() {
+      const data = await request("GET", "/api/v1/auth/mfa");
+      if (!data || typeof data.enabled !== "boolean"
+          || typeof data.pending !== "boolean"
+          || !(data.confirmedAt === null || typeof data.confirmedAt === "string")) badResponse();
+      return { enabled: data.enabled, pending: data.pending, confirmedAt: data.confirmedAt };
+    },
+    async mfaEnroll({ password }) {
+      const data = await write("POST", "/api/v1/auth/mfa/enroll", { password });
+      if (!data || !isStr(data.secret) || !isStr(data.otpauthUri)
+          || data.status !== "pending") badResponse();
+      return { secret: data.secret, otpauthUri: data.otpauthUri, status: "pending" };
+    },
+    async mfaConfirm({ code }) {
+      const data = await write("POST", "/api/v1/auth/mfa/confirm", { code });
+      if (!data || data.enabled !== true) badResponse();
+      return { enabled: true };
+    },
+    async mfaDisable({ password, code }) {
+      const body = { password };
+      if (typeof code === "string" && code) body.code = code;
+      const data = await write("POST", "/api/v1/auth/mfa/disable", body);
+      if (!data || data.enabled !== false) badResponse();
+      return { enabled: false };
+    },
+    async stepUp(proof) {
+      // Exactly one proof field leaves the device (server enforces
+      // the same); anything else is refused locally, no network call.
+      const fields = ["password", "totpCode", "backupCode"]
+        .filter((k) => proof?.[k] !== undefined);
+      if (fields.length !== 1 || typeof proof[fields[0]] !== "string" || !proof[fields[0]]) {
+        throw new ApiError({ kind: "config", code: "err.proofRequired" });
+      }
+      const data = await write("POST", "/api/v1/auth/step-up",
+        { [fields[0]]: proof[fields[0]] });
+      if (!data || !isStr(data.stepUpVerifiedAt)
+          || Number.isNaN(Date.parse(data.stepUpVerifiedAt))
+          || !["password", "totp", "backup_code"].includes(data.method)) badResponse();
+      return { stepUpVerifiedAt: data.stepUpVerifiedAt, method: data.method };
+    },
+    async issueBackupCodes({ password }) {
+      const data = await write("POST", "/api/v1/auth/backup-codes", { password });
+      if (!data || !Array.isArray(data.codes) || data.codes.length === 0
+          || !data.codes.every((c) => isStr(c))) badResponse();
+      return { codes: [...data.codes] };
     },
   };
 }
@@ -377,8 +490,68 @@ export function validateReset(input = {}) {
 /** Map a server error's details.field onto a rendered form field. */
 export const FORM_FIELDS = Object.freeze([
   "email", "password", "newPassword", "displayName", "handle", "phone", "dateOfBirth", "token", "termsAccepted",
+  "slug", "kind", "timezone", "code", "totpCode", "backupCode", "proof", "mfa",
 ]);
 export function serverFieldError(err) {
   const field = err instanceof ApiError ? err.details?.field : undefined;
   return typeof field === "string" && FORM_FIELDS.includes(field) ? field : null;
+}
+
+/* ---- Tenant create / step-up validation (mirrors tenant slug.ts +
+ * identity step-up; server re-validates, reserved-slug look-alikes
+ * are decided server-side and shown verbatim). ---- */
+export const TENANT_KINDS = Object.freeze([
+  "kindergarten", "primary_school", "school", "college", "school_and_college",
+  "madrasa", "university", "polytechnic", "coaching", "shop",
+  "creator_space", "custom",
+]);
+const TENANT_SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])?$/;
+
+export function validateTenantCreate(input = {}) {
+  const errors = {};
+  const slug = String(input.slug ?? "").trim().toLowerCase();
+  if (slug.length < 3 || slug.length > 40
+      || !TENANT_SLUG_PATTERN.test(slug) || slug.includes("--")) {
+    errors.slug = "err.tenantSlug";
+  }
+  const kind = typeof input.kind === "string" ? input.kind : "";
+  if (!TENANT_KINDS.includes(kind)) errors.kind = "err.tenantKind";
+  const displayName = String(input.displayName ?? "").trim();
+  if (!displayName || displayName.length > 120) errors.displayName = "err.tenantName";
+  const timezone = String(input.timezone ?? "").trim();
+  if (timezone) {
+    try { new Intl.DateTimeFormat("en", { timeZone: timezone }); }
+    catch { errors.timezone = "err.timezone"; }
+  }
+  const values = { slug, kind, displayName, locale: normalizeLocale(input.locale) };
+  if (timezone) values.timezone = timezone;
+  return { values, errors };
+}
+
+/** Step-up proof from a form: exactly one method's field is kept,
+ * the others are dropped so two proofs can never be sent together. */
+export function validateStepUp(input = {}) {
+  const errors = {};
+  const method = ["password", "totp", "backup_code"].includes(input.method)
+    ? input.method : null;
+  if (method === null) errors.proof = "err.proofRequired";
+  const values = { method };
+  if (method === "password") {
+    values.password = typeof input.password === "string" ? input.password : "";
+    if (!values.password) errors.password = "err.passwordRequired";
+  } else if (method === "totp") {
+    values.totpCode = String(input.totpCode ?? "").trim();
+    if (!/^\d{6}$/.test(values.totpCode)) errors.totpCode = "err.totpCode";
+  } else if (method === "backup_code") {
+    values.backupCode = String(input.backupCode ?? "").trim();
+    if (!values.backupCode) errors.backupCode = "err.backupCode";
+  }
+  return { values, errors };
+}
+
+export function validateMfaCode(input = {}) {
+  const code = String(input.code ?? "").trim();
+  const errors = {};
+  if (!/^\d{6}$/.test(code)) errors.code = "err.totpCode";
+  return { values: { code }, errors };
 }

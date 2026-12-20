@@ -99,7 +99,7 @@ test("auth screens: secure password fields, never prefilled, bn/en labels, hones
 test("home/profile: unverified notice, session error surfaced, no invented profile", () => {
   const home = homeScreen({ locale: "en", session: signedIn, modulesState: MODULE_STATE_UNKNOWN });
   assert.match(home.emailUnverifiedNotice, /not verified/);
-  assert.deepEqual(home.actions.map((a) => a.id), ["systems"]);
+  assert.deepEqual(home.actions.map((a) => a.id), ["tenants", "systems"]);
 
   const errored = homeScreen({ locale: "en",
     session: { status: "error", accountId: null, emailVerified: null, error: new ApiError({ kind: "network" }) },

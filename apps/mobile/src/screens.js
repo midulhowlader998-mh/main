@@ -15,7 +15,7 @@
 import { normalizeLocale, languageToggle, t } from "./i18n.js";
 import { MODULES, moduleBody, moduleBySlug, moduleState, moduleTitle } from "./modules.js";
 import { TABS, guardRoute } from "./navigation.js";
-import { errorText } from "./api-client.js";
+import { errorText, TENANT_KINDS } from "./api-client.js";
 
 function header(locale) {
   return { brand: t(locale, "brand"), toggle: languageToggle(locale) };
@@ -72,7 +72,10 @@ export function homeScreen({ locale, session, modulesState }) {
     sessionError: session?.status === "error" && session.error
       ? errorText(loc, session.error) : null,
     actions: session?.status === "signedIn"
-      ? [{ id: "systems", label: t(loc, "home.ctaSystems"), route: { name: "systems", params: {} } }]
+      ? [
+          { id: "tenants", label: t(loc, "home.ctaTenants"), route: { name: "tenants", params: {} } },
+          { id: "systems", label: t(loc, "home.ctaSystems"), route: { name: "systems", params: {} } },
+        ]
       : [
           { id: "login", label: t(loc, "home.ctaLogin"), route: { name: "login", params: {} } },
           { id: "systems", label: t(loc, "home.ctaSystems"), route: { name: "systems", params: {} } },
@@ -192,7 +195,7 @@ export function recoveryScreen({ locale, session, submitting = false, error = nu
  * { status:"loading" } | { status:"error", error } |
  * { status:"ready", items:[...] } — items are passed through
  * untouched; this layer invents none. */
-export function notificationsScreen({ locale, session, result }) {
+export function notificationsScreen({ locale, session, result, tenantId }) {
   const loc = normalizeLocale(locale);
   const base = {
     name: "notifications",
@@ -200,6 +203,9 @@ export function notificationsScreen({ locale, session, result }) {
     tabs: tabBar(loc, "notifications", session?.status),
     title: t(loc, "notifications.title"),
   };
+  if (tenantId === null || result?.status === "no-tenant") {
+    return { ...base, ...noTenantState(loc) };
+  }
   if (result?.status === "ready" && Array.isArray(result.items)) {
     return { ...base, state: result.items.length === 0 ? "empty" : "ready",
       items: result.items,
@@ -231,6 +237,10 @@ export function profileScreen({ locale, session, profile = null, error = null })
     handle: typeof profile?.handle === "string" ? profile.handle : null,
     avatarUrl: typeof profile?.avatarUrl === "string" && profile.avatarUrl ? profile.avatarUrl : null,
     error: error ? errorText(loc, error) : null,
+    actions: session?.status === "signedIn" ? [
+      { id: "tenants", label: t(loc, "home.ctaTenants"), route: { name: "tenants", params: {} } },
+      { id: "security", label: t(loc, "security.title"), route: { name: "security", params: {} } },
+    ] : [],
     logout: session?.status === "signedIn" ? { label: t(loc, "auth.logout") } : null,
   };
 }
@@ -270,12 +280,261 @@ export function notFoundScreen({ locale, session }) {
  * per-screen data the shell fetched. Returns { screen, redirectedFrom }. */
 export function screenForRoute(route, context) {
   const { route: guarded, redirectedFrom } = guardRoute(route, context.session?.status);
-  const ctx = { ...context, slug: guarded.params.slug };
+  const ctx = { ...context, slug: guarded.params.slug,
+    // null is meaningful (confirmed tenant-less); only a session
+    // that never reported tenantId leaves it undefined.
+    tenantId: context.tenantId !== undefined
+      ? context.tenantId : context.session?.tenantId };
   const builders = {
     "home": homeScreen, "systems": systemsScreen, "module": moduleScreen,
     "login": loginScreen, "register": registerScreen, "recovery": recoveryScreen,
     "reset": recoveryScreen, "notifications": notificationsScreen,
     "profile": profileScreen, "settings": settingsScreen, "not-found": notFoundScreen,
+    "tenants": tenantPickerScreen, "tenant-create": tenantCreateScreen,
+    "learning": learningScreen, "security": securityScreen,
   };
   return { screen: builders[guarded.name](ctx), redirectedFrom };
+}
+
+/* ---- Wave 22: tenant picker / create, learning, security ---- */
+
+/** Honest tenant-less state shared by notifications + learning:
+ * no rows, no counts, a direct route to the picker. */
+function noTenantState(loc) {
+  return {
+    state: "no-tenant",
+    items: [],
+    emptyLabel: t(loc, "noTenant.body"),
+    noTenantTitle: t(loc, "noTenant.title"),
+    action: { label: t(loc, "noTenant.action"),
+      route: { name: "tenants", params: {} } },
+    error: null,
+  };
+}
+
+const TENANT_STATUS_KEYS = {
+  draft: "tenant.status.draft",
+  pending_review: "tenant.status.pending_review",
+  active: "tenant.status.active",
+  suspended: "tenant.status.suspended",
+  closed: "tenant.status.closed",
+};
+const TENANT_ROLE_KEYS = {
+  owner: "tenant.role.owner", admin: "tenant.role.admin",
+  manager: "tenant.role.manager", member: "tenant.role.member",
+  viewer: "tenant.role.viewer",
+};
+
+/** Picker from tenant.js state. `current` is marked only for the
+ * server-confirmed currentTenantId; switching/unconfirmed states
+ * say so and never mark the target as current. */
+export function tenantPickerScreen({ locale, session, tenantState }) {
+  const loc = normalizeLocale(locale);
+  const state = tenantState ?? { status: "unknown", tenants: [], currentTenantId: null };
+  const items = (state.tenants ?? []).map((tenant) => {
+    const current = state.currentTenantId === tenant.id;
+    const canSubmitReview = tenant.status === "draft"
+      && ["owner", "admin"].includes(tenant.role);
+    return {
+      id: tenant.id,
+      slug: tenant.slug,
+      displayName: tenant.displayName,
+      kindLabel: TENANT_KINDS.includes(tenant.kind)
+        ? t(loc, `tenant.kind.${tenant.kind}`) : tenant.kind,
+      status: tenant.status,
+      statusLabel: t(loc, TENANT_STATUS_KEYS[tenant.status] ?? "tenant.status.draft"),
+      role: tenant.role ?? null,
+      roleLabel: tenant.role ? t(loc, TENANT_ROLE_KEYS[tenant.role]) : null,
+      memberCount: tenant.memberCount,
+      membersLabel: t(loc, "tenant.members"),
+      current,
+      currentLabel: current ? t(loc, "tenant.current") : null,
+      pendingReviewNotice: tenant.status === "pending_review"
+        ? t(loc, "tenant.pendingReviewNotice") : null,
+      switchAction: current || tenant.status === "suspended"
+          || tenant.status === "closed" ? null : {
+            label: state.status === "switching" && state.switchingToId === tenant.id
+              ? t(loc, "tenant.switching") : t(loc, "tenant.switch"),
+            busy: state.status === "switching",
+            tenantId: tenant.id,
+          },
+      submitReviewAction: canSubmitReview ? {
+        label: t(loc, "tenant.submitReview"), tenantId: tenant.id,
+      } : null,
+    };
+  });
+  return {
+    name: "tenants",
+    header: header(loc),
+    tabs: tabBar(loc, "profile", session?.status),
+    title: t(loc, "tenant.title"),
+    lead: t(loc, "tenant.lead"),
+    state: state.status,
+    currentTenantId: state.currentTenantId ?? null,
+    noneLabel: state.status === "ready" && !state.currentTenantId
+      ? t(loc, "tenant.none") : null,
+    unconfirmedLabel: state.status === "unconfirmed"
+      ? t(loc, "tenant.unconfirmed") : null,
+    recheckAction: state.status === "unconfirmed"
+      ? { label: t(loc, "tenant.recheck") } : null,
+    loadingLabel: ["unknown", "loading"].includes(state.status)
+      ? t(loc, "common.loading") : null,
+    emptyLabel: state.status === "ready" && items.length === 0
+      ? t(loc, "tenant.empty") : null,
+    items,
+    createAction: { label: t(loc, "tenant.create"),
+      route: { name: "tenant-create", params: {} } },
+    error: state.error ? errorText(loc, state.error) : null,
+  };
+}
+
+/** Create-draft form. `createdTenant` (server answer) switches the
+ * model to the honest draft state with a submit-review action —
+ * never an "active/live" claim. */
+export function tenantCreateScreen({
+  locale, session, submitting = false, error = null,
+  fieldErrors = {}, createdTenant = null,
+}) {
+  const loc = normalizeLocale(locale);
+  const screen = formScreen({
+    locale: loc, session, name: "tenant-create",
+    titleKey: "tenant.createTitle", leadKey: "tenant.createLead",
+    fields: [
+      { name: "displayName", labelKey: "field.tenantName", kind: "text" },
+      { name: "slug", labelKey: "field.tenantSlug", kind: "text" },
+      { name: "kind", labelKey: "field.tenantKind", kind: "select" },
+      { name: "timezone", labelKey: "field.timezone", kind: "text" },
+    ],
+    submitKey: "tenant.createSubmit", submitting, error, fieldErrors,
+    links: [{ id: "tenants", labelKey: "tenant.title", route: "tenants" }],
+  });
+  screen.tabs = tabBar(loc, "profile", session?.status);
+  screen.submit.label = t(loc, submitting ? "tenant.creating" : "tenant.createSubmit");
+  screen.kindOptions = TENANT_KINDS.map((id) => ({
+    id, label: t(loc, `tenant.kind.${id}`),
+  }));
+  screen.created = createdTenant ? {
+    id: createdTenant.id,
+    slug: createdTenant.slug,
+    displayName: createdTenant.displayName,
+    status: createdTenant.status,
+    statusLabel: t(loc, TENANT_STATUS_KEYS[createdTenant.status] ?? "tenant.status.draft"),
+    notice: createdTenant.status === "pending_review"
+      ? t(loc, "tenant.pendingReviewNotice") : t(loc, "tenant.draftNotice"),
+    submitReviewAction: createdTenant.status === "draft"
+      ? { label: t(loc, "tenant.submitReview"), tenantId: createdTenant.id }
+      : null,
+  } : null;
+  return screen;
+}
+
+/** Learning from loadLearning() result; tenant-less is the honest
+ * picker-pointing empty state, rows are the API's untouched. */
+export function learningScreen({ locale, session, result, tenantId }) {
+  const loc = normalizeLocale(locale);
+  const base = {
+    name: "learning",
+    header: header(loc),
+    tabs: tabBar(loc, "systems", session?.status),
+    title: t(loc, "learning.title"),
+    coursesTitle: t(loc, "learning.courses"),
+    enrollmentsTitle: t(loc, "learning.myEnrollments"),
+  };
+  if (tenantId === null || result?.status === "no-tenant") {
+    return { ...base, ...noTenantState(loc), courses: [], enrollments: [] };
+  }
+  if (result?.status === "ready") {
+    return { ...base, state: "ready", error: null,
+      courses: result.courses, enrollments: result.enrollments,
+      emptyCoursesLabel: result.courses.length === 0
+        ? t(loc, "learning.emptyCourses") : null,
+      emptyEnrollmentsLabel: result.enrollments.length === 0
+        ? t(loc, "learning.emptyEnrollments") : null };
+  }
+  if (result?.status === "error") {
+    return { ...base, state: "error", courses: [], enrollments: [],
+      error: errorText(loc, result.error), retryLabel: t(loc, "common.retry") };
+  }
+  return { ...base, state: "loading", courses: [], enrollments: [],
+    error: null, loadingLabel: t(loc, "common.loading") };
+}
+
+/** Step-up + MFA screen from security.js state. Password/code
+ * fields are secure and never prefilled; the enroll secret and
+ * backup codes render only in their shown-once phases. */
+export function securityScreen({
+  locale, session, securityState, stepUpMethod = "password", fieldErrors = {},
+}) {
+  const loc = normalizeLocale(locale);
+  const state = securityState ?? { phase: "unknown", mfa: null };
+  const busy = state.phase === "busy" || state.phase === "loading";
+  const field = (name, labelKey, kind = "password") => ({
+    name, label: t(loc, labelKey), kind,
+    secure: kind === "password", autoComplete: "off", value: "",
+    error: fieldErrors?.[name] ? t(loc, fieldErrors[name]) : null,
+  });
+  const mfaStatusLabel = state.mfa === null || state.mfa === undefined
+    ? t(loc, "mfa.unknown")
+    : state.mfa.enabled ? t(loc, "mfa.enabled")
+    : state.mfa.pending ? t(loc, "mfa.pending") : t(loc, "mfa.disabled");
+  return {
+    name: "security",
+    header: header(loc),
+    tabs: tabBar(loc, "profile", session?.status),
+    title: t(loc, "security.title"),
+    lead: t(loc, "security.lead"),
+    phase: state.phase,
+    busy,
+    error: state.error ? errorText(loc, state.error) : null,
+    stepUp: {
+      methods: ["password", "totp", "backup_code"].map((id) => ({
+        id, label: t(loc, `security.method.${id}`),
+        selected: id === stepUpMethod,
+      })),
+      field: stepUpMethod === "totp"
+        ? field("totpCode", "field.totpCode", "text")
+        : stepUpMethod === "backup_code"
+          ? field("backupCode", "field.backupCode", "text")
+          : field("password", "field.password"),
+      submit: { label: t(loc, busy ? "common.busy" : "security.stepUp"), busy },
+      doneLabel: state.stepUp ? t(loc, "security.stepUpDone") : null,
+      verifiedAt: state.stepUp?.stepUpVerifiedAt ?? null,
+      method: state.stepUp?.method ?? null,
+    },
+    mfa: {
+      title: t(loc, "mfa.title"),
+      statusLabel: mfaStatusLabel,
+      enabled: state.mfa?.enabled === true,
+      pending: state.mfa?.pending === true,
+      enroll: state.mfa && !state.mfa.enabled
+          && state.phase !== "enroll-secret" ? {
+            lead: t(loc, "mfa.enrollLead"),
+            field: field("enrollPassword", "field.password"),
+            submit: { label: t(loc, "mfa.enroll"), busy },
+          } : null,
+      enrollSecret: state.phase === "enroll-secret" && state.enrollSecret ? {
+        secret: state.enrollSecret.secret,
+        otpauthUri: state.enrollSecret.otpauthUri,
+        warning: t(loc, "mfa.secretOnce"),
+        confirmField: field("code", "field.mfaCode", "text"),
+        confirmSubmit: { label: t(loc, "mfa.confirm"), busy },
+        dismiss: { label: t(loc, "mfa.dismissSecret") },
+      } : null,
+      disable: state.mfa?.enabled ? {
+        lead: t(loc, "mfa.disableLead"),
+        passwordField: field("disablePassword", "field.password"),
+        codeField: field("disableCode", "field.totpCode", "text"),
+        submit: { label: t(loc, "mfa.disable"), busy },
+      } : null,
+      backupCodesAction: state.mfa?.enabled && state.phase !== "backup-codes" ? {
+        passwordField: field("backupPassword", "field.password"),
+        submit: { label: t(loc, "mfa.backupCodes"), busy },
+      } : null,
+      backupCodes: state.phase === "backup-codes" && state.backupCodes ? {
+        codes: state.backupCodes,
+        warning: t(loc, "mfa.backupOnce"),
+        dismiss: { label: t(loc, "mfa.dismissCodes") },
+      } : null,
+    },
+  };
 }

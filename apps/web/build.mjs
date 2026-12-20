@@ -18,7 +18,7 @@ const FAKE = [/(\d[\d,]*\+?\s*(users|customers|students|ব্যবহারক
   /(testimonial|success stor|আয়ের প্রমাণ)/i, /(\$\s?\d|৳\s?\d|BDT\s?\d)/];
 for (const locale of ["bn", "en"]) {
   for (const hash of ["#/", "#/dashboard", "#/login", "#/register", "#/recovery", "#/reset",
-      "#/learning", "#/wallet", "#/shop", "#/community",
+      "#/learning", "#/wallet", "#/security", "#/settings/security", "#/shop", "#/community",
       "#/tenants", "#/institution", "#/exam", "#/fees",
       "#/creator", "#/freelance", "#/jobs", "#/booking", "#/portfolio", "#/chat",
       "#/site-builder", "#/developer", "#/search", "#/reputation",
@@ -41,4 +41,4 @@ await rm(join(root, "dist"), { recursive: true, force: true });
 await mkdir(join(root, "dist"), { recursive: true });
 await cp(join(root, "index.html"), join(root, "dist/index.html"));
 await cp(join(root, "src"), join(root, "dist/src"), { recursive: true });
-console.log(`build ok: dist/ (i18n keys=${bn.length} bn/en, landing+auth+dashboard+all 38 module pages+${MODULE_SLUGS.length} module pages rendered, no fake claims)`);
+console.log(`build ok: dist/ (i18n keys=${bn.length} bn/en, landing+auth+dashboard+all 39 pages+${MODULE_SLUGS.length} module pages rendered, no fake claims)`);

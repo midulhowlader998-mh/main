@@ -44,10 +44,11 @@ test("routes: 18 remaining pages, one toggle, nav, every module built except ide
       assert.ok(!mod.includes(t(locale, "module.uiNotBuilt")));
     }
   }
-  // Identity is the auth/profile screens, not a module page; every
-  // other API module now has a built web page.
-  assert.deepEqual(MODULE_SLUGS.filter((s) => !BUILT_MODULE_PAGES[s]), ["identity"]);
-  assert.equal(PAGE_NAMES.length, 38);
+  // Identity's built page is security settings (#/settings/security,
+  // Wave 22) alongside the auth/profile screens; every API module now
+  // has a built web page.
+  assert.deepEqual(MODULE_SLUGS.filter((s) => !BUILT_MODULE_PAGES[s]), []);
+  assert.equal(PAGE_NAMES.length, 39); // 38 module pages + security settings
 });
 
 test("honest states: checking, empty, per-section error, anon gates", () => {

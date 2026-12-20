@@ -172,6 +172,7 @@ import { registerPlatformModules } from "./platform-wiring.js";
 import { registerEducationModules } from "./education-wiring.js";
 import { registerMarketplaceModules } from "./marketplace-wiring.js";
 import { registerAiEarningModules } from "./ai-earning-wiring.js";
+import { CORE_SCHEMA_OVERRIDES } from "./openapi-overrides.js";
 import { registerInfraModules } from "./infra-wiring.js";
 import { registerGrowthModules, identityUserProfileProvider } from "./growth-wiring.js";
 import { createServerMail } from "./mail-wiring.js";
@@ -464,6 +465,23 @@ export async function createWiredApp({
       languageDeps = merge(languageDeps, "languageDeps");
     }
   }
+  // Wave 22: database mode auto-wires the shared PostgreSQL
+  // rate-limit store (all buckets: global/strict/account/declared)
+  // unless the caller injected their own store or disabled rate
+  // limiting. A missing platform migration aborts boot here —
+  // per-process counters in database mode would silently multiply
+  // every limit by instance count. Caller store always wins.
+  let effectiveRateLimit = rateLimit;
+  if (pg && rateLimit !== false && rateLimit?.enabled !== false &&
+      !rateLimit?.store) {
+    try {
+      const store = await pg.rateLimitStore();
+      effectiveRateLimit = { ...(rateLimit ?? {}), store };
+    } catch (err) {
+      await pg.close().catch(() => {});
+      throw err;
+    }
+  }
   // Login audit binding (login design 2.5): only when the caller
   // injects an audit service AND its designated chain tenantId.
   // Half a configuration fails loud instead of silently recording
@@ -605,6 +623,7 @@ export async function createWiredApp({
     authVerifier,
     permissionChecker: rbacPermissionChecker(rbac),
     builtinAuthRoutes: "session",
+    openApiOverrides: CORE_SCHEMA_OVERRIDES,
     readinessChecks: {
       // Live SELECT 1 per readiness call (never cached boot state).
       ...(pg ? { database: () => pg.databaseCheck() } : {}),
@@ -630,7 +649,7 @@ export async function createWiredApp({
     },
     corsOrigins,
     session,
-    rateLimit,
+    rateLimit: effectiveRateLimit,
     ...(bodyLimitBytes !== undefined ? { bodyLimitBytes } : {}),
     logger,
   });
@@ -648,7 +667,7 @@ export async function createWiredApp({
     });
 
   // ---- declared per-route rate limits (identity policy) ----
-  const declaredLimitConfig = normalizeRateLimitConfig(rateLimit);
+  const declaredLimitConfig = normalizeRateLimitConfig(effectiveRateLimit);
   const declaredLimiter = new RateLimiter({
     now: declaredLimitConfig.now ?? (now ? () => now().getTime() : Date.now),
     maxKeys: declaredLimitConfig.maxKeys,
@@ -975,6 +994,10 @@ export async function createWiredApp({
       writeThrough: pg.writeThrough,
       callerInjected: pg.callerInjected,
       inMemory: pg.inMemory,
+      // Wave 22: true when buckets count in the shared store
+      // (auto-wired PostgreSQL or caller-injected), false only
+      // when rate limiting is disabled in database mode.
+      rateLimitShared: app.limiter.shared,
     } : null,
     loginAudit,
     // Wave 19 mail state (null when no mail option was given):

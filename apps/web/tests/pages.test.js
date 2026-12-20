@@ -29,7 +29,8 @@ test("routes: every page, one toggle, nav links, built-module map", () => {
     "portfolio", "chat"]) assert.ok(PAGE_NAMES.includes(name), name);
   for (const name of PAGE_NAMES) {
     assert.equal(parseRoute(`#/${name}`).name, name);
-    assert.equal(BUILT_MODULE_PAGES[name === "tenants" ? "tenant" : name], `#/${name}`);
+    assert.equal(BUILT_MODULE_PAGES[name === "tenants" ? "tenant" : name === "security" ? "identity" : name],
+      name === "security" ? "#/settings/security" : `#/${name}`);
     for (const locale of LOCALES) {
       const html = renderApp({ hash: `#/${name}`, locale, auth: AUTHED });
       assert.ok(html.includes(t(locale, `${name}.title`)), `${locale} ${name}`);

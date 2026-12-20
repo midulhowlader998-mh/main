@@ -11,6 +11,7 @@ import {
   toOpenApiPath,
 } from "../index.js";
 import { createWiredApp } from "../wiring.js";
+import { CORE_SCHEMA_OVERRIDES } from "../openapi-overrides.js";
 
 const SAMPLE = [
   { method: "GET", path: "/health", permission: "public", module: "server" },
@@ -137,7 +138,10 @@ test("override replaces envelope-only marker but cannot rewrite route facts", ()
   assert.equal(login["x-schema-status"], "documented");
   assert.equal(login["x-permission"], "public");
   assert.equal(login.responses["200"].description, "session issued");
-  assert.ok("2XX" in login.responses, "generated responses survive alongside overrides");
+  assert.ok(!("2XX" in login.responses),
+    "exact 2xx from the override replaces the generated 2XX placeholder");
+  assert.ok("429" in login.responses && "500" in login.responses,
+    "generated error responses survive alongside overrides");
 });
 
 test("validator catches broken documents (not a rubber stamp)", () => {
@@ -202,7 +206,7 @@ test("drift: committed docs/api/parts match the wired route table", async () => 
   const app = await createWiredApp({ rateLimit: { enabled: false } });
   let doc;
   try {
-    doc = buildOpenApiDocument(app.router.list());
+    doc = buildOpenApiDocument(app.router.list(), { overrides: CORE_SCHEMA_OVERRIDES });
   } finally {
     await app.close();
   }
@@ -232,4 +236,139 @@ test("drift: committed docs/api/parts match the wired route table", async () => 
   // Counted sanity: the wired app is the full module set, not a stub.
   assert.ok(operationKeys(doc).length > 900, `expected >900 operations, got ${operationKeys(doc).length}`);
   assert.ok(doc.tags.length >= 40, `expected >=40 module tags, got ${doc.tags.length}`);
+});
+
+test("core overrides: 16 documented operations with real fields, rest envelope-only", async () => {
+  const app = await createWiredApp({ rateLimit: { enabled: false } });
+  let doc;
+  try {
+    doc = buildOpenApiDocument(app.router.list(), { overrides: CORE_SCHEMA_OVERRIDES });
+  } finally {
+    await app.close();
+  }
+  const ops = [];
+  for (const [path, item] of Object.entries(doc.paths)) {
+    for (const [method, op] of Object.entries(item)) ops.push([method.toUpperCase(), path, op]);
+  }
+  const documented = ops.filter(([, , op]) => op["x-schema-status"] === "documented");
+  assert.equal(documented.length, 16, "auth 9 + tenant 2 + wallet payout-destination 5");
+  assert.equal(Object.keys(CORE_SCHEMA_OVERRIDES).length, 16);
+  for (const [, , op] of ops) {
+    if (op["x-schema-status"] !== "documented") {
+      assert.equal(op["x-schema-status"], "envelope-only");
+    }
+  }
+
+  const register = doc.paths["/api/v1/auth/register"].post;
+  const regSchema = register.requestBody.content["application/json"].schema;
+  assert.deepEqual(regSchema.required, [
+    "email", "handle", "displayName", "password",
+    "dateOfBirth", "termsAccepted", "termsVersion",
+  ]);
+  assert.equal(regSchema.properties.handle.pattern, "^[a-z][a-z0-9_]{2,29}$");
+  assert.equal(regSchema.properties.password.minLength, 10);
+  assert.equal(regSchema.properties.termsAccepted.const, true);
+  assert.ok("202" in register.responses && !("2XX" in register.responses),
+    "exact status replaces the 2XX placeholder");
+  assert.ok("409" in register.responses && "422" in register.responses);
+
+  const login = doc.paths["/api/v1/auth/login"].post;
+  assert.ok("401" in login.responses, "login failure is documented, not hidden");
+  const loginData = login.responses["200"].content["application/json"]
+    .schema.properties.data;
+  assert.deepEqual(loginData.required, ["accountId", "emailVerified", "expiresAt"]);
+  assert.equal(loginData.additionalProperties, false);
+
+  const stepUp = doc.paths["/api/v1/auth/step-up"].post;
+  const proof = stepUp.requestBody.content["application/json"].schema;
+  assert.equal(proof.oneOf.length, 3, "exactly one proof field");
+
+  const tenant = doc.paths["/api/v1/tenants"].post;
+  const tenantSchema = tenant.requestBody.content["application/json"].schema;
+  assert.deepEqual(tenantSchema.required, ["slug", "kind", "displayName"]);
+  assert.equal(tenantSchema.properties.kind.enum.length, 12);
+  assert.ok("201" in tenant.responses);
+
+  const dest = doc.paths["/api/v1/wallet/payout-destinations"].post;
+  const destSchema = dest.requestBody.content["application/json"].schema;
+  assert.deepEqual(destSchema.required, ["destinationRef"]);
+  assert.equal(destSchema.properties.last4.pattern, "^[0-9]{2,4}$");
+  const destData = dest.responses["201"].content["application/json"]
+    .schema.properties.data;
+  assert.deepEqual(destData.properties.status.enum,
+    ["pending_verification", "verified", "rejected", "disabled"]);
+  assert.deepEqual(validateOpenApiDocument(doc), []);
+});
+
+test("override validation: malformed overrides fail loud, summary-only is not documented", () => {
+  const bad = (overrides, pattern) =>
+    assert.throws(() => buildOpenApiDocument(SAMPLE, { overrides }), pattern);
+  bad({ "POST /api/v1/auth/login": { operationId: "x" } }, /unknown key "operationId"/);
+  bad({ "POST /api/v1/auth/login": { summary: "  " } }, /summary must be/);
+  bad({ "POST /api/v1/auth/login": { requestBody: {} } }, /requestBody needs content/);
+  bad({ "POST /api/v1/auth/login": { responses: { "2XX": { description: "x" } } } },
+    /not an exact status code/);
+  bad({ "POST /api/v1/auth/login": { responses: { "200": {} } } },
+    /needs a description/);
+  bad({
+    "POST /api/v1/auth/login": {
+      requestBody: { content: { "application/json": { schema: {
+        type: "object", required: ["email"], properties: {},
+      } } } },
+    },
+  }, /required field "email" has no property schema/);
+  bad({
+    "POST /api/v1/auth/login": {
+      requestBody: { content: { "application/json": { schema: {
+        type: "object", properties: { email: { type: "str" } },
+      } } } },
+    },
+  }, /bad schema type/);
+  bad({
+    "POST /api/v1/auth/login": {
+      requestBody: { content: { "application/json": { schema: {
+        type: "object", properties: { email: { type: "string", pattern: "(" } },
+      } } } },
+    },
+  }, /pattern does not compile/);
+  // A stale core override (route renamed away) is the same loud fail.
+  bad({ "POST /api/v1/auth/sign-in": { summary: "x" } }, /stale OpenAPI override/);
+
+  const doc = buildOpenApiDocument(SAMPLE, {
+    overrides: { "POST /api/v1/auth/login": { summary: "Log in" } },
+  });
+  assert.equal(doc.paths["/api/v1/auth/login"].post["x-schema-status"],
+    "envelope-only", "prose alone must not claim documented schema");
+});
+
+test("live openapi.json serves injected overrides (wired app passes CORE)", async () => {
+  const app = await createApp({
+    authVerifier: async () => ({
+      accountId: "ops-1", permissions: ["platform.audit.read"],
+    }),
+    openApiOverrides: {
+      "GET /api/v1/openapi.json": {
+        summary: "This document",
+        responses: {
+          "200": {
+            description: "The OpenAPI document in the standard envelope.",
+            content: { "application/json": { schema: { type: "object" } } },
+          },
+        },
+      },
+    },
+  });
+  const { port } = await app.start(0);
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/v1/openapi.json`, {
+      headers: { authorization: "Bearer <redacted>" },
+    });
+    assert.equal(res.status, 200);
+    const { data } = await res.json();
+    const op = data.paths["/api/v1/openapi.json"].get;
+    assert.equal(op["x-schema-status"], "documented");
+    assert.equal(op.summary, "This document");
+  } finally {
+    await app.close();
+  }
 });

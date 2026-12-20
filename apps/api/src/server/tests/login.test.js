@@ -226,10 +226,12 @@ test("session fixation: revoke failure surfaces, login not claimed successful", 
   let armed = false;
   const wrapped = new Proxy(repo, {
     get(target, prop) {
-      if (prop === "updateSession") {
+      // Wave 22: revocation goes through the atomic
+      // revokeSessionById port method, not an updateSession copy.
+      if (prop === "revokeSessionById") {
         return async (...args) => {
           if (armed) throw new Error("session store unavailable");
-          return target.updateSession(...args);
+          return target.revokeSessionById(...args);
         };
       }
       const value = target[prop];
