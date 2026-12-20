@@ -626,7 +626,13 @@ export function attachSsoWriteThrough(service, pg) {
 export function attachRbacWriteThrough(service, pg) {
   // No kill-switch table in the rbac adapter: replay the persisted
   // kill_switch_changed audit events so flags survive a restart.
-  for (const event of service.store.auditLog) {
+  // Wave 23: hydrate loads the latest event per flag separately
+  // (store.killSwitchAuditEvents) so audit-cap rotation of the
+  // retained window can never lose flag state; fall back to the
+  // retained log for stores hydrated before that existed.
+  const killSwitchEvents = service.store.killSwitchAuditEvents?.length
+    ? service.store.killSwitchAuditEvents : service.store.auditLog;
+  for (const event of killSwitchEvents) {
     if (event.type === "kill_switch_changed" &&
         event.detail?.flag in service.killSwitch.flags) {
       service.killSwitch.flags[event.detail.flag] = Boolean(event.detail.value);
@@ -667,8 +673,40 @@ export function attachRbacWriteThrough(service, pg) {
           }
         },
       },
-      insertArray("auditLog", (e) => pg.appendAudit(e),
-        { ...store("auditLog"), key: contentKey }),
+      // Wave 23 audit cap: rotation removes the oldest prefix from
+      // MEMORY only; the append-only rbac_audit_log row stays (it
+      // is the archive). A deleted diff entry is therefore legal
+      // only up to the archived+dropped counter delta this mutation
+      // produced — any other disappearance is a bug and fails.
+      {
+        name: "auditLog", kind: "array", ...store("auditLog"),
+        key: contentKey,
+        persistDiff: async (diff, ctx) => {
+          const beforeStats = ctx.before.get("auditStats");
+          const rotated =
+            (service.store.auditArchivedCount - beforeStats.archived) +
+            (service.store.auditDroppedCount - beforeStats.dropped);
+          if (diff.deleted.length > rotated) {
+            throw new Error(
+              `rbac auditLog lost ${diff.deleted.length} entries but ` +
+              `cap rotation accounted for ${rotated}; refusing to ` +
+              `treat unaccounted audit loss as rotation`);
+          }
+          if (diff.changed.length) {
+            throw new Error("rbac auditLog entries are append-only; mutation refused");
+          }
+          for (const { record } of diff.added) await pg.appendAudit(record);
+        },
+      },
+      {
+        name: "auditStats", kind: "value", derived: true,
+        get: (svc) => ({
+          archived: svc.store.auditArchivedCount,
+          dropped: svc.store.auditDroppedCount,
+          totalEmitted: svc.store.auditTotalEmitted,
+          lastArchivedAt: svc.store.auditLastArchivedAt,
+        }),
+      },
       // Captured for rollback; durability is the audit event above.
       {
         name: "killSwitch", kind: "value", derived: true,
@@ -679,14 +717,25 @@ export function attachRbacWriteThrough(service, pg) {
       assignments: clone(svc.store.assignments),
       customRoles: clone(svc.store.customRoles),
       auditLog: clone(svc.store.auditLog),
+      auditStats: {
+        archived: svc.store.auditArchivedCount,
+        dropped: svc.store.auditDroppedCount,
+        totalEmitted: svc.store.auditTotalEmitted,
+        lastArchivedAt: svc.store.auditLastArchivedAt,
+      },
       killSwitch: svc.killSwitch.snapshot(),
     }),
     restoreState: (svc, state) => {
       svc.store.assignments = state.assignments;
       svc.store.customRoles = state.customRoles;
       svc.store.auditLog = state.auditLog;
+      svc.store.auditArchivedCount = state.auditStats.archived;
+      svc.store.auditDroppedCount = state.auditStats.dropped;
+      svc.store.auditTotalEmitted = state.auditStats.totalEmitted;
+      svc.store.auditLastArchivedAt = state.auditStats.lastArchivedAt;
       svc.killSwitch.flags = { ...state.killSwitch.flags };
       svc.killSwitch.history = clone(state.killSwitch.history);
+      svc.killSwitch.historyDropped = state.killSwitch.historyDropped ?? 0;
     },
   });
 }

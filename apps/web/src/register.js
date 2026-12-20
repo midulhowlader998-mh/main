@@ -123,6 +123,7 @@ function termsField(locale, form) {
       ${checked ? "checked" : ""}${errorKey ? ' aria-invalid="true" aria-describedby="err-termsAccepted"' : ""}>
     <span>${escapeHtml(t(locale, "field.terms"))} (${escapeHtml(TERMS_VERSION)})</span>
   </label>
+  <p class="form-links"><a href="#/terms">${escapeHtml(t(locale, "terms.readLink"))}</a></p>
   ${errorKey ? `<p class="field-error" id="err-termsAccepted" role="alert">${escapeHtml(t(locale, errorKey))}</p>` : ""}
 </div>`;
 }

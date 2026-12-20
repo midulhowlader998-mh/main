@@ -36,6 +36,12 @@ export const ROUTES = Object.freeze({
   "tenant-create": Object.freeze({ authRequired: true, tab: "profile" }),
   "learning": Object.freeze({ authRequired: true, tab: "systems" }),
   "security": Object.freeze({ authRequired: true, tab: "profile" }),
+  "payout-destinations": Object.freeze({ authRequired: true, tab: "profile" }),
+  "terms": Object.freeze({ authRequired: false, tab: "settings" }),
+  // Second login step: no session exists yet, so it cannot be
+  // auth-required; the screen itself shows an honest no-challenge
+  // state unless a real server challenge is in state.
+  "login-mfa": Object.freeze({ authRequired: false, tab: null }),
   "profile": Object.freeze({ authRequired: true, tab: "profile" }),
   "settings": Object.freeze({ authRequired: false, tab: "settings" }),
   "not-found": Object.freeze({ authRequired: false, tab: null }),

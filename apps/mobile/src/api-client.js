@@ -34,6 +34,9 @@ import { normalizeLocale, t } from "./i18n.js";
 export const CSRF_HEADER = "x-csrf-token";
 export const DEFAULT_TIMEOUT_MS = 15000;
 export const DEVICE_LABEL = "mobile";
+/** SEC-35 second-factor completion endpoint (identity service
+ * completeMfaLogin): POST { challengeToken, totpCode|backupCode }. */
+export const LOGIN_MFA_CHALLENGE_PATH = "/api/v1/auth/login/mfa";
 
 /** A failure the UI can render honestly in either locale. `kind`
  * separates a real server answer (http, with code + bn/en messages)
@@ -85,6 +88,41 @@ export function errorText(locale, err) {
     return t(loc, "err.network");
   }
   return t(loc, "err.unknown");
+}
+
+/** Discriminate a POST /auth/login answer (SEC-35, identity
+ * LoginOutcome). Exactly two honest outcomes exist:
+ *  - { kind: "session", accountId, emailVerified, expiresAt } — the
+ *    server set the session cookie; only literal true is verified.
+ *  - { kind: "mfa_challenge", challengeToken, methods, expiresAt } —
+ *    mfaRequired:true, password matched but an enrolled second
+ *    factor is still owed; NO session exists yet and nothing here
+ *    may be read as signed in. The challengeToken authenticates
+ *    nothing else, expires in minutes and is spent once; it lives
+ *    in memory only and is never rendered or persisted.
+ * Picked fields only, so a password or code can never ride along.
+ * Anything else is a bad_response, never a guessed session. */
+export function parseLoginResult(data) {
+  if (!data || typeof data !== "object") {
+    throw new ApiError({ kind: "bad_response", status: 200 });
+  }
+  if (data.mfaRequired === true) {
+    if (typeof data.challengeToken !== "string" || !data.challengeToken) {
+      throw new ApiError({ kind: "bad_response", status: 200 });
+    }
+    const methods = (Array.isArray(data.methods) ? data.methods : [])
+      .filter((m) => m === "totp" || m === "backup_code");
+    return { kind: "mfa_challenge", challengeToken: data.challengeToken,
+      methods: methods.length ? methods : ["totp", "backup_code"],
+      expiresAt: typeof data.challengeExpiresAt === "string"
+        ? data.challengeExpiresAt : null };
+  }
+  if (typeof data.accountId === "string" && data.accountId) {
+    return { kind: "session", accountId: data.accountId,
+      emailVerified: data.emailVerified === true,
+      expiresAt: typeof data.expiresAt === "string" ? data.expiresAt : null };
+  }
+  throw new ApiError({ kind: "bad_response", status: 200 });
 }
 
 function assertRelativeApiPath(path) {
@@ -227,21 +265,66 @@ export function createMobileApiClient({ base = "", dev = false, fetchImpl = null
     return tenant;
   }
 
+  const DESTINATION_STATUSES = ["pending_verification", "verified", "rejected", "disabled"];
+  const PAYOUT_STATUSES = ["requested", "settled", "failed", "rejected"];
+
+  /** PayoutDestination shape (wallet types.ts): picked fields only.
+   * An unknown status is bad_response — a destination is never
+   * rendered verified on a status this client does not know. */
+  function expectDestination(data) {
+    if (!data || typeof data !== "object"
+        || !isStr(data.id) || !isStr(data.destinationRef)
+        || !DESTINATION_STATUSES.includes(data.status)
+        || !(data.label === null || typeof data.label === "string")
+        || !(data.last4 === null || typeof data.last4 === "string")
+        || !(data.ownerAccountId === undefined || isStr(data.ownerAccountId))) badResponse();
+    return {
+      id: data.id, destinationRef: data.destinationRef,
+      label: data.label ?? null, last4: data.last4 ?? null,
+      status: data.status,
+      ownerAccountId: typeof data.ownerAccountId === "string" ? data.ownerAccountId : null,
+      verificationRef: typeof data.verificationRef === "string" ? data.verificationRef : null,
+      rejectionReason: typeof data.rejectionReason === "string" ? data.rejectionReason : null,
+      createdAt: typeof data.createdAt === "string" ? data.createdAt : null,
+      updatedAt: typeof data.updatedAt === "string" ? data.updatedAt : null,
+    };
+  }
+
   return {
     base: apiBase,
     configError,
     request,
     refreshCsrf,
-    /** POST /api/v1/auth/login — server sets the session cookie in the
-     * platform jar; the body is { accountId, emailVerified, expiresAt }
-     * and never contains a token. emailVerified:false must be shown
-     * as pending, never as verified. */
+    /** POST /api/v1/auth/login — either the server sets the session
+     * cookie ({ kind:"session", accountId, emailVerified, expiresAt },
+     * never a token in the body) or, when MFA is enrolled (SEC-35),
+     * it answers an mfa_challenge and NO session exists yet. The
+     * password is sent once and never retained here. */
     async login({ email, password, rememberMe }) {
       const data = await request("POST", "/api/v1/auth/login", {
         body: { email, password, rememberMe: rememberMe === true, deviceLabel: DEVICE_LABEL },
       });
-      csrfToken = null; // new session: old token is stale by definition
-      return data;
+      csrfToken = null; // new session/challenge: old token is stale
+      return parseLoginResult(data);
+    },
+    /** Complete an MFA login challenge with exactly one second
+     * factor (TOTP or backup code). The code leaves in the request
+     * body only; success is the server's session answer, parsed the
+     * same way — a second challenge answer is shown, not looped. */
+    async completeLoginMfa({ challengeToken, totpCode, backupCode }) {
+      const proof = { totpCode, backupCode };
+      const fields = ["totpCode", "backupCode"]
+        .filter((k) => proof[k] !== undefined);
+      if (fields.length !== 1 || typeof proof[fields[0]] !== "string"
+          || !proof[fields[0]]
+          || typeof challengeToken !== "string" || !challengeToken) {
+        throw new ApiError({ kind: "config", code: "err.proofRequired" });
+      }
+      const data = await request("POST", LOGIN_MFA_CHALLENGE_PATH, {
+        body: { challengeToken, [fields[0]]: proof[fields[0]] },
+      });
+      csrfToken = null;
+      return parseLoginResult(data);
     },
     /** POST /api/v1/identity/accounts — 202 { accepted, emailVerified,
      * verificationDelivery } (verified live Wave 20), no session
@@ -393,11 +476,117 @@ export function createMobileApiClient({ base = "", dev = false, fetchImpl = null
           || !["password", "totp", "backup_code"].includes(data.method)) badResponse();
       return { stepUpVerifiedAt: data.stepUpVerifiedAt, method: data.method };
     },
-    async issueBackupCodes({ password }) {
-      const data = await write("POST", "/api/v1/auth/backup-codes", { password });
+    async issueBackupCodes({ password, totpCode, backupCode }) {
+      // SEC-35: with MFA active the server also requires a second
+      // factor (MFA_REQUIRED otherwise); exactly one may ride along.
+      const body = { password };
+      if (typeof totpCode === "string" && totpCode) body.totpCode = totpCode;
+      else if (typeof backupCode === "string" && backupCode) body.backupCode = backupCode;
+      const data = await write("POST", "/api/v1/auth/backup-codes", body);
       if (!data || !Array.isArray(data.codes) || data.codes.length === 0
           || !data.codes.every((c) => isStr(c))) badResponse();
       return { codes: [...data.codes] };
+    },
+    /* ---- Payout destinations + payout (Wave 23, SEC-03) ----
+     * Tenant context is the server session's; no body here carries
+     * tenantId. Registering needs a fresh step-up stamp (server
+     * answers STEP_UP_REQUIRED without one) and lands as
+     * pending_verification; only platform ops verify/reject and
+     * never their own. A payout to an unverified destination is
+     * refused DESTINATION_NOT_VERIFIED — surfaced verbatim. */
+    async payoutDestinations() {
+      const data = await request("GET", "/api/v1/wallet/payout-destinations");
+      if (!data || !Array.isArray(data.destinations)) badResponse();
+      return { destinations: data.destinations.map(expectDestination) };
+    },
+    async registerPayoutDestination({ destinationRef, label, last4 }) {
+      // Allowlist body only: no status/verified claim can leave here.
+      const body = { destinationRef };
+      if (typeof label === "string" && label) body.label = label;
+      if (typeof last4 === "string" && last4) body.last4 = last4;
+      return expectDestination(
+        await write("POST", "/api/v1/wallet/payout-destinations", body));
+    },
+    async verifyPayoutDestination(id, verificationRef) {
+      return expectDestination(await write("POST",
+        `/api/v1/wallet/payout-destinations/${encodeURIComponent(id)}/verify`,
+        { verificationRef }));
+    },
+    async rejectPayoutDestination(id, reason) {
+      return expectDestination(await write("POST",
+        `/api/v1/wallet/payout-destinations/${encodeURIComponent(id)}/reject`,
+        { reason }));
+    },
+    async disablePayoutDestination(id) {
+      return expectDestination(await write("POST",
+        `/api/v1/wallet/payout-destinations/${encodeURIComponent(id)}/disable`, {}));
+    },
+    /** POST /api/v1/wallet/account — opens or returns the wallet for
+     * a currency. Without a licensed provider the server answers
+     * status "pending_provider"; that is shown as-is, never active. */
+    async walletOpen(currency) {
+      const data = await write("POST", "/api/v1/wallet/account", { currency });
+      if (!data || !isStr(data.id) || !isStr(data.status)
+          || !isStr(data.currency)) badResponse();
+      return { id: data.id, status: data.status, currency: data.currency,
+        kycTier: Number.isInteger(data.kycTier) ? data.kycTier : null };
+    },
+    async requestPayout({ walletId, amountMinor, destinationRef, idempotencyKey }) {
+      const data = await write("POST", "/api/v1/wallet/payouts",
+        { walletId, amountMinor, destinationRef, idempotencyKey });
+      if (!data || !isStr(data.id) || !PAYOUT_STATUSES.includes(data.status)
+          || !Number.isInteger(data.amountMinor) || !isStr(data.currency)
+          || !isStr(data.destinationRef)) badResponse();
+      return { id: data.id, status: data.status,
+        amountMinor: data.amountMinor, currency: data.currency,
+        destinationRef: data.destinationRef,
+        failureReason: typeof data.failureReason === "string"
+          ? data.failureReason : null };
+    },
+    /* ---- Terms (Wave 23 identity routes) ----
+     * Current version is public; placeholder:true means no approved
+     * legal text exists yet and none may be invented client-side.
+     * Acceptance state and the accept action are the server's word. */
+    async currentTerms() {
+      const data = await request("GET", "/api/v1/identity/terms");
+      if (!data || !isStr(data.version)
+          || typeof data.placeholder !== "boolean"
+          || !(data.contentRef === null || typeof data.contentRef === "string")
+          || !Array.isArray(data.acceptedVersions)
+          || !data.acceptedVersions.every((v) => isStr(v))) badResponse();
+      return { version: data.version, placeholder: data.placeholder,
+        contentRef: data.contentRef ?? null,
+        acceptedVersions: [...data.acceptedVersions] };
+    },
+    async termsStatus() {
+      const data = await request("GET", "/api/v1/identity/terms/me");
+      if (!data || !isStr(data.currentVersion)
+          || typeof data.placeholder !== "boolean"
+          || !(data.contentRef === null || typeof data.contentRef === "string")
+          || !(data.acceptedVersion === null || isStr(data.acceptedVersion))
+          || typeof data.hasAcceptedCurrent !== "boolean") badResponse();
+      return { currentVersion: data.currentVersion,
+        placeholder: data.placeholder, contentRef: data.contentRef ?? null,
+        acceptedVersion: data.acceptedVersion ?? null,
+        hasAcceptedCurrent: data.hasAcceptedCurrent };
+    },
+    async acceptTerms(termsVersion) {
+      const data = await write("POST", "/api/v1/identity/terms/accept",
+        { termsVersion });
+      if (!data || data.accepted !== true || !isStr(data.version)
+          || typeof data.hasAcceptedCurrent !== "boolean") badResponse();
+      return { accepted: true, version: data.version,
+        placeholder: data.placeholder === true,
+        hasAcceptedCurrent: data.hasAcceptedCurrent };
+    },
+    /** Own effective platform permissions — the only signal that may
+     * offer ops verify/reject controls (platform.wallet.operate).
+     * The server still gates every write. */
+    async platformPermissions() {
+      const data = await request("GET", "/api/v1/rbac/me/effective?scope=platform");
+      if (!data || !Array.isArray(data.permissions)
+          || !data.permissions.every((p) => typeof p === "string")) badResponse();
+      return { permissions: [...data.permissions] };
     },
   };
 }
@@ -491,6 +680,7 @@ export function validateReset(input = {}) {
 export const FORM_FIELDS = Object.freeze([
   "email", "password", "newPassword", "displayName", "handle", "phone", "dateOfBirth", "token", "termsAccepted",
   "slug", "kind", "timezone", "code", "totpCode", "backupCode", "proof", "mfa",
+  "destinationRef", "label", "last4", "verificationRef", "reason", "amountMinor", "walletId",
 ]);
 export function serverFieldError(err) {
   const field = err instanceof ApiError ? err.details?.field : undefined;
@@ -554,4 +744,60 @@ export function validateMfaCode(input = {}) {
   const errors = {};
   if (!/^\d{6}$/.test(code)) errors.code = "err.totpCode";
   return { values: { code }, errors };
+}
+
+/** MFA login challenge second factor: exactly one of TOTP / backup
+ * code is kept, the other dropped, so two codes never leave together. */
+export function validateLoginChallenge(input = {}) {
+  const errors = {};
+  const method = ["totp", "backup_code"].includes(input.method) ? input.method : null;
+  if (method === null) errors.proof = "err.proofRequired";
+  const values = { method };
+  if (method === "totp") {
+    values.totpCode = String(input.totpCode ?? "").trim();
+    if (!/^\d{6}$/.test(values.totpCode)) errors.totpCode = "err.totpCode";
+  } else if (method === "backup_code") {
+    values.backupCode = String(input.backupCode ?? "").trim();
+    if (!values.backupCode) errors.backupCode = "err.backupCode";
+  }
+  return { values, errors };
+}
+
+/* ---- Payout destination / payout validation (mirrors wallet
+ * service: destinationRef is a masked/tokenised descriptor of at
+ * most 128 chars, label at most 80, last4 is 2-4 digits; server
+ * re-validates). A bare long digit string looks like a raw account
+ * number and is refused locally — it must never be typed here. ---- */
+export function validatePayoutDestination(input = {}) {
+  const errors = {};
+  const destinationRef = String(input.destinationRef ?? "").trim();
+  if (!destinationRef || destinationRef.length > 128) {
+    errors.destinationRef = "err.destinationRef";
+  } else if (/^\d{9,}$/.test(destinationRef.replace(/[\s-]/g, ""))) {
+    errors.destinationRef = "err.destinationRefRaw";
+  }
+  const label = String(input.label ?? "").trim();
+  if (label.length > 80) errors.label = "err.destinationLabel";
+  const last4 = String(input.last4 ?? "").trim();
+  if (last4 && !/^\d{2,4}$/.test(last4)) errors.last4 = "err.last4";
+  const values = { destinationRef };
+  if (label) values.label = label;
+  if (last4) values.last4 = last4;
+  return { values, errors };
+}
+
+export function validatePayoutRequest(input = {}) {
+  const errors = {};
+  const walletId = String(input.walletId ?? "").trim();
+  if (!walletId) errors.walletId = "err.walletId";
+  const amountMinor = typeof input.amountMinor === "number"
+    ? input.amountMinor : Number.NaN;
+  if (!Number.isInteger(amountMinor) || amountMinor <= 0) {
+    errors.amountMinor = "err.amountMinor";
+  }
+  const destinationRef = String(input.destinationRef ?? "").trim();
+  if (!destinationRef || destinationRef.length > 128) {
+    errors.destinationRef = "err.destinationRef";
+  }
+  return { values: { walletId, amountMinor, destinationRef }, errors };
 }

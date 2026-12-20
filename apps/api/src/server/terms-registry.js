@@ -17,19 +17,22 @@
  *    `placeholder: true` until real approved text is attached. The
  *    seeded "v1" is exactly that placeholder: it names the version
  *    clients already send, not a document anybody approved.
- *  - This registry is not yet wired into identity/web/mobile (other
- *    developers own those surfaces this wave). `identityTermsConfig()`
- *    returns the exact { currentTermsVersion, acceptedTermsVersions }
- *    shape identity's config already consumes, so wiring it is a
- *    one-line host change; until then the hardcoded "v1" values and
- *    this registry agree by construction (both are "v1", and a test
- *    pins that).
- *  - Acceptance records are append-only in memory with
- *    snapshot/restore; the SQL shape for durable storage is
- *    TERMS_REGISTRY_SQL below (platform-global, deny-all RLS like
- *    kill-switch history). No migration runner picks it up yet —
- *    it belongs in a module migration when the host wires this in,
- *    and claiming otherwise would be fake persistence.
+ *  - Wave 23: wired into identity. The server injects
+ *    createDefaultTermsRegistry() into IdentityService
+ *    (wiring.js); registration reads current/accepted versions
+ *    from the registry and records each acceptance in it, and
+ *    GET /api/v1/identity/terms serves the current version with
+ *    its placeholder flag. In database mode postgres-wiring
+ *    hydrates the registry from platform_terms_* (identity
+ *    migration 0005, seeded v1 placeholder) and writes every
+ *    acceptance through. Web/mobile still send the literal "v1"
+ *    they were built with — which is exactly the registry's
+ *    effective version today; when a v2 becomes effective those
+ *    clients must read the terms endpoint instead.
+ *  - Acceptance records are append-only; in-memory mode keeps
+ *    them in process (lost on restart, like the rest of that
+ *    mode), database mode persists them. TERMS_REGISTRY_SQL below
+ *    is the design shape; the applied migration is identity 0005.
  */
 
 export const TERMS_STATUSES = Object.freeze(["draft", "effective", "retired"]);
@@ -286,15 +289,15 @@ export function createDefaultTermsRegistry(options = {}) {
 }
 
 /**
- * Durable shape for when the host wires the registry into a module
- * migration (not applied by anything yet — see header). Platform-
+ * Durable shape, applied by identity migration 0005 (Wave 23).
+ * Platform-
  * global tables: deny-all RLS (ENABLE+FORCE, no policy), service
  * role only, same classification as kill-switch history. Acceptance
  * rows are append-only; the placeholder flag is stored so a consent
  * record can never later be read as agreement to approved text.
  */
-export const TERMS_REGISTRY_SQL = `-- terms registry (Wave 22 design; apply via a module migration
--- when the host wires TermsRegistry in — nothing applies this yet).
+export const TERMS_REGISTRY_SQL = `-- terms registry (Wave 22 design; applied by identity
+-- migration 0005_sec35_mfa_challenge_kill_switch_terms.sql).
 BEGIN;
 CREATE TABLE platform_terms_versions (
   version TEXT PRIMARY KEY CHECK (char_length(btrim(version)) BETWEEN 1 AND 64),

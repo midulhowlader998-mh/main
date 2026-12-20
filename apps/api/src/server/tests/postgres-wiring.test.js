@@ -358,8 +358,11 @@ test("caller store wins; rateLimit:false never probes", async () => {
   });
   try {
     assert.equal(appA.limiter.shared, true);
-    assert.ok(!a.state.statements.some((sql) => sql.includes("to_regclass")),
-      "caller store: no platform probe");
+    // Wave 23 boot assessment probes schema_migrations; the RATE
+    // table probe specifically must not run for a caller store.
+    assert.ok(!a.state.statements.some((sql) =>
+      sql.includes("has_table_privilege")),
+      "caller store: no rate-limit platform probe");
   } finally { await appA.close(); }
 
   const b = fakePool({ rateTable: false });
@@ -369,7 +372,8 @@ test("caller store wins; rateLimit:false never probes", async () => {
   try {
     assert.equal(appB.limiter.shared, false);
     assert.equal(appB.database.rateLimitShared, false);
-    assert.ok(!b.state.statements.some((sql) => sql.includes("to_regclass")),
-      "disabled: no platform probe, missing table is not an error");
+    assert.ok(!b.state.statements.some((sql) =>
+      sql.includes("has_table_privilege")),
+      "disabled: no rate-limit probe, missing table is not an error");
   } finally { await appB.close(); }
 });

@@ -14,6 +14,7 @@ import {
 } from "./modules.js";
 import { escapeHtml, renderPendingScreen, renderRegisterScreen, renderVerifyScreen } from "./register.js";
 import { BUILT_MODULE_PAGES, PAGE_NAMES, renderPage } from "./pages.js";
+import { renderTermsPage } from "./terms-page.js";
 
 export { PAGE_NAMES };
 
@@ -32,8 +33,11 @@ export const AUTH_ROUTES = Object.freeze(["login", "register", "recovery", "rese
  *   emailVerified: boolean | null,  // from the login answer; null = unknown
  *   error: { message, code } | null }        // session check failed (501/network…)
  * Form state shape: { values, fieldErrors: {field: i18nKey},
- *   error: { message, code } | null, noticeKey, submitting }.
- * Passwords are never echoed back into values. */
+ *   error: { message, code } | null, noticeKey, submitting,
+ *   mfaChallenge?: { challengeToken, challengeExpiresAt, methods } }.
+ * Passwords/codes are never echoed back into values; the MFA
+ * challenge token lives only in mfaChallenge (memory) and is never
+ * rendered into HTML. */
 export const ANONYMOUS = Object.freeze({ status: "anonymous", me: null, profile: null, profileError: null, emailVerified: null, error: null });
 
 /** Hash routes only (static hosting, no server rewrites assumed).
@@ -49,6 +53,10 @@ export function parseRoute(hash) {
   // Security settings lives at #/settings/security; #/security is the
   // flat page-name alias the header nav links to. Same page either way.
   if (path === "/settings/security") return { name: "security", query };
+  // Terms is a standalone honesty page (Wave 23), not a module page:
+  // it stays out of PAGE_NAMES/module nav and is linked from the
+  // footer and the registration consent box.
+  if (path === "/terms") return { name: "terms", query };
   for (const name of PAGE_NAMES) if (path === `/${name}`) return { name, query };
   if (path === "/modules") return { name: "modules", query };
   const moduleMatch = path.match(/^\/modules\/([a-z][a-z0-9-]*)$/);
@@ -202,7 +210,43 @@ function field(locale, form, { name, labelKey, type = "text", autocomplete = "",
 </div>`;
 }
 
+/** Second login step (SEC-35): rendered only when the server's login
+ * answer carried mfaRequired + a challenge. The challenge token
+ * itself is never rendered (main.js holds it in memory); only the
+ * methods the server offered are offered back, exactly one factor
+ * per submit. No session exists yet — the copy says so. */
+function mfaChallengeScreen(locale, form) {
+  const challenge = form?.mfaChallenge ?? {};
+  const methods = Array.isArray(challenge.methods)
+    ? challenge.methods.filter((m) => m === "totp" || m === "backup_code") : [];
+  const submitting = form?.submitting === true;
+  const methodOptions = methods.map((method) =>
+    `<option value="${method}">${escapeHtml(t(locale,
+      method === "totp" ? "security.stepUpTotp" : "security.stepUpBackup"))}</option>`).join("");
+  const body = methods.length === 0
+    ? `<div class="alert alert-error" role="alert"><p>${escapeHtml(t(locale, "auth.mfa.noMethod"))}</p></div>`
+    : `<form class="auth-form" data-auth-form="login-mfa" novalidate>
+  <div class="field"><label for="field-mfa-method">${escapeHtml(t(locale, "security.stepUpMethod"))}</label>
+    <select id="field-mfa-method" name="method">${methodOptions}</select></div>
+  ${methods.includes("totp") ? field(locale, form, { name: "totpCode", labelKey: "security.totpCode", autocomplete: "one-time-code", inputmode: "numeric", required: false }) : ""}
+  ${methods.includes("backup_code") ? field(locale, form, { name: "backupCode", labelKey: "security.backupCode", autocomplete: "one-time-code", required: false }) : ""}
+  <button type="submit" class="btn btn-primary btn-block" ${submitting ? 'disabled aria-busy="true"' : ""}>${escapeHtml(t(locale, submitting ? "auth.mfa.submitting" : "auth.mfa.submit"))}</button>
+  </form>`;
+  const expires = typeof challenge.challengeExpiresAt === "string" && challenge.challengeExpiresAt
+    ? `<p class="muted">${escapeHtml(t(locale, "auth.mfa.expires"))}: ${escapeHtml(challenge.challengeExpiresAt)}</p>` : "";
+  return `<section class="section auth-section">
+  <h1>${escapeHtml(t(locale, "auth.mfa.title"))}</h1>
+  <p class="lead">${escapeHtml(t(locale, "auth.mfa.lead"))}</p>
+  ${noticeBox(locale, form)}
+  ${errorBox(locale, form?.error)}
+  ${body}
+  ${expires}
+  <p class="form-links"><button type="button" class="btn" data-action="mfa-cancel">${escapeHtml(t(locale, "auth.mfa.cancel"))}</button></p>
+</section>`;
+}
+
 function authScreen(locale, kind, form, route) {
+  if (kind === "login" && form?.mfaChallenge) return mfaChallengeScreen(locale, form);
   if (kind === "register") {
     return renderRegisterScreen(locale, form, {
       errorBoxHtml: errorBox(locale, form?.error), noticeHtml: noticeBox(locale, form),
@@ -418,11 +462,12 @@ function notFound(locale) {
 /** Render the whole shell for a route/locale/theme/auth/form state. The
  * single বাংলা|EN toggle and the theme picker live in the header on
  * every route, auth screens included. */
-export function renderApp({ hash = "#/", locale = "bn", theme = "light", auth = null, form = null, verifyState = null, modulesState = null, pageState = null } = {}) {
+export function renderApp({ hash = "#/", locale = "bn", theme = "light", auth = null, form = null, verifyState = null, modulesState = null, pageState = null, termsState = null } = {}) {
   const loc = normalizeLocale(locale);
   const th = normalizeTheme(theme);
   const route = parseRoute(hash);
-  const main = PAGE_NAMES.includes(route.name) ? renderPage(route.name, loc, pageState?.[route.name] ?? null, auth)
+  const main = route.name === "terms" ? renderTermsPage(loc, auth, termsState)
+    : PAGE_NAMES.includes(route.name) ? renderPage(route.name, loc, pageState?.[route.name] ?? null, auth)
     : route.name === "dashboard" ? dashboard(loc, auth, modulesState)
     : route.name === "modules" ? modulesPage(loc, modulesState)
     : route.name === "module" ? modulePage(loc, route.module, modulesState, auth)
@@ -433,6 +478,7 @@ export function renderApp({ hash = "#/", locale = "bn", theme = "light", auth = 
   return `<a class="skip-link" href="#main">${escapeHtml(t(loc, "skip"))}</a>
 ${header(loc, route, th, auth)}
 <main id="main" class="container">${main}</main>
-<footer class="footer container"><p class="muted">${escapeHtml(t(loc, "footer.note"))}</p></footer>
+<footer class="footer container"><p class="muted">${escapeHtml(t(loc, "footer.note"))}</p>
+<p class="form-links"><a href="#/terms">${escapeHtml(t(loc, "nav.terms"))}</a></p></footer>
 ${bottomNav(loc, route, auth)}`;
 }

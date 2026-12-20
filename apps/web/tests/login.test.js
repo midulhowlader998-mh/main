@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { LOCALES, t } from "../src/i18n.js";
 import { renderApp } from "../src/app.js";
-import { ApiError, createApiClient, errorText, loginErrorKey, validateLogin } from "../src/api.js";
+import { ApiError, createApiClient, errorText, loginErrorKey, validateLogin, validateMfaChallenge } from "../src/api.js";
 import { createSubmitGuard } from "../src/register.js";
 
 const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
@@ -272,4 +272,69 @@ test("mobile login form: touch targets, readable text, keyboard scroll room (CSS
   assert.match(css, /\.auth-section \{ padding-bottom: calc\(88px \+ env\(safe-area-inset-bottom\)\)/,
     "room below the form on small screens");
   assert.doesNotMatch(css, /\.auth-(form|section) \{[^}]*height:\s*\d+vh/, "form is never fixed-height");
+});
+
+test("MFA challenge (SEC-35): second-step form, token never rendered, one factor only", async () => {
+  const challenge = { challengeToken: "secret-challenge-token",
+    challengeExpiresAt: "2026-12-20T16:00:00Z", methods: ["totp", "backup_code"] };
+  for (const locale of LOCALES) {
+    const html = renderApp({ hash: "#/login", locale, auth: ANON,
+      form: { values: { email: "a@b.example" }, fieldErrors: {}, error: null,
+        submitting: false, mfaChallenge: challenge } });
+    assert.ok(html.includes(t(locale, "auth.mfa.title")), locale);
+    assert.ok(html.includes('data-auth-form="login-mfa"'));
+    assert.ok(!html.includes("secret-challenge-token"), "token never in HTML");
+    assert.ok(!html.includes('name="password"'), "password not re-asked");
+    assert.ok(html.includes('name="totpCode"') && html.includes('name="backupCode"'));
+    assert.ok(html.includes('autocomplete="one-time-code"'));
+    assert.ok(html.includes("2026-12-20T16:00:00Z"), "challenge expiry shown");
+    assert.ok(html.includes('data-action="mfa-cancel"'));
+    assert.equal((html.match(/data-action="lang"/g) ?? []).length, 1, "one toggle");
+    // Only server-offered methods render.
+    const totpOnly = renderApp({ hash: "#/login", locale, auth: ANON,
+      form: { values: {}, fieldErrors: {}, error: null, submitting: false,
+        mfaChallenge: { ...challenge, methods: ["totp"] } } });
+    assert.ok(!totpOnly.includes('name="backupCode"'), "unoffered method not rendered");
+    const noMethod = renderApp({ hash: "#/login", locale, auth: ANON,
+      form: { values: {}, fieldErrors: {}, error: null, submitting: false,
+        mfaChallenge: { ...challenge, methods: [] } } });
+    assert.ok(noMethod.includes(t(locale, "auth.mfa.noMethod")),
+      "no method offered is stated, not faked");
+    assert.ok(!noMethod.includes('data-auth-form="login-mfa"'));
+  }
+  // Validator: exactly one factor, chosen by the picker.
+  assert.deepEqual(validateMfaChallenge({ method: "totp", totpCode: " 123456 ", backupCode: "X" }).values,
+    { totpCode: "123456" });
+  assert.deepEqual(validateMfaChallenge({ method: "backup_code", totpCode: "123456", backupCode: " AAAA-BBBB " }).values,
+    { backupCode: "AAAA-BBBB" });
+  assert.ok(validateMfaChallenge({ method: "totp", totpCode: "12345" }).errors.totpCode);
+  assert.ok(validateMfaChallenge({ method: "backup_code", backupCode: "" }).errors.backupCode);
+  // API client paths/bodies for challenge completion + terms.
+  const calls = [];
+  const api = createApiClient({ cookieReader: () => "__Host-csrf=csrf-1",
+    fetchImpl: async (url, opts) => { calls.push({ url, opts });
+      return { ok: true, status: 200,
+        json: async () => ({ data: {}, requestId: "r" }) }; } });
+  await api.loginMfa({ challengeToken: "tok", totpCode: "123456" });
+  await api.termsCurrent();
+  await api.termsMe();
+  await api.termsAccept("v1");
+  assert.deepEqual(calls.map((c) => `${c.opts.method} ${c.url}`), [
+    "POST /api/v1/auth/login/mfa",
+    "GET /api/v1/identity/terms",
+    "GET /api/v1/identity/terms/me",
+    "POST /api/v1/identity/terms/accept",
+  ]);
+  assert.deepEqual(JSON.parse(calls[0].opts.body),
+    { challengeToken: "tok", totpCode: "123456" }, "exactly one factor sent");
+  assert.deepEqual(JSON.parse(calls[3].opts.body), { termsVersion: "v1" });
+  assert.equal(calls[3].opts.headers["x-csrf-token"], "csrf-1", "accept is a CSRF write");
+  // Browser wiring: challenge kept in memory, cancel drops it, factor
+  // failure is not reported as a wrong email/password.
+  const main = read("../src/main.js");
+  assert.ok(main.includes("data?.mfaRequired === true"), "challenge branch on real answer");
+  assert.ok(main.includes('kind === "login-mfa"'));
+  assert.ok(main.includes('"auth.mfa.invalid"'), "factor failure wording");
+  assert.ok(!/localStorage\.setItem\([^)]*(challenge|totpCode|backupCode)/i.test(main),
+    "challenge/codes never stored");
 });

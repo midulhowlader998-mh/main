@@ -122,13 +122,106 @@ export async function disableMfa(api, state, { password, code }) {
   return { ...status, result: disabled.result };
 }
 
-/** Issue backup codes (password proof): shown once, then dismissed. */
-export function issueBackupCodes(api, state, password) {
+/** Issue backup codes: password proof, plus a second factor when
+ * MFA is active (SEC-35 — the server answers MFA_REQUIRED without
+ * one). Shown once, then dismissed; proofs never enter state. */
+export function issueBackupCodes(api, state, password, factor = {}) {
   return run(state, { type: "busy" },
-    () => api.issueBackupCodes({ password }),
+    () => api.issueBackupCodes({ password, ...factor }),
     ({ codes }) => ({ type: "backup-codes", codes }));
 }
 
 export function dismissShownOnce(state) {
   return securityReducer(state, { type: "secret-dismissed" });
+}
+
+/* ---- MFA login challenge (Wave 23, SEC-35) ----
+ * When MFA is enrolled, password login answers a challenge instead
+ * of a session: the user is NOT signed in until the second factor
+ * completes. State carries only the server's challenge descriptor
+ * (id/methods/expiry) — the password is gone after the first call
+ * and the code exists only as a flow argument. */
+
+export const LOGIN_UNKNOWN = Object.freeze({
+  phase: "idle", // idle|busy|challenge|signed-in|error
+  challenge: null, // { challengeToken, methods, expiresAt } — memory only, never rendered/persisted
+  session: null, // { accountId, emailVerified, expiresAt } once real
+  error: null,
+});
+
+export function loginReducer(state, event) {
+  switch (event?.type) {
+    case "busy":
+      return { ...state, phase: "busy", error: null };
+    case "challenge":
+      return { phase: "challenge", challenge: event.challenge,
+        session: null, error: null };
+    case "signed-in":
+      return { phase: "signed-in", challenge: null,
+        session: event.session, error: null };
+    case "challenge-error":
+      // Wrong/expired code: stay on the challenge step so a fresh
+      // code can be tried; still not signed in.
+      return { ...state, phase: "challenge", session: null,
+        error: event.error ?? null };
+    case "error":
+      return { phase: "error", challenge: null, session: null,
+        error: event.error ?? null };
+    case "reset":
+      return { ...LOGIN_UNKNOWN };
+    default:
+      return state;
+  }
+}
+
+function foldLoginResult(state, result) {
+  if (result?.kind === "mfa_challenge") {
+    return loginReducer(state, { type: "challenge", challenge: {
+      challengeToken: result.challengeToken ?? null,
+      methods: Array.isArray(result.methods) ? result.methods : ["totp", "backup_code"],
+      expiresAt: result.expiresAt ?? null,
+    } });
+  }
+  if (result?.kind === "session" && result.accountId) {
+    return loginReducer(state, { type: "signed-in", session: {
+      accountId: result.accountId,
+      emailVerified: result.emailVerified === true,
+      expiresAt: result.expiresAt ?? null,
+    } });
+  }
+  return loginReducer(state, { type: "error", error: null });
+}
+
+/** Password step. Resolves to signed-in (no MFA / not enforced) or
+ * the challenge phase (second factor owed) — the server decides. */
+export async function submitLogin(api, state, { email, password, rememberMe }) {
+  const busy = loginReducer(state, { type: "busy" });
+  try {
+    const result = await api.login({ email, password, rememberMe });
+    return { state: foldLoginResult(busy, result), result, error: null };
+  } catch (error) {
+    return { state: loginReducer(busy, { type: "error", error }),
+      result: null, error };
+  }
+}
+
+/** Second-factor step: exactly one code, sent once, never stored.
+ * Success is the server's session answer; a fresh challenge answer
+ * replaces the old one instead of claiming sign-in. */
+export async function submitLoginChallenge(api, state, proof) {
+  if (state.phase !== "challenge" || !state.challenge) {
+    return { state, result: null, error: null };
+  }
+  try {
+    const result = await api.completeLoginMfa({
+      challengeToken: state.challenge.challengeToken, ...proof });
+    return { state: foldLoginResult(state, result), result, error: null };
+  } catch (error) {
+    return { state: loginReducer(state, { type: "challenge-error", error }),
+      result: null, error };
+  }
+}
+
+export function cancelLoginChallenge(state) {
+  return loginReducer(state, { type: "reset" });
 }

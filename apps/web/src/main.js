@@ -21,7 +21,7 @@ import { renderApp, normalizeTheme, parseRoute, ANONYMOUS } from "./app.js";
 import { normalizeLocale } from "./i18n.js";
 import {
   createApiClient, errorText, serverFieldError,
-  validateLogin, validateRecovery, validateReset,
+  validateLogin, validateMfaChallenge, validateRecovery, validateReset,
 } from "./api.js";
 import { createSubmitGuard, mapRegisterError, validateRegistration } from "./register.js";
 import {
@@ -40,7 +40,7 @@ import { REMAINING_FORMS, validateRemainingForm } from "./remaining-pages.js";
 import {
   validateDestinationRegister, validateDestinationReject,
   validateDestinationVerify, validateMfaConfirm, validateMfaDisable,
-  validatePasswordProof, validatePayout, validateStepUp,
+  validateBackupCodes, validatePasswordProof, validatePayout, validateStepUp,
 } from "./security-pages.js";
 
 const root = document.getElementById("app");
@@ -64,12 +64,14 @@ let modulesCheckSeq = 0;
 let pageState = {}; // Wave 15 pages: per-page {status,data,errors,noticeKey,actionError,busy,walletId,currency}
 let pageLoadSeq = 0;
 let pageLoadedKey = null; // page+auth identity the data was loaded for
+let termsState = null; // #/terms: {status,current,currentError,me,meError,busy,noticeKey,actionError}
+let termsLoadSeq = 0;
 const submitGuard = createSubmitGuard();
 
 function paint({ focusError = false } = {}) {
   document.documentElement.lang = locale === "bn" ? "bn" : "en";
   document.documentElement.dataset.theme = theme;
-  root.innerHTML = renderApp({ hash: location.hash, locale, theme, auth, form, verifyState, modulesState, pageState });
+  root.innerHTML = renderApp({ hash: location.hash, locale, theme, auth, form, verifyState, modulesState, pageState, termsState });
   if (focusError) root.querySelector("[data-error-summary]")?.focus();
 }
 
@@ -106,6 +108,28 @@ async function checkSession() {
   paint();
 }
 
+
+/** Terms page data (Wave 23): current version is public; own
+ * acceptance status only when signed in. Each fetch fails into its
+ * own error slot — a failure claims no version/status. */
+async function loadTerms() {
+  const seq = ++termsLoadSeq;
+  const signedIn = auth.status === "authenticated";
+  termsState = { ...termsState, status: "checking",
+    currentError: null, meError: null, actionError: null };
+  paint();
+  const [current, me] = await Promise.all([
+    api.termsCurrent().then((data) => ({ data }), (err) => ({ error: toDisplayError(err) })),
+    signedIn
+      ? api.termsMe().then((data) => ({ data }), (err) => ({ error: toDisplayError(err) }))
+      : Promise.resolve({ data: null }),
+  ]);
+  if (seq !== termsLoadSeq) return;
+  termsState = { ...termsState, status: "ready",
+    current: current.data ?? null, currentError: current.error ?? null,
+    me: me.data ?? null, meError: me.error ?? null };
+  paint();
+}
 
 /** Wave 15 page data: each section fetched independently so one
  * failing endpoint shows its own error and never hides the sections
@@ -393,6 +417,27 @@ async function submitPageForm(kind, formEl, submitter = null) {
   // The clicked submit button (preview vs onboard intent) is only in
   // FormData when the submitter is passed explicitly.
   const raw = Object.fromEntries(new FormData(formEl, submitter ?? undefined).entries());
+  if (kind === "terms-accept") {
+    // Accept exactly the version the server last reported as current
+    // for this account; success is claimed only on its 2xx, then the
+    // status is re-read from the server.
+    const version = termsState?.me?.currentVersion;
+    if (!version || termsState?.busy) return;
+    termsState = { ...termsState, busy: "terms-accept", actionError: null, noticeKey: null };
+    paint();
+    try {
+      await api.termsAccept(version);
+      termsState = { ...termsState, busy: null, noticeKey: "terms.acceptDone" };
+      paint();
+      await loadTerms();
+      termsState = { ...termsState, noticeKey: "terms.acceptDone" };
+      paint();
+    } catch (err) {
+      termsState = { ...termsState, busy: null, actionError: toDisplayError(err) };
+      paint({ focusError: true });
+    }
+    return;
+  }
   if (kind === "wallet-open") {
     const { values, errors } = validateWalletOpen(raw);
     if (Object.keys(errors).length) {
@@ -487,10 +532,10 @@ async function submitPageForm(kind, formEl, submitter = null) {
     return;
   }
   if (kind === "security-backup-codes") {
-    const { values, errors } = validatePasswordProof(raw);
+    const { values, errors } = validateBackupCodes(raw);
     if (Object.keys(errors).length) { invalid("security", Object.values(errors)[0]); return; }
     await pageAction("security", kind, async () => {
-      const codes = await api.issueBackupCodes(values.password);
+      const codes = await api.issueBackupCodes(values.password, values.factor);
       pageState = { ...pageState, security: { ...pageState.security,
         freshBackupCodes: codes.filter((c) => typeof c === "string") } };
     }, "security.backupRegenerated");
@@ -1020,13 +1065,16 @@ function deliveryNotice(kind, delivery) {
 
 async function submitAuth(kind, formEl) {
   const raw = Object.fromEntries(new FormData(formEl).entries());
-  const validators = { login: validateLogin, register: validateRegistration, recovery: validateRecovery, reset: validateReset,
+  const validators = { login: validateLogin, "login-mfa": validateMfaChallenge,
+    register: validateRegistration, recovery: validateRecovery, reset: validateReset,
     resend: (input) => validateRecovery(input) };
   const { values, errors } = validators[kind]({ ...raw, locale });
   // Keep what the user typed (except secrets) so an error never wipes it.
   const kept = { ...raw };
   delete kept.password;
   delete kept.newPassword;
+  delete kept.totpCode;
+  delete kept.backupCode;
   if (Object.keys(errors).length > 0) {
     form = { ...form, values: kept, fieldErrors: errors, error: null, noticeKey: null, submitting: false };
     paint();
@@ -1039,11 +1087,35 @@ async function submitAuth(kind, formEl) {
   try {
     if (kind === "login") {
       const data = await api.login(values);
+      // SEC-35 challenge: password matched, MFA active, NO session
+      // was issued. Keep the challenge in memory only and show the
+      // second-step form; never navigate as if signed in.
+      if (data?.mfaRequired === true && typeof data.challengeToken === "string") {
+        form = { values: { email: values.email }, fieldErrors: {}, error: null,
+          noticeKey: null, submitting: false,
+          mfaChallenge: { challengeToken: data.challengeToken,
+            challengeExpiresAt: data.challengeExpiresAt ?? null,
+            methods: Array.isArray(data.methods) ? data.methods : [] } };
+        paint();
+        root.querySelector("#field-totpCode, #field-backupCode")?.focus();
+        return;
+      }
       // Honest pending-verification state for the dashboard: only a
       // literal boolean from the server counts; anything else is
       // unknown and claims neither verified nor unverified.
       loginEmailVerified = typeof data?.emailVerified === "boolean" ? data.emailVerified : null;
       form = null;
+      location.hash = "#/dashboard";
+      await checkSession();
+      return;
+    }
+    if (kind === "login-mfa") {
+      const challengeToken = form?.mfaChallenge?.challengeToken;
+      if (!challengeToken) throw Object.assign(
+        new Error(t(locale, "auth.mfa.invalid")), { code: "AUTH_INVALID" });
+      const data = await api.loginMfa({ challengeToken, ...values });
+      loginEmailVerified = typeof data?.emailVerified === "boolean" ? data.emailVerified : null;
+      form = null; // challenge token dropped with the form state
       location.hash = "#/dashboard";
       await checkSession();
       return;
@@ -1089,9 +1161,13 @@ async function submitAuth(kind, formEl) {
       ...form,
       values: kept,
       fieldErrors: field && mapped.messageKey ? { [field]: mapped.messageKey } : {},
-      error: mapped.messageKey && !field
-        ? { message: t(locale, mapped.messageKey), code: err?.code ?? null }
-        : toDisplayError(err),
+      // At the MFA step AUTH_INVALID means the factor/challenge, not
+      // the email/password (already proven) — say that, keep the code.
+      error: kind === "login-mfa" && err?.code === "AUTH_INVALID"
+        ? { message: t(locale, "auth.mfa.invalid"), code: err.code }
+        : mapped.messageKey && !field
+          ? { message: t(locale, mapped.messageKey), code: err?.code ?? null }
+          : toDisplayError(err),
       noticeKey: null,
       submitting: false,
     };
@@ -1130,6 +1206,7 @@ async function logout() {
     await api.logout();
     loginEmailVerified = null;
     pageState = {};
+    termsState = null;
     pageLoadedKey = null;
     try { localStorage.removeItem("main.walletId"); } catch { /* private mode */ }
     auth = { ...ANONYMOUS };
@@ -1167,6 +1244,14 @@ root.addEventListener("click", (event) => {
     void checkModules();
   } else if (el.dataset.action === "retry-page") {
     void loadPage(el.dataset.page, { force: true });
+  } else if (el.dataset.action === "retry-terms") {
+    void loadTerms();
+  } else if (el.dataset.action === "mfa-cancel") {
+    // Drop the in-memory challenge and return to the password form;
+    // no session was ever issued for it.
+    form = { values: { email: form?.values?.email ?? "" }, fieldErrors: {},
+      error: null, noticeKey: null, submitting: false };
+    paint();
   } else if (el.dataset.action === "enroll") {
     void pageAction("learning", `enroll:${el.dataset.id}`,
       () => api.learningEnroll(el.dataset.id, newIdempotencyKey()), "learning.enrolled");
@@ -1406,6 +1491,7 @@ addEventListener("hashchange", () => {
   void runVerify();
   const routeName = parseRoute(location.hash).name;
   if (PAGE_NAMES.includes(routeName)) void loadPage(routeName);
+  if (routeName === "terms") void loadTerms();
   if (routeName === "dashboard" && auth.status !== "authenticated") {
     void checkSession();
   }
@@ -1415,5 +1501,6 @@ void runVerify();
 void checkSession().then(() => {
   const routeName = parseRoute(location.hash).name;
   if (PAGE_NAMES.includes(routeName)) void loadPage(routeName, { force: true });
+  if (routeName === "terms") void loadTerms();
 });
 void checkModules();

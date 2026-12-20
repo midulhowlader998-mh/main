@@ -65,6 +65,8 @@ if (isMain) {
       ? `${d.describe.host}:${d.describe.port}/${d.describe.database} ssl=${d.describe.sslMode}`
       : "injected pool";
     console.log(`persistence: ${app.persistence} (${where}) — durable: [${d.durable.join(", ")}], snapshot-hydrated: ${d.snapshotHydrated.length} modules, write-through: ${d.writeThrough.length} modules, in-memory: [${d.inMemory.join(", ")}]; /health/ready stays 503 until the operator declares persistent:true after live-DB proof`);
+    const b = d.boot;
+    console.log(`database roles: platform migration ${d.platformMigration ? `applied at boot (${d.platformMigration.appliedNow.length} applied now, ${d.platformMigration.alreadyApplied.length} already applied)` : "not applied at boot (DATABASE_APPLY_PLATFORM_MIGRATION off)"}; runtime roles ${b.runtimeRoles ? `on (service=main_service BYPASSRLS, app=main_app NOBYPASSRLS, ${b.separateServiceLogin ? "separate service login" : "single login"})` : "off (queries run as login role; /health/ready databaseRoles stays failing)"}`);
   } else {
     console.log(`persistence: ${app.persistence} — restart loses accounts/tenants/assignments; /health/ready stays 503 until durable repositories are injected (set DATABASE_URL for PostgreSQL)`);
   }

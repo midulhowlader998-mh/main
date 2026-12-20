@@ -145,9 +145,16 @@ export function renderSecurityPage(locale, state, auth) {
     ${freshCodes}
     <form class="page-form" data-page-form="security-backup-codes">
       ${passwordField(loc, "security-backup-password", "password", "field.password")}
+      ${codeField(loc, "security-backup-factor", "code", "security.mfaDisableCode", { required: status?.enabled === true })}
       <button type="submit" class="btn btn-primary"${busyAttr(state, "security-backup-codes")}>${escapeHtml(t(loc, "security.backupRegenerate"))}</button>
     </form></section>`;
-  const inner = `<section class="page-section"><h2>${escapeHtml(t(loc, "security.mfaTitle"))}</h2>${statusBody}</section>`
+  // Honest scope (Wave 23): login does not challenge for MFA yet
+  // (SEC-35 pending server-side; pinned by real-api-e2e.test.js).
+  // The note keeps "MFA on" from reading as login protection until
+  // the server actually challenges — then this note and that test
+  // change together with the second-step login form.
+  const inner = `<section class="page-section"><h2>${escapeHtml(t(loc, "security.mfaTitle"))}</h2>${statusBody}
+    <p class="muted">${escapeHtml(t(loc, "security.mfaScopeNote"))}</p></section>`
     + enroll + confirm + disable + backup
     + renderStepUpSection(loc, state, { formKind: "security-step-up", prefix: "security" });
   return shell(loc, "security", state, inner);
@@ -328,6 +335,19 @@ export function validateMfaDisable(input = {}) {
   }
   const code = String(input.code ?? "").trim();
   return { values: { password: input.password, ...(code ? { code } : {}) }, errors: {} };
+}
+
+/** Backup-code regeneration (SEC-35): password plus, while MFA is
+ * active, one factor — a 6-digit code is the TOTP, anything else is
+ * treated as a backup code; exactly one factor leaves the client. */
+export function validateBackupCodes(input = {}) {
+  if (!present(input.password)) {
+    return { values: {}, errors: { password: "err.passwordRequired" } };
+  }
+  const code = String(input.code ?? "").trim();
+  const factor = !code ? {}
+    : /^\d{6}$/.test(code) ? { totpCode: code } : { backupCode: code };
+  return { values: { password: input.password, factor }, errors: {} };
 }
 
 export function validateDestinationRegister(input = {}) {

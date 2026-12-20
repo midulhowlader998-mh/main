@@ -1,4 +1,4 @@
-# MAIN Mobile (Wave 20 Dev2, Wave 22 Dev3) — code only, no APK
+# MAIN Mobile (Wave 20 Dev2, Wave 22 Dev3, Wave 23 Dev5) — code only, no APK
 
 Mobile app **code structure** for the MAIN platform. This folder contains
 **no APK, AAB or IPA**, no `android/`/`ios/` native projects, no signing
@@ -21,10 +21,14 @@ apps/mobile/
     session.js          session state reducer (+ server tenantId) + preference allowlist
     tenant.js           tenant picker state/flows, switch confirmation, scoped cache/loaders
     security.js         step-up/MFA state/flows (secret + backup codes shown once)
+                        + MFA login challenge flow (SEC-35)
+    payout.js           payout destination state/flows (SEC-03, step-up prompt)
+    terms.js            terms version/placeholder + acceptance state/flows
     screens.js          pure screen models the shell renders (no JSX)
     index.js            public surface for the shell
   tests/                api-client / i18n-navigation-session / screens-structure /
-                        tenant-security / real-api-e2e (boots the wired API)
+                        tenant-security / payout-terms-login /
+                        real-api-e2e (boots the wired API)
 ```
 
 Root `npm test` already covers this folder (`apps/**/*.test.js`).
@@ -55,8 +59,11 @@ Root `npm test` already covers this folder (`apps/**/*.test.js`).
 - Endpoints wired: login, register, verify-email (+resend), me, profile,
   logout, recovery (+consume), `/health/modules` (paginated),
   notifications inbox/mark-read, learning courses/my-enrollments,
-  tenants (list/create-draft/context-switch/submit-review) and
-  step-up/MFA (status/enroll/confirm/disable/backup-codes), all with
+  tenants (list/create-draft/context-switch/submit-review),
+  step-up/MFA (status/enroll/confirm/disable/backup-codes),
+  payout destinations (list/register/verify/reject/disable) +
+  wallet open/payout request, terms (current/me/accept) and the
+  MFA login challenge (login/mfa), all with
   response shape validation — a malformed answer is `bad_response`,
   never rendered half-true. Registration validation mirrors
   web/identity (age 18–60, terms v1).
@@ -113,6 +120,45 @@ toggle whose label is the target language (`EN` ⇄ `বাংলা`).
   → notifications/learning → review → step-up → MFA
   enroll/confirm/backup/disable) with a cookie-jar stand-in — that
   proves the client contract, not device jar persistence.
+
+## Payout destinations, terms, MFA login challenge (Wave 23)
+
+- Destination status is only the server's word
+  (`pending_verification` / `verified` / `rejected` / `disabled`);
+  registering lands pending, never verified. Registering and
+  requesting a payout need a fresh step-up stamp: a
+  `STEP_UP_REQUIRED` answer opens the prompt step holding the
+  (masked, non-secret) input, and a server-confirmed step-up
+  retries it exactly once. Passwords/codes are never in state.
+  With MFA active, password-only step-up is refused
+  (`MFA_REQUIRED`, SEC-35) and the prompt defaults to TOTP.
+- Ops verify/reject renders only behind the server's
+  `platform.wallet.operate` permission and never for the viewer's
+  own destination; the flow also refuses self-review locally with
+  zero network calls. A payout to an unverified destination is
+  refused `DESTINATION_NOT_VERIFIED` and shown verbatim; a created
+  payout is `requested`, never paid. Tenant-less is an explicit
+  no-tenant state with zero network calls.
+- Terms: current version comes from `GET /identity/terms`
+  (today `v1`, `placeholder: true`, no approved legal text — none
+  is invented or shown). Acceptance state comes from
+  `GET /identity/terms/me`; the accept action posts
+  `POST /identity/terms/accept` and re-reads the record.
+  Registration consent sends the same version and the server
+  refuses registration without it.
+- MFA login challenge (SEC-35): password login on an MFA account
+  answers `{ mfaRequired: true, challengeToken, methods }` and
+  **no session** — the model stays on the challenge step (not
+  signed in) until `POST /auth/login/mfa` with one TOTP/backup
+  code answers a real session. The challenge token lives in
+  memory only, is never rendered or persisted; password/code are
+  never in state. Backup-code reissue with MFA active likewise
+  needs password + a second factor.
+- `tests/real-api-e2e.test.js` proves the chain against the real
+  wired server (register → login → tenant → step-up prompt →
+  destination pending → payout honest refusal → disable → terms
+  → MFA enroll → logout → challenge → wrong code → TOTP login).
+  That proves the client contract, not device behaviour.
 
 ## Not done yet (needs later waves / Midul)
 

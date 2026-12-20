@@ -149,7 +149,13 @@ h3 { font-size: 19px; margin: 0 0 8px; }
    keyboard instead of hiding underneath them. The page itself stays
    scrollable; nothing is fixed-height. */
 .auth-form .field input { font-size: 16px; }
-.auth-form .field input, .auth-form .check-field, .auth-form .btn {
+/* MFA second-step method picker matches the inputs (52px, 16px). */
+.auth-form .field select {
+  font: inherit; font-size: 16px; min-height: 52px; padding: 10px 14px; width: 100%;
+  color: var(--text); background: var(--bg);
+  border: 1.5px solid var(--border); border-radius: 12px;
+}
+.auth-form .field input, .auth-form .field select, .auth-form .check-field, .auth-form .btn {
   scroll-margin-top: 88px; scroll-margin-bottom: 112px;
 }
 .auth-section { padding-bottom: calc(88px + env(safe-area-inset-bottom)); }

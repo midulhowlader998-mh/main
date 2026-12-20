@@ -176,6 +176,7 @@ import { CORE_SCHEMA_OVERRIDES } from "./openapi-overrides.js";
 import { registerInfraModules } from "./infra-wiring.js";
 import { registerGrowthModules, identityUserProfileProvider } from "./growth-wiring.js";
 import { createServerMail } from "./mail-wiring.js";
+import { createDefaultTermsRegistry } from "./terms-registry.js";
 
 export { createServerMail } from "./mail-wiring.js";
 
@@ -408,6 +409,7 @@ export async function createWiredApp({
     const { createPostgresWiring } = await import("./postgres-wiring.js");
     pg = await createPostgresWiring({
       ...database,
+      logger: database.logger ?? logger,
       now,
       rootDomain: tenantDeps.config?.rootDomain ?? null,
       deps: {
@@ -538,6 +540,11 @@ export async function createWiredApp({
   }
   const identity = new IdentityService({
     repo: new InMemoryIdentityRepository(),
+    // Wave 23: terms registry wired into identity — current/accepted
+    // versions and acceptance records come from the registry (v1
+    // placeholder, honestly marked), not a hardcoded string.
+    // Caller/postgres-injected registry wins via identityDeps below.
+    termsRegistry: createDefaultTermsRegistry(),
     ...(now ? { now } : {}),
     ...(loginAuditBound
       ? {
@@ -627,6 +634,9 @@ export async function createWiredApp({
     readinessChecks: {
       // Live SELECT 1 per readiness call (never cached boot state).
       ...(pg ? { database: () => pg.databaseCheck() } : {}),
+      // Wave 23: platform migration + runtime roles state, live
+      // re-assessed; ok:false until applied + roles on + probed.
+      ...(pg ? { databaseRoles: () => pg.rolesCheck() } : {}),
       ...(serverMail ? { mail: () => serverMail.readiness() } : {}),
       persistence: persistent
         ? { mode: "injected", ok: true }
@@ -757,7 +767,14 @@ export async function createWiredApp({
           const presented = isLogin
             ? sessionTokenFromHeaders(ctx.headers, app.sessionConfig)
             : null;
-          const result = await route.handler(ctx);
+          // Platform grants come from RBAC, never from the request
+          // (identity kill-switch routes re-check them, Wave 23).
+          const result = await route.handler({
+            ...ctx,
+            platformPermissions: ctx.accountId
+              ? rbac.effectivePermissions(ctx.accountId, { scope: "platform" })
+              : [],
+          });
           if (presented && result?.setSessionToken &&
               presented !== result.setSessionToken) {
             await revokePresentedSession(presented);
@@ -998,6 +1015,11 @@ export async function createWiredApp({
       // (auto-wired PostgreSQL or caller-injected), false only
       // when rate limiting is disabled in database mode.
       rateLimitShared: app.limiter.shared,
+      // Wave 23 boot state: counted platform apply (null when not
+      // opted in) + runtime-role flags; no URLs/secrets.
+      platformMigration: pg.platformMigration,
+      boot: pg.boot,
+      withAppTenant: pg.withAppTenant,
     } : null,
     loginAudit,
     // Wave 19 mail state (null when no mail option was given):

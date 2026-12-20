@@ -1,0 +1,367 @@
+/** Wave 23 Dev4: permanent real-API E2E for the web client — no fake
+ * fetch. Boots the real wired API (apps/api createWiredApp, in-memory
+ * stores, rate limiting off, injected clock) on an ephemeral port and
+ * drives it through the web app's own api.js client with a cookie jar
+ * standing in for the browser (session/CSRF/device cookies are
+ * httpOnly in a real browser; here the jar plays that role and the
+ * client still never reads the session token). Renders use the real
+ * server answers, so UI state and API state are proven together.
+ *
+ * Proven here (Wave 22 left these unproven end to end):
+ *  1. Stale step-up: login stamps step-up; after the server window
+ *     (injected clock +6m) destination registration is refused with
+ *     STEP_UP_REQUIRED, the wallet page shows the step-up prompt,
+ *     step-up succeeds and retrying the held registration creates a
+ *     pending_verification destination.
+ *  2. Ops verify success: a platform operator (host-bootstrapped
+ *     super-admin, the only way platform powers are granted) sees
+ *     another account's pending destination with verify controls,
+ *     verifies it, and the owner then reads it back verified. The
+ *     owner cannot verify their own (403, no controls rendered).
+ *  3. MFA login challenge (SEC-35, landed mid-wave; adapted to the
+ *     server's real response, not a report): password alone answers
+ *     {mfaRequired, challengeToken, challengeExpiresAt, methods} with
+ *     no session; a wrong factor is AUTH_INVALID; TOTP and a backup
+ *     code each complete the login on fresh challenges. The
+ *     second-step form renders without the token in HTML.
+ *  4. Terms: registration refuses missing consent and a version the
+ *     server does not accept; GET terms/terms-me report the current
+ *     placeholder version and the recorded acceptance; the accept
+ *     action is recorded server-side and re-read. */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import { createWiredApp } from "../../api/src/server/wiring.js";
+import { createApiClient } from "../src/api.js";
+import { renderApp } from "../src/app.js";
+import { t } from "../src/i18n.js";
+import { TERMS_VERSION } from "../src/register.js";
+
+const PASSWORD = "correct-horse-9";
+
+async function withRealApi(fn) {
+  let clock = Date.now();
+  const app = await createWiredApp({
+    loadModuleCode: false, rateLimit: false, now: () => new Date(clock),
+  });
+  const { port } = await app.start(0);
+  try {
+    return await fn({
+      app,
+      base: `http://127.0.0.1:${port}`,
+      clock: () => clock,
+      advanceClock: (ms) => { clock += ms; },
+    });
+  } finally {
+    await app.close();
+  }
+}
+
+/** Web api.js client + browser-like cookie jar. */
+function webClient(base) {
+  const jar = new Map();
+  const fetchImpl = async (url, opts = {}) => {
+    const headers = { ...(opts.headers ?? {}) };
+    if (jar.size) headers.cookie = [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
+    const res = await fetch(url, { ...opts, headers });
+    for (const setCookie of res.headers.getSetCookie()) {
+      const [pair] = setCookie.split(";");
+      const eq = pair.indexOf("=");
+      const name = pair.slice(0, eq).trim();
+      const value = pair.slice(eq + 1).trim();
+      if (!value || /max-age=0/i.test(setCookie)) jar.delete(name);
+      else jar.set(name, value);
+    }
+    return res;
+  };
+  return createApiClient({
+    base, fetchImpl,
+    cookieReader: () => [...jar].map(([k, v]) => `${k}=${v}`).join("; "),
+  });
+}
+
+const dob30YearsAgo = () =>
+  `${new Date().getUTCFullYear() - 30}-01-15`;
+
+async function makeUser(base, handle) {
+  const api = webClient(base);
+  const registered = await api.register({
+    email: `${handle}@example.com`, handle, displayName: handle,
+    password: PASSWORD, dateOfBirth: dob30YearsAgo(), locale: "bn",
+    termsAccepted: true, termsVersion: TERMS_VERSION,
+  });
+  assert.equal(registered.accepted, true, "enumeration-safe acceptance");
+  const login = await api.login({
+    email: `${handle}@example.com`, password: PASSWORD, rememberMe: false,
+  });
+  assert.ok(login.accountId, "login issued a session");
+  return { api, accountId: login.accountId, email: `${handle}@example.com` };
+}
+
+async function authOf(user) {
+  const [me, profile] = await Promise.all([user.api.me(), user.api.profile()]);
+  return { status: "authenticated", me, profile, profileError: null, error: null };
+}
+
+const ready = (data, errors = {}, extra = {}) =>
+  ({ status: "ready", data, errors, ...extra });
+
+function totpCode(secret, atMs) {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const bytes = [];
+  let bits = 0, value = 0;
+  for (const ch of secret.replace(/=+$/, "")) {
+    value = (value << 5) | alphabet.indexOf(ch);
+    bits += 5;
+    if (bits >= 8) { bytes.push((value >>> (bits - 8)) & 255); bits -= 8; }
+  }
+  const message = Buffer.alloc(8);
+  message.writeBigUInt64BE(BigInt(Math.floor(atMs / 30_000)));
+  const hash = createHmac("sha1", Buffer.from(bytes)).update(message).digest();
+  const offset = hash[hash.length - 1] & 15;
+  return String((hash.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).padStart(6, "0");
+}
+
+test("real API: stale step-up prompt -> retry, then ops verifies another's destination",
+  { timeout: 55_000 }, async () => {
+    await withRealApi(async ({ app, base, advanceClock }) => {
+      const ops = await makeUser(base, "e2e_ops");
+      const member = await makeUser(base, "e2e_member");
+      const tenant = await ops.api.tenantCreate({
+        slug: "e2e-school", kind: "school", displayName: "E2E", locale: "bn",
+      });
+      // Setup only (no web UI for invites): member joins the tenant so
+      // both sessions share the tenant scope destinations live in.
+      const invite = await ops.api.request(
+        "POST", `/api/v1/tenants/${tenant.id}/members`,
+        { body: { accountId: member.accountId, role: "member" }, csrf: true });
+      if (invite?.status === "pending") {
+        await member.api.request(
+          "POST", `/api/v1/tenants/invites/${invite.id}/accept`,
+          { body: {}, csrf: true });
+      }
+      await member.api.tenantSwitch(tenant.id);
+      // Platform powers are host-granted only; there is no HTTP path.
+      app.services.rbac.bootstrapPlatformSuperAdmin(ops.accountId,
+        { by: "host", reason: "web e2e operator" });
+      const opsPermissions = await ops.api.rbacEffective("platform");
+      assert.ok(opsPermissions.permissions.includes("platform.wallet.operate"),
+        "ops gate answer from the real server");
+      const memberPermissions = await member.api.rbacEffective("platform");
+      assert.ok(!memberPermissions.permissions.includes("platform.wallet.operate"));
+
+      // --- Stale step-up: login stamped it, +6m is past the window.
+      advanceClock(6 * 60 * 1000);
+      const held = { destinationRef: "bank:****7777", label: "Main", last4: "7777" };
+      const refused = await member.api.walletRegisterPayoutDestination(held)
+        .then(() => null, (err) => err);
+      assert.equal(refused?.status, 403, "stale step-up refused");
+      assert.equal(refused?.code, "STEP_UP_REQUIRED");
+      assert.deepEqual(await member.api.walletPayoutDestinations(), [],
+        "refused registration created nothing");
+
+      // The wallet page in that state offers the step-up prompt.
+      const memberAuth = await authOf(member);
+      const promptHtml = renderApp({ hash: "#/wallet", locale: "bn", auth: memberAuth,
+        pageState: { wallet: ready(
+          { destinations: [], platformPermissions: memberPermissions }, {},
+          { stepUpNeeded: true,
+            actionError: { message: refused.messageBn, code: refused.code } }) } });
+      assert.ok(promptHtml.includes(t("bn", "security.stepUpNeeded")),
+        "step-up prompt banner rendered");
+      assert.ok(promptHtml.includes('data-page-form="wallet-step-up"'),
+        "step-up form rendered");
+      assert.ok(promptHtml.includes("STEP_UP_REQUIRED"), "server code shown");
+
+      // Step up, then retry the held registration exactly once.
+      const stepped = await member.api.stepUp({ password: PASSWORD });
+      assert.equal(stepped.method, "password");
+      assert.ok(stepped.stepUpVerifiedAt, "server stamped the session");
+      const destination = await member.api.walletRegisterPayoutDestination(held);
+      assert.equal(destination.status, "pending_verification",
+        "retry after step-up registers as pending, never verified");
+      assert.equal(destination.ownerAccountId, member.accountId);
+
+      // --- Ops verify success path, rendered from real answers.
+      const opsList = await ops.api.walletPayoutDestinations();
+      assert.equal(opsList.length, 1, "ops list sees the member's destination");
+      assert.equal(opsList[0].id, destination.id);
+      const opsAuth = await authOf(ops);
+      const opsHtml = renderApp({ hash: "#/wallet", locale: "en", auth: opsAuth,
+        pageState: { wallet: ready(
+          { destinations: opsList, platformPermissions: opsPermissions }) } });
+      assert.ok(opsHtml.includes(
+        `data-page-form="wallet-destination-verify" data-destination-id="${destination.id}"`),
+        "ops sees verify control for another account's pending destination");
+      assert.ok(opsHtml.includes(t("en", "wallet.destPending")));
+
+      const memberHtml = renderApp({ hash: "#/wallet", locale: "en", auth: memberAuth,
+        pageState: { wallet: ready(
+          { destinations: await member.api.walletPayoutDestinations(),
+            platformPermissions: memberPermissions }) } });
+      assert.ok(!memberHtml.includes("wallet-destination-verify"),
+        "owner is offered no verify control for their own destination");
+      const selfVerify = await member.api
+        .walletVerifyPayoutDestination(destination.id, "self")
+        .then(() => null, (err) => err);
+      assert.equal(selfVerify?.status, 403, "server refuses self-verification");
+
+      const verified = await ops.api
+        .walletVerifyPayoutDestination(destination.id, "name-match-42");
+      assert.equal(verified.status, "verified", "ops verify succeeds");
+      assert.equal(verified.verificationRef, "name-match-42");
+      assert.equal(verified.verifiedBy, ops.accountId);
+
+      const memberAfter = await member.api.walletPayoutDestinations();
+      assert.equal(memberAfter[0].status, "verified",
+        "owner reads back the verified status from the server");
+      const afterHtml = renderApp({ hash: "#/wallet", locale: "bn", auth: memberAuth,
+        pageState: { wallet: ready(
+          { destinations: memberAfter, platformPermissions: memberPermissions }) } });
+      assert.ok(afterHtml.includes(t("bn", "wallet.destVerified")),
+        "verified badge rendered from the real answer");
+      assert.ok(!afterHtml.includes("wallet-destination-verify"));
+    });
+  });
+
+test("real API: MFA login challenge -> wrong factor refused -> TOTP and backup code complete",
+  { timeout: 55_000 }, async () => {
+    await withRealApi(async ({ base, clock, advanceClock }) => {
+      const user = await makeUser(base, "e2e_mfa");
+      assert.deepEqual(await user.api.mfaStatus(),
+        { enabled: false, pending: false, confirmedAt: null });
+      const enrollment = await user.api.mfaEnroll(PASSWORD);
+      assert.ok(enrollment.secret, "one-time secret from the server");
+      await user.api.mfaConfirm(totpCode(enrollment.secret, clock()));
+      const status = await user.api.mfaStatus();
+      assert.equal(status.enabled, true, "MFA confirmed on the server");
+      // SEC-35: with MFA active, password alone cannot mint backup
+      // codes; password + one factor can.
+      const noFactor = await user.api.issueBackupCodes(PASSWORD)
+        .then(() => null, (err) => err);
+      assert.equal(noFactor?.code, "MFA_REQUIRED",
+        "backup-code minting demands a factor while MFA is on");
+      advanceClock(31_000); // fresh TOTP step (confirm consumed the last)
+      const backupCodes = await user.api.issueBackupCodes(PASSWORD,
+        { totpCode: totpCode(enrollment.secret, clock()) });
+      assert.ok(backupCodes.length >= 1, "backup codes issued once");
+      advanceClock(31_000); // fresh step for the login completion below
+
+      const auth = await authOf(user);
+      const html = renderApp({ hash: "#/settings/security", locale: "en", auth,
+        pageState: { security: ready({ mfaStatus: status }) } });
+      assert.ok(html.includes(t("en", "security.mfaEnabled")));
+      assert.ok(html.includes(t("en", "security.mfaScopeNote")),
+        "page states login needs the second step");
+
+      await user.api.logout();
+      const challenge = await user.api.login({
+        email: user.email, password: PASSWORD, rememberMe: false,
+      });
+      // SEC-35 real contract: 200 challenge, no session, no accountId.
+      assert.equal(challenge.mfaRequired, true, "server challenges MFA login");
+      assert.deepEqual(Object.keys(challenge).sort(),
+        ["challengeExpiresAt", "challengeToken", "methods", "mfaRequired"]);
+      assert.deepEqual(challenge.methods, ["totp", "backup_code"]);
+      assert.ok(challenge.challengeToken && challenge.challengeExpiresAt);
+      const noSession = await user.api.me().then(() => null, (err) => err);
+      assert.equal(noSession?.status, 401, "challenge alone holds no session");
+
+      // The second-step form renders from the challenge state; the
+      // token itself never reaches the HTML.
+      const formHtml = renderApp({ hash: "#/login", locale: "bn",
+        auth: { status: "anonymous", me: null, profile: null },
+        form: { values: { email: user.email }, fieldErrors: {}, error: null,
+          submitting: false,
+          mfaChallenge: { challengeToken: challenge.challengeToken,
+            challengeExpiresAt: challenge.challengeExpiresAt,
+            methods: challenge.methods } } });
+      assert.ok(formHtml.includes('data-auth-form="login-mfa"'));
+      assert.ok(formHtml.includes(t("bn", "auth.mfa.title")));
+      assert.ok(!formHtml.includes(challenge.challengeToken),
+        "challenge token never rendered");
+      assert.ok(!formHtml.includes('name="password"'),
+        "second step does not re-ask the password");
+
+      const realCode = totpCode(enrollment.secret, clock());
+      const wrongCode = realCode === "000000" ? "111111" : "000000";
+      const refused = await user.api.loginMfa(
+        { challengeToken: challenge.challengeToken, totpCode: wrongCode })
+        .then(() => null, (err) => err);
+      assert.equal(refused?.status, 401, "wrong factor refused");
+      assert.equal(refused?.code, "AUTH_INVALID");
+      assert.equal((await user.api.me().then(() => null, (e) => e))?.status, 401,
+        "still no session after a wrong factor");
+
+      const done = await user.api.loginMfa(
+        { challengeToken: challenge.challengeToken, totpCode: realCode });
+      assert.equal(done.mfaRequired, false);
+      assert.equal(done.accountId, user.accountId);
+      assert.equal((await user.api.me()).accountId, user.accountId,
+        "session live only after the second factor");
+
+      // Backup-code path on a fresh challenge.
+      await user.api.logout();
+      const challenge2 = await user.api.login({
+        email: user.email, password: PASSWORD, rememberMe: false,
+      });
+      assert.equal(challenge2.mfaRequired, true);
+      const done2 = await user.api.loginMfa(
+        { challengeToken: challenge2.challengeToken, backupCode: backupCodes[0] });
+      assert.equal(done2.accountId, user.accountId, "backup code completes login");
+      assert.equal((await user.api.me()).accountId, user.accountId);
+    });
+  });
+
+test("real API: terms consent enforced; status read and accept recorded",
+  { timeout: 55_000 }, async () => {
+    await withRealApi(async ({ base }) => {
+      const api = webClient(base);
+      const payload = {
+        email: "e2e_terms@example.com", handle: "e2e_terms",
+        displayName: "Terms", password: PASSWORD,
+        dateOfBirth: dob30YearsAgo(), locale: "bn",
+      };
+      const noConsent = await api.register({ ...payload, termsAccepted: false, termsVersion: TERMS_VERSION })
+        .then(() => null, (err) => err);
+      assert.ok(noConsent?.status >= 400, "missing consent refused");
+      assert.equal(noConsent?.details?.field, "termsAccepted");
+      const wrongVersion = await api.register(
+        { ...payload, termsAccepted: true, termsVersion: "v999-never-issued" })
+        .then(() => null, (err) => err);
+      assert.ok(wrongVersion?.status >= 400,
+        "a version the server does not accept is refused");
+      assert.equal(wrongVersion?.details?.field, "termsVersion");
+
+      const current = await api.termsCurrent();
+      assert.equal(current.version, TERMS_VERSION,
+        "server current version matches what registration sends");
+      assert.equal(current.placeholder, true,
+        "server still reports the placeholder honestly");
+      assert.equal(current.contentRef, null);
+      assert.ok(current.acceptedVersions.includes(TERMS_VERSION));
+
+      const user = await makeUser(base, "e2e_terms_ok");
+      const me = await user.api.termsMe();
+      assert.equal(me.currentVersion, TERMS_VERSION);
+      assert.equal(me.acceptedVersion, TERMS_VERSION,
+        "registration acceptance is on the server record");
+      assert.equal(me.hasAcceptedCurrent, true);
+      assert.equal(me.placeholder, true);
+      const accepted = await user.api.termsAccept(me.currentVersion);
+      assert.equal(accepted.accepted, true, "accept action recorded by server");
+      assert.equal(accepted.hasAcceptedCurrent, true);
+      assert.equal((await user.api.termsMe()).hasAcceptedCurrent, true,
+        "status re-read from the server after accept");
+
+      const auth = await authOf(user);
+      const html = renderApp({ hash: "#/terms", locale: "bn", auth,
+        termsState: { status: "ready", current, me } });
+      assert.ok(html.includes(`<code>${TERMS_VERSION}</code>`));
+      assert.ok(html.includes(t("bn", "terms.placeholderBadge")));
+      assert.ok(html.includes(t("bn", "terms.acceptedCurrent")),
+        "terms page shows server-recorded acceptance");
+      assert.ok(!html.includes('data-page-form="terms-accept"'),
+        "no accept form when current already accepted");
+    });
+  });

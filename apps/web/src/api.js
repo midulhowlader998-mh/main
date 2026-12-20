@@ -230,19 +230,58 @@ export function createApiClient({ base = "", fetchImpl = null, cookieReader = nu
     request,
     refreshCsrf,
     /** POST /api/v1/auth/login — server sets the session cookie; the body
-     * is { accountId, emailVerified, expiresAt } and never contains the
-     * token. emailVerified is explicit: false means verification is
-     * still pending and must be shown as such, never as verified.
-     * rememberMe is sent as a real boolean (only literal true counts).
-     * The httpOnly trusted-device cookie rides along only because the
-     * browser sends it under credentials: "include"; it is never read
-     * or attached by this code. */
+     * is { mfaRequired: false, accountId, emailVerified, expiresAt } and
+     * never contains the token. emailVerified is explicit: false means
+     * verification is still pending and must be shown as such, never as
+     * verified. rememberMe is sent as a real boolean (only literal true
+     * counts). The httpOnly trusted-device cookie rides along only
+     * because the browser sends it under credentials: "include"; it is
+     * never read or attached by this code.
+     * SEC-35: for an MFA-enabled account the password alone answers
+     * 200 { mfaRequired: true, challengeToken, challengeExpiresAt,
+     * methods } with NO session cookie — the caller must collect a
+     * second factor and finish via loginMfa(); treating that answer
+     * as signed in would be fake success. */
     async login({ email, password, rememberMe }) {
       const data = await request("POST", "/api/v1/auth/login", {
         body: { email, password, rememberMe: rememberMe === true, deviceLabel: "web" },
       });
       csrfToken = readCsrfCookie(readCookie());
       return data;
+    },
+    /** POST /api/v1/auth/login/mfa — second login step: the challenge
+     * token from login() plus exactly one factor (totpCode or
+     * backupCode). Success answers like login and sets the session
+     * cookie; failure is the bare AUTH_INVALID / LOGIN_LOCKED. The
+     * challenge token is sent once from memory, never stored. */
+    async loginMfa({ challengeToken, totpCode, backupCode }) {
+      const data = await request("POST", "/api/v1/auth/login/mfa", {
+        body: {
+          challengeToken,
+          ...(totpCode ? { totpCode } : {}),
+          ...(backupCode ? { backupCode } : {}),
+        },
+      });
+      csrfToken = readCsrfCookie(readCookie());
+      return data;
+    },
+    /** GET /api/v1/identity/terms — public current terms state:
+     * { version, placeholder, contentRef, acceptedVersions }.
+     * placeholder: true means no approved legal text exists yet. */
+    termsCurrent() {
+      return request("GET", "/api/v1/identity/terms");
+    },
+    /** GET /api/v1/identity/terms/me — own acceptance status:
+     * { currentVersion, placeholder, contentRef, acceptedVersions,
+     * acceptedVersion, hasAcceptedCurrent }. */
+    termsMe() {
+      return request("GET", "/api/v1/identity/terms/me");
+    },
+    /** POST /api/v1/identity/terms/accept — accept a version the
+     * server currently accepts; the server appends the record and
+     * answers { accepted, version, placeholder, hasAcceptedCurrent }. */
+    termsAccept(version) {
+      return write("POST", "/api/v1/identity/terms/accept", { termsVersion: version });
     },
     /** POST /api/v1/identity/accounts — 201 { accountId, handle,
      * emailVerified: false, verificationDelivery }. No session is issued;
@@ -1067,9 +1106,15 @@ export function createApiClient({ base = "", fetchImpl = null, cookieReader = nu
     stepUp(proof) {
       return write("POST", "/api/v1/auth/step-up", proof);
     },
-    issueBackupCodes(password) {
-      return write("POST", "/api/v1/auth/backup-codes", { password })
-        .then((d) => expectField(d, "codes"));
+    /** SEC-35: with MFA active the server also requires one factor
+     * (totpCode or backupCode) beside the password; without MFA the
+     * password alone suffices. Exactly one factor is sent. */
+    issueBackupCodes(password, factor = {}) {
+      return write("POST", "/api/v1/auth/backup-codes", {
+        password,
+        ...(factor.totpCode ? { totpCode: factor.totpCode } : {}),
+        ...(factor.backupCode ? { backupCode: factor.backupCode } : {}),
+      }).then((d) => expectField(d, "codes"));
     },
     /** POST /api/v1/auth/recovery/consume — resets password, revokes all
      * sessions, clears the session cookie. */
@@ -1117,6 +1162,24 @@ export function validateLogin(input = {}) {
   // absent, "true", 1, anything — means not remembered.
   const rememberMe = input.rememberMe === true || input.rememberMe === "on";
   return { values: { email, password, rememberMe }, errors };
+}
+
+/** Second login step (SEC-35): exactly one factor leaves the client,
+ * chosen by the method picker — the server refuses more than one.
+ * Values carry only the chosen factor; the challenge token is added
+ * by main.js from memory, never from a form field. */
+export function validateMfaChallenge(input = {}) {
+  const method = input.method === "backup_code" ? "backup_code" : "totp";
+  if (method === "totp") {
+    const totpCode = String(input.totpCode ?? "").trim();
+    return /^\d{6}$/.test(totpCode)
+      ? { values: { totpCode }, errors: {} }
+      : { values: {}, errors: { totpCode: "auth.mfa.invalidCode" } };
+  }
+  const backupCode = String(input.backupCode ?? "").trim();
+  return backupCode
+    ? { values: { backupCode }, errors: {} }
+    : { values: {}, errors: { backupCode: "auth.mfa.invalidCode" } };
 }
 
 export function validateRegister(input = {}, now = new Date()) {

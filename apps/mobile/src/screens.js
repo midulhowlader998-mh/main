@@ -16,6 +16,8 @@ import { normalizeLocale, languageToggle, t } from "./i18n.js";
 import { MODULES, moduleBody, moduleBySlug, moduleState, moduleTitle } from "./modules.js";
 import { TABS, guardRoute } from "./navigation.js";
 import { errorText, TENANT_KINDS } from "./api-client.js";
+import { canOpsReviewDestination } from "./payout.js";
+import { TERMS_UNKNOWN } from "./terms.js";
 
 function header(locale) {
   return { brand: t(locale, "brand"), toggle: languageToggle(locale) };
@@ -240,6 +242,8 @@ export function profileScreen({ locale, session, profile = null, error = null })
     actions: session?.status === "signedIn" ? [
       { id: "tenants", label: t(loc, "home.ctaTenants"), route: { name: "tenants", params: {} } },
       { id: "security", label: t(loc, "security.title"), route: { name: "security", params: {} } },
+      { id: "payout-destinations", label: t(loc, "payout.title"), route: { name: "payout-destinations", params: {} } },
+      { id: "terms", label: t(loc, "terms.title"), route: { name: "terms", params: {} } },
     ] : [],
     logout: session?.status === "signedIn" ? { label: t(loc, "auth.logout") } : null,
   };
@@ -292,6 +296,8 @@ export function screenForRoute(route, context) {
     "profile": profileScreen, "settings": settingsScreen, "not-found": notFoundScreen,
     "tenants": tenantPickerScreen, "tenant-create": tenantCreateScreen,
     "learning": learningScreen, "security": securityScreen,
+    "payout-destinations": payoutDestinationsScreen,
+    "terms": termsScreen, "login-mfa": loginMfaScreen,
   };
   return { screen: builders[guarded.name](ctx), redirectedFrom };
 }
@@ -463,10 +469,14 @@ export function learningScreen({ locale, session, result, tenantId }) {
  * fields are secure and never prefilled; the enroll secret and
  * backup codes render only in their shown-once phases. */
 export function securityScreen({
-  locale, session, securityState, stepUpMethod = "password", fieldErrors = {},
+  locale, session, securityState, stepUpMethod = null, fieldErrors = {},
 }) {
   const loc = normalizeLocale(locale);
   const state = securityState ?? { phase: "unknown", mfa: null };
+  // SEC-35: password-only step-up is refused when MFA is active,
+  // so the prompt defaults to the TOTP method for MFA accounts.
+  const effectiveStepUpMethod = stepUpMethod
+    ?? (state.mfa?.enabled ? "totp" : "password");
   const busy = state.phase === "busy" || state.phase === "loading";
   const field = (name, labelKey, kind = "password") => ({
     name, label: t(loc, labelKey), kind,
@@ -489,11 +499,11 @@ export function securityScreen({
     stepUp: {
       methods: ["password", "totp", "backup_code"].map((id) => ({
         id, label: t(loc, `security.method.${id}`),
-        selected: id === stepUpMethod,
+        selected: id === effectiveStepUpMethod,
       })),
-      field: stepUpMethod === "totp"
+      field: effectiveStepUpMethod === "totp"
         ? field("totpCode", "field.totpCode", "text")
-        : stepUpMethod === "backup_code"
+        : effectiveStepUpMethod === "backup_code"
           ? field("backupCode", "field.backupCode", "text")
           : field("password", "field.password"),
       submit: { label: t(loc, busy ? "common.busy" : "security.stepUp"), busy },
@@ -528,6 +538,8 @@ export function securityScreen({
       } : null,
       backupCodesAction: state.mfa?.enabled && state.phase !== "backup-codes" ? {
         passwordField: field("backupPassword", "field.password"),
+        // SEC-35: reissue with MFA active also needs a second factor.
+        codeField: field("backupTotpCode", "field.totpCode", "text"),
         submit: { label: t(loc, "mfa.backupCodes"), busy },
       } : null,
       backupCodes: state.phase === "backup-codes" && state.backupCodes ? {
@@ -536,5 +548,256 @@ export function securityScreen({
         dismiss: { label: t(loc, "mfa.dismissCodes") },
       } : null,
     },
+  };
+}
+
+/* ---- Wave 23: payout destinations, terms, MFA login challenge ---- */
+
+const DESTINATION_STATUS_KEYS = {
+  pending_verification: "payout.status.pending_verification",
+  verified: "payout.status.verified",
+  rejected: "payout.status.rejected",
+  disabled: "payout.status.disabled",
+};
+
+/** Payout destinations from payout.js state. Statuses render only
+ * the server's word; ops verify/reject appears only behind the
+ * platform permission and never on the viewer's own destination;
+ * a STEP_UP_REQUIRED answer surfaces the prompt step (one proof
+ * field, secure, never prefilled) instead of a dead error. */
+export function payoutDestinationsScreen({
+  locale, session, payoutState, tenantId, stepUpMethod = null,
+  fieldErrors = {},
+}) {
+  // SEC-35: after an MFA_REQUIRED answer the prompt defaults to the
+  // TOTP method — password alone cannot step up an MFA account.
+  const effectiveStepUpMethod = stepUpMethod
+    ?? (payoutState?.stepUpFactorRequired ? "totp" : "password");
+  const loc = normalizeLocale(locale);
+  const state = payoutState ?? { phase: "unknown", destinations: null };
+  const base = {
+    name: "payout-destinations",
+    header: header(loc),
+    tabs: tabBar(loc, "profile", session?.status),
+    title: t(loc, "payout.title"),
+    lead: t(loc, "payout.lead"),
+  };
+  if (tenantId === null || state.phase === "no-tenant") {
+    return { ...base, ...noTenantState(loc), destinations: [],
+      register: null, stepUpPrompt: null, payoutRequest: null };
+  }
+  const busy = state.phase === "busy" || state.phase === "loading";
+  const field = (name, labelKey, kind = "text") => ({
+    name, label: t(loc, labelKey), kind,
+    secure: kind === "password", autoComplete: "off", value: "",
+    error: fieldErrors?.[name] ? t(loc, fieldErrors[name]) : null,
+  });
+  const destinations = Array.isArray(state.destinations)
+    ? state.destinations.map((d) => {
+      const own = Boolean(session?.accountId)
+        && d.ownerAccountId === session.accountId;
+      const ops = canOpsReviewDestination(
+        d, session?.accountId, state.platformPermissions);
+      return {
+        id: d.id,
+        label: d.label ?? d.destinationRef,
+        destinationRef: d.destinationRef,
+        last4: d.last4 ?? null,
+        status: d.status,
+        statusLabel: t(loc, DESTINATION_STATUS_KEYS[d.status]
+          ?? "payout.status.pending_verification"),
+        usableForPayout: d.status === "verified",
+        own,
+        ownerLabel: !own && d.ownerAccountId
+          ? `${t(loc, "payout.owner")}: ${d.ownerAccountId}` : null,
+        rejectionReason: d.rejectionReason ?? null,
+        verificationRef: d.verificationRef ?? null,
+        createdAt: d.createdAt ?? null,
+        disableAction: d.status !== "disabled"
+          ? { label: t(loc, "payout.disable"), destinationId: d.id, busy }
+          : null,
+        verifyAction: ops ? {
+          label: t(loc, "payout.verify"), destinationId: d.id, busy,
+          field: field("verificationRef", "field.verificationRef"),
+        } : null,
+        rejectAction: ops ? {
+          label: t(loc, "payout.reject"), destinationId: d.id, busy,
+          field: field("reason", "field.rejectionReason"),
+        } : null,
+      };
+    }) : [];
+  return {
+    ...base,
+    phase: state.phase,
+    busy,
+    state: state.phase === "error" ? "error"
+      : state.destinations === null || state.destinations === undefined
+        ? "loading"
+        : destinations.length === 0 ? "empty" : "ready",
+    destinations,
+    emptyLabel: Array.isArray(state.destinations) && destinations.length === 0
+      ? t(loc, "payout.destNone") : null,
+    loadingLabel: state.destinations === null || state.destinations === undefined
+      ? t(loc, "common.loading") : null,
+    notice: state.notice ? t(loc, state.notice) : null,
+    error: state.error && state.phase !== "step-up-required"
+      ? errorText(loc, state.error) : null,
+    permissionsError: state.permissionsError
+      ? errorText(loc, state.permissionsError) : null,
+    register: {
+      title: t(loc, "payout.registerTitle"),
+      hint: t(loc, "payout.destRefHint"),
+      fields: [
+        field("destinationRef", "field.destinationRef"),
+        field("label", "field.destinationLabel"),
+        field("last4", "field.last4"),
+      ],
+      submit: { label: t(loc, busy ? "common.busy" : "payout.register"), busy },
+    },
+    stepUpPrompt: state.phase === "step-up-required" ? {
+      title: t(loc, "payout.stepUpTitle"),
+      lead: t(loc, "payout.stepUpLead"),
+      pendingKind: state.pendingAction?.kind ?? null,
+      error: state.error ? errorText(loc, state.error) : null,
+      methods: ["password", "totp", "backup_code"].map((id) => ({
+        id, label: t(loc, `security.method.${id}`),
+        selected: id === effectiveStepUpMethod,
+      })),
+      field: effectiveStepUpMethod === "totp"
+        ? field("totpCode", "field.totpCode")
+        : effectiveStepUpMethod === "backup_code"
+          ? field("backupCode", "field.backupCode")
+          : field("password", "field.password", "password"),
+      submit: { label: t(loc, "security.stepUp"), busy },
+      dismiss: { label: t(loc, "payout.stepUpDismiss") },
+    } : null,
+    payoutRequest: {
+      title: t(loc, "payout.requestTitle"),
+      lead: t(loc, "payout.requestLead"),
+      // Every destination is listed with its honest status; the
+      // server refuses unverified ones and that refusal is shown.
+      options: destinations.map((d) => ({
+        destinationRef: d.destinationRef,
+        label: `${d.label} (${d.statusLabel})`,
+        status: d.status,
+      })),
+      amountField: field("amountMinor", "field.amountMinor"),
+      submit: { label: t(loc, busy ? "common.busy" : "payout.requestSubmit"), busy },
+      lastPayout: state.lastPayout ? {
+        id: state.lastPayout.id, status: state.lastPayout.status,
+        amountMinor: state.lastPayout.amountMinor,
+        currency: state.lastPayout.currency,
+        destinationRef: state.lastPayout.destinationRef,
+      } : null,
+    },
+  };
+}
+
+const TERMS_ACCEPTANCE_KEYS = {
+  "unknown": "terms.acceptance.unknown",
+  "not-reported": "terms.acceptance.notReported",
+  "consent-submitted": "terms.acceptance.consentSubmitted",
+  "accepted-current": "terms.acceptance.acceptedCurrent",
+  "accepted-older": "terms.acceptance.acceptedOlder",
+  "not-accepted": "terms.acceptance.notAccepted",
+};
+
+/** Terms from terms.js state: current version, placeholder stated
+ * plainly, acceptance exactly as known, and the consent checkbox
+ * (the accept action registration sends). No legal text is shown
+ * because none is published — contentRef is named, never invented. */
+export function termsScreen({ locale, session, termsState, fieldErrors = {} }) {
+  const loc = normalizeLocale(locale);
+  const state = termsState ?? TERMS_UNKNOWN;
+  return {
+    name: "terms",
+    header: header(loc),
+    tabs: tabBar(loc, "settings", session?.status),
+    title: t(loc, "terms.title"),
+    lead: t(loc, "terms.lead"),
+    currentVersion: state.current.version,
+    currentVersionLabel: t(loc, "terms.currentVersion"),
+    placeholder: state.current.placeholder === true,
+    placeholderNotice: state.current.placeholder === true
+      ? t(loc, "terms.placeholder") : null,
+    contentRef: state.current.contentRef ?? null,
+    contentRefLabel: state.current.contentRef
+      ? t(loc, "terms.contentRef") : null,
+    legalText: null, // never invented; published text loads via contentRef later
+    acceptanceStatus: state.acceptanceStatus,
+    acceptanceLabel: t(loc, TERMS_ACCEPTANCE_KEYS[state.acceptanceStatus]
+      ?? "terms.acceptance.unknown"),
+    acceptedVersion: state.acceptedVersion ?? null,
+    acceptedVersionLabel: state.acceptedVersion
+      ? t(loc, "terms.acceptedVersion") : null,
+    acceptedAt: state.acceptedAt ?? null,
+    consent: {
+      name: "termsAccepted",
+      label: `${t(loc, "terms.accept")} (${state.current.version})`,
+      kind: "checkbox",
+      checked: state.consentChecked === true,
+      error: fieldErrors?.termsAccepted
+        ? t(loc, fieldErrors.termsAccepted) : null,
+    },
+    acceptNote: t(loc, "terms.acceptNote"),
+    acceptSubmit: session?.status === "signedIn" ? {
+      label: t(loc, "terms.acceptSubmit"),
+      enabled: state.consentChecked === true
+        && state.acceptanceStatus !== "accepted-current",
+    } : null,
+    error: state.error ? errorText(loc, state.error) : null,
+  };
+}
+
+/** MFA login challenge second step (SEC-35). Renders only when a
+ * real server challenge is in state; otherwise an honest
+ * no-challenge state pointing back to login. Code fields are
+ * never prefilled and the password is not asked again here. */
+export function loginMfaScreen({
+  locale, session, loginState, method = "totp", fieldErrors = {},
+}) {
+  const loc = normalizeLocale(locale);
+  const state = loginState ?? { phase: "idle", challenge: null };
+  const base = {
+    name: "login-mfa",
+    header: header(loc),
+    tabs: tabBar(loc, "login-mfa", session?.status),
+    title: t(loc, "auth.mfaChallenge.title"),
+  };
+  if (state.phase !== "challenge" || !state.challenge) {
+    return { ...base, state: "no-challenge", challenge: null,
+      body: t(loc, "auth.mfaChallenge.none"),
+      action: { label: t(loc, "auth.backToLogin"),
+        route: { name: "login", params: {} } },
+      error: state.error ? errorText(loc, state.error) : null };
+  }
+  const methods = (state.challenge.methods ?? ["totp", "backup_code"])
+    .filter((m) => m === "totp" || m === "backup_code");
+  const selected = methods.includes(method) ? method : methods[0];
+  return {
+    ...base,
+    state: "challenge",
+    lead: t(loc, "auth.mfaChallenge.lead"),
+    challenge: {
+      methods,
+      expiresAt: state.challenge.expiresAt ?? null,
+    },
+    signedIn: false, // not until the server answers a session
+    methods: methods.map((id) => ({
+      id, label: t(loc, `security.method.${id}`), selected: id === selected,
+    })),
+    field: selected === "backup_code"
+      ? { name: "backupCode", label: t(loc, "field.backupCode"),
+          kind: "text", secure: false, autoComplete: "one-time-code",
+          value: "",
+          error: fieldErrors?.backupCode ? t(loc, fieldErrors.backupCode) : null }
+      : { name: "totpCode", label: t(loc, "field.totpCode"),
+          kind: "text", secure: false, autoComplete: "one-time-code",
+          value: "",
+          error: fieldErrors?.totpCode ? t(loc, fieldErrors.totpCode) : null },
+    submit: { label: t(loc, "auth.mfaChallenge.submit"), busy: false },
+    cancel: { label: t(loc, "auth.mfaChallenge.cancel"),
+      route: { name: "login", params: {} } },
+    error: state.error ? errorText(loc, state.error) : null,
   };
 }
