@@ -1,0 +1,11 @@
+BEGIN;
+DROP TRIGGER IF EXISTS admission_applications_seat_capacity ON admission_applications;
+DROP FUNCTION IF EXISTS admission_check_seat_capacity();
+DROP TABLE IF EXISTS admission_audit_log;
+DROP TABLE IF EXISTS admission_reviews;
+DROP TABLE IF EXISTS admission_documents;
+DROP TABLE IF EXISTS admission_applications;
+DROP TABLE IF EXISTS admission_required_documents;
+DROP TABLE IF EXISTS admission_cycle_reviewers;
+DROP TABLE IF EXISTS admission_cycles;
+COMMIT;
