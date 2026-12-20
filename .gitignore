@@ -1,4 +1,6 @@
 node_modules/
+coverage/
+test-results/
 .next/
 dist/
 build/
@@ -19,3 +21,7 @@ docs/developer-docs/volume-*.md
 # auto-push local state
 tools/.auto-push-state.json
 tools/.auto-push.lock
+
+# Full detailed quality schedule is split into quality-schedule-parts/chunks/ for push limits
+docs/QUALITY-SCHEDULE-DETAILED-BANGLA.md
+docs/quality-schedule-parts/part-*.md

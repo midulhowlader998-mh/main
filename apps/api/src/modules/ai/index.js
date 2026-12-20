@@ -5,3 +5,4 @@ export * from "./quota.js";
 export * from "./provider.js";
 export * from "./tutor.js";
 export * from "./eval.js";
+export * from "./postgres-store.js";

@@ -100,3 +100,15 @@ wire HTTP routes, authentication and reviewer/ops roles (`actorId`,
 funding/payment collection, creative media upload, and bot detection
 (`isBot` is an input signal). Nothing here claims a live ad network, real
 traffic, or collected payment.
+
+## PostgreSQL adapter (Wave 16)
+
+`postgres-store.js` exports `PostgresAdsStore` over the `packages/db` adapter port,
+persisting advertisers/campaigns/ads, append-only idempotent events (hash-only viewer identity), audit and current kill-switch flags (history is not stored in the existing schema). Spend stays derived from recorded billable events; no money collection is claimed. `hydrate()` loads a snapshot at boot into the existing
+synchronous service; the write methods persist each record in the exact
+shapes the service produces. Honest scope: this is the durable layer
+beside the in-memory service, not yet a drop-in database-backed service —
+wiring every mutation through to these writes (and the service/BYPASSRLS
+connection for hydrate) is host/coordinator work. Tests
+(`tests/postgres-store.test.js`) run the real `packages/db` adapter over a
+recording fake pool; no live PostgreSQL has been exercised.

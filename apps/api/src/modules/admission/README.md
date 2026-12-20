@@ -98,9 +98,26 @@ Storage is an in-memory reference implementation; `migrations/` holds the
 matching PostgreSQL schema (up/down: one-live-application partial UNIQUE,
 one document slot UNIQUE, state-coherence CHECKs, and a trigger refusing
 seat allocation beyond capacity) but it has not been applied to a live
-database here. The parent app must wire HTTP routes, authentication/roles
-(`actorId`/`applicantId`/`isAdmin` are inputs, not proof of identity),
-file storage/signed URLs for `fileRef`, notifications, any fee payment
+database here. HTTP is wired (Wave 12, `routes.js` +
+`server/education-wiring.js`, 30 routes under `/api/v1/admission`):
+applying is authenticated + own-application (applicants are not
+tenant members yet), open cycles are a sanitized authenticated
+catalog, staff use `tenant.admission.manage` (cycles/capacity) and
+`tenant.admission.review` (review/offers) inside the bound tenant —
+another tenant's cycle/application is 404. The parent must still
+wire file storage/signed URLs for `fileRef`, notifications, any fee payment
 before enrolment, and per-cycle serialisation of seat decisions
 (`SELECT … FOR UPDATE` on the cycle row; the trigger is the backstop).
 Nothing here claims a real admission, a verified identity, or a collected fee.
+
+## PostgreSQL adapter (Wave 16)
+
+`postgres-store.js` exports `PostgresAdmissionStore` over the `packages/db` adapter port,
+persisting cycles with reviewer/required-document sets, applications, documents (fileRef/checksum only), append-only reviews, audit and kill-switch history, scoped by institution RLS. Migration `0003_admission_pg_adapter.sql` adds `admission_kill_switch_history`; the 0001 seat-capacity trigger still refuses over-allocation in SQL. `hydrate()` loads a snapshot at boot into the existing
+synchronous service; the write methods persist each record in the exact
+shapes the service produces. Honest scope: this is the durable layer
+beside the in-memory service, not yet a drop-in database-backed service —
+wiring every mutation through to these writes (and the service/BYPASSRLS
+connection for hydrate) is host/coordinator work. Tests
+(`tests/postgres-store.test.js`) run the real `packages/db` adapter over a
+recording fake pool; no live PostgreSQL has been exercised.

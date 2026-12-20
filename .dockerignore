@@ -1,0 +1,24 @@
+.git
+.github
+node_modules
+coverage
+test-results
+# Secrets and local config must never enter an image.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+# Docs and tooling are not runtime inputs.
+docs
+tools
+# Tests do not ship in runtime images.
+**/tests
+**/*.test.js
+**/*.test.ts
+# Web dist is rebuilt in the web-build stage; never trust a local copy.
+apps/web/dist
+*.log
+*.pdf
+.DS_Store
+__pycache__

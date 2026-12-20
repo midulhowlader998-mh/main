@@ -17,6 +17,30 @@ in every language and currency, on any device.
 
 See [docs/PLAN-50X-ALL-IN-ONE.md](docs/PLAN-50X-ALL-IN-ONE.md).
 
+## Tests & CI
+
+One pinned runtime dependency (`pg` 8.23.1, SEC-33); Node >= 22.18 (`.nvmrc` pins 24), built-in test runner.
+
+```bash
+npm ci            # lockfile-exact install (pinned pg driver)
+npm test          # whole suite, test-only fast scrypt (tools/test-setup.mjs)
+npm run test:full # whole suite at production hashing cost
+npm run check:syntax
+```
+
+CI (`.github/workflows/ci.yml`) shards the suite 4 ways on Node 22 and 24,
+re-runs identity/login tests at full production scrypt cost, and
+syntax-checks every source file.
+
+## Deployment
+
+Docker (api + web targets), compose, environment variables and
+health/readiness probe wiring: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
+with [`.env.example`](.env.example) as the config template. Note
+`/health/ready` is honestly 503 while persistence is in-memory or
+Postgres-partial (DATABASE_URL wires identity+tenant durably; the
+rest is snapshot/in-memory until write-through lands).
+
 ## Auto-push
 
 All code for this project is pushed to this repository with:
