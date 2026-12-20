@@ -51,7 +51,7 @@ envelope; the raw document is this directory's `openapi.json`.
   writes to non-public routes, and the pipeline error responses
   (400/401/403/413/415/429/500 as applicable; `GET /health` is
   rate-limit-exempt and claims no 429).
-- **Real body schemas on core routes (197 operations):** auth
+- **Real body schemas on core routes (269 operations):** auth
   register/login/step-up/MFA (9), tenant create/context (2), wallet
   payout-destinations (5), wallet account/balance/top-up/payout/
   points (10), billing checkout/payment-intent/subscription/
@@ -70,7 +70,16 @@ envelope; the raw document is this directory's `openapi.json`.
   access/follow/payout-request (13), portfolio profile/publish/
   projects/skills/CV/public snapshot+CV (12), jobs board/employers/
   job/application pipeline (12) and booking offerings/availability/
-  blackouts/slots/book/cancel/confirm-payment (13) carry
+  blackouts/slots/book/cancel/confirm-payment (13),
+  site-builder templates/sites/members/publish/domain/entries/
+  pages/render (16), miniapps store/scopes/apps/versions/review/
+  publish/installs/upgrade/can-launch/launch (14), developer
+  register/listings/versions/review/publish/rollback/api-keys/
+  revenue-split (15), search query/suggest/documents/stats/
+  kill-switch (8 — every search route), reputation profiles/
+  events/moderate/score/badges/privacy/credential/disputes (14),
+  tenant my-invites + invite-by-identifier (2) and identity terms
+  versions list/register/make-effective (3) carry
   request/response schemas read
   out of the handlers/services/validation code
   (`apps/api/src/server/openapi-overrides.js`), marked
@@ -87,7 +96,11 @@ envelope; the raw document is this directory's `openapi.json`.
   gig kind/category and job enum lowercasing, portfolio ""/null
   clearing and slug derivation, booking absent-only defaults where
   an explicit null is refused, Number()-truncated list paging with
-  non-numeric values ignored)
+  non-numeric values ignored, site locale/timezone/settings and
+  developer listing description stored exactly as sent, search
+  limit/offset truncation+clamping and future-publishedAt clamping,
+  reputation exact-"true" includeRevoked, invite identifier
+  trim/lowercase/@-stripping)
   or answers malformed credentials with the generic `AUTH_INVALID`,
   the schema description says so. Query/header parameters are
   documented only where the handler actually reads them
@@ -100,7 +113,11 @@ envelope; the raw document is this directory's `openapi.json`.
   and orders `as`, freelance gig filters, creator/profile/content
   paging and payout `Idempotency-Key`, portfolio public
   skill/q/theme/paging, jobs board/employer filters, booking
-  hostId, slot from/to/onlyAvailable and book `Idempotency-Key`).
+  hostId, slot from/to/onlyAvailable and book `Idempotency-Key`,
+  site-builder entry filters/sort/paging, miniapps store
+  category/q, developer listings kind, search suggest
+  prefix/q/limit, reputation score context and badges
+  includeRevoked).
   Paid/escrow honesty is in the schemas: the wired app injects no
   freelance escrow verifier (fund is 503, milestone stays
   pending_funding; approve records ledger instructions, not a
@@ -108,7 +125,17 @@ envelope; the raw document is this directory's `openapi.json`.
   locked, payout requests are `requested`, never paid), no
   portfolio institution resolver (owner claims stay self_reported)
   and no booking paymentVerifier/refundProcessor (paid bookings
-  stay pending_payment, refunds stay pending).
+  stay pending_payment, refunds stay pending). Platform honesty
+  likewise: no DNS checker is wired (domain verify is 503, the
+  domain stays pending_dns, and a TXT mismatch with a checker
+  would be a 200 still-pending, not an error), no reputation
+  credential secret (export/verify 503), developer API keys are
+  issued/verified but are not an auth path for any route, search
+  document reputation is derived from the owner's real score,
+  invite-by-identifier answers one uniform 202 whether the target
+  exists, is already a member, or does not exist, and terms admin
+  registration is real-versions-only (contentRef + SHA-256 hash;
+  the seeded v1 stays an honestly-marked placeholder).
 - **Envelope-only bodies everywhere else:** the
   route table carries no body schemas, so none are invented. Those
   operations are marked `x-schema-status: "envelope-only"`; success

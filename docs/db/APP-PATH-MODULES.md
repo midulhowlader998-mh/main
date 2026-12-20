@@ -72,10 +72,13 @@ Roles off, audit keeps its single store exactly as before.
 ### Snapshot hydrate (26) — whole-store boot hydrate is cross-tenant
 
 These hydrate one merged store for all tenants at boot and mix
-platform/public rows with tenant rows; several already scope
-individual writes with `withTenant`, but routing them needs a
-per-module audit of which writes are tenant vs platform/public
-first. Not done yet — do not read this list as "impossible".
+platform/public rows with tenant rows. The per-module audit of
+which writes are tenant vs platform/public is done (Wave 27):
+`docs/db/SNAPSHOT-MODULE-AUDIT-WAVE27.md` counts 7 app-path
+write-ready, 2 shape-ready but money-sequenced, 2 needing a
+store refactor, and 15 with no tenant dimension. Routing the
+ready modules is still not done — do not read this list as
+"impossible", and do not read the audit as routed.
 
 admission, ads, ai, analytics, attendance, automation, booking,
 books, community, courses, creator, developer, domains, earning,

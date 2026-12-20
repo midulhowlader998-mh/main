@@ -44,7 +44,11 @@
  *     and removal really removes. Wave 26: GET /tenants/my-invites
  *     lists exactly the caller's pending invites (tenant name/slug/
  *     status/role), rendered with accept/decline; accept, decline
- *     and revoke each remove the invite from that list.
+ *     and revoke each remove the invite from that list. Wave 27:
+ *     invite by email/handle — uniform { inviteSent: true } for a
+ *     pending-verification account, a nonexistent address and (after
+ *     host activation, mail not being configured here) the real
+ *     account, whose my-invites then holds the invite to accept.
  *  7. Terms admin (Wave 26): member refused list + register;
  *     super-admin lists the placeholder v1, a hash mismatch is
  *     refused (TERMS_CONTENT_REJECTED, nothing registered),
@@ -618,7 +622,7 @@ test("real API: kill-switch admin gate, freeze registration, reason required, re
 
 test("real API: tenant members invite/accept/decline/revoke/role/remove + refusals",
   { timeout: 55_000 }, async () => {
-    await withRealApi(async ({ base }) => {
+    await withRealApi(async ({ app, base }) => {
       const owner = await makeUser(base, "e2e_tm_owner");
       const joiner = await makeUser(base, "e2e_tm_joiner");
       const decliner = await makeUser(base, "e2e_tm_decliner");
@@ -745,6 +749,9 @@ test("real API: tenant members invite/accept/decline/revoke/role/remove + refusa
       assert.equal((html.match(/data-page-form="tenant-member-role"/g) ?? []).length, 2,
         "one role form per real member");
       assert.ok(html.includes('data-page-form="tenant-member-invite"'));
+      assert.ok(html.includes(
+        'data-page-form="tenant-member-invite-identifier"'),
+        "email/handle invite form rendered for the owner");
       assert.ok(html.includes('data-page-form="tenant-invite-respond"'));
       assert.equal((html.match(/data-action="lang"/g) ?? []).length, 1,
         "exactly one toggle");
@@ -755,5 +762,41 @@ test("real API: tenant members invite/accept/decline/revoke/role/remove + refusa
       members = await owner.api.tenantMembers(tid);
       assert.deepEqual(members.map((m) => m.accountId), [owner.accountId],
         "removed member is gone from the server list");
+
+      // Wave 27 invite by email/handle: one uniform answer for
+      // every target — pending-verification account (not invitable
+      // server-side), nonexistent address, and the real account.
+      const byId = await makeUser(base, "e2e_tm_byid");
+      const uniform = { inviteSent: true };
+      assert.deepEqual(await owner.api.tenantInviteByIdentifier(tid,
+        { identifier: "@e2e_tm_byid", role: "viewer" }), uniform,
+        "pending account: uniform 202, nothing claimed");
+      assert.deepEqual(await byId.api.tenantMyInvites(), [],
+        "pending-verification account received no invite");
+      assert.deepEqual(await owner.api.tenantInviteByIdentifier(tid,
+        { identifier: "ghost-no-such@example.com", role: "viewer" }),
+        uniform, "nonexistent address: identical answer");
+      // Host activation only (no mail configured in this harness,
+      // same class as the host-bootstrapped super-admin above):
+      // email verification is what makes an account invitable.
+      const repo = app.services.identity.repo;
+      const account = await repo.findAccountById(byId.accountId);
+      account.emailVerified = true;
+      account.status = "active";
+      await repo.updateAccount(account);
+      assert.deepEqual(await owner.api.tenantInviteByIdentifier(tid,
+        { identifier: "E2E_TM_BYID@example.com", role: "viewer" }),
+        uniform, "real account: still the identical answer");
+      const byIdInvites = await byId.api.tenantMyInvites();
+      assert.equal(byIdInvites.length, 1,
+        "the invite really landed in their my-invites");
+      assert.equal(byIdInvites[0].tenantId, tid);
+      assert.equal(byIdInvites[0].role, "viewer");
+      assert.equal((await byId.api.tenantAcceptInvite(byIdInvites[0].id)).role,
+        "viewer", "identifier invite accepts like any invite");
+      members = await owner.api.tenantMembers(tid);
+      assert.deepEqual(members.map((m) => m.accountId).sort(),
+        [byId.accountId, owner.accountId].sort(),
+        "accept created the membership");
     });
   });
