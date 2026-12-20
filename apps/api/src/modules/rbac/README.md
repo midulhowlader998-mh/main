@@ -1,0 +1,152 @@
+# RBAC — roles, permission matrix, tenant + platform scopes
+
+Deny-by-default role-based access control for the whole platform. Access only
+ever comes from an **active role assignment in the exact scope** — there are
+no wildcards, no direct per-user permission grants, and no implicit
+inheritance resolved at runtime (the matrix is explicit sets).
+
+## Two strictly separated scopes
+
+| Scope | Meaning | Assignment |
+|---|---|---|
+| `platform` | operates the whole platform | `tenantId = null` |
+| `tenant` | operates inside exactly one tenant | carries that `tenantId`, grants nothing elsewhere |
+
+A platform permission **never** satisfies a tenant check and vice versa — not
+even for `platform_super_admin` or `tenant_owner`. Platform staff therefore
+cannot read tenant data through RBAC alone, and a tenant owner cannot touch
+platform operations. Permission codes are scope-prefixed (`platform.*` /
+`tenant.*`) so the separation shows in every log line and is enforced again
+by a SQL trigger in the migration.
+
+## Matrix (43 permissions: 18 platform + 25 tenant; 9 system roles, 105 grants)
+
+| Role | Scope | Permissions | Notes |
+|---|---|---|---|
+| `platform_super_admin` | platform | 18 | every platform permission |
+| `platform_ops` | platform | 10 | no role assignment, config, kill-switch, refund, tenant delete |
+| `platform_support` | platform | 5 | support desk only |
+| `platform_auditor` | platform | 6 | read/export only |
+| `tenant_owner` | tenant | 25 | every tenant permission |
+| `tenant_admin` | tenant | 23 | no `tenant.billing.manage`, no `tenant.data.delete` |
+| `tenant_manager` | tenant | 10 | members + resources, cannot assign roles |
+| `tenant_member` | tenant | 5 | |
+| `tenant_viewer` | tenant | 3 | read-only |
+
+Full matrix: `permissionMatrix()` in `catalog.js`, `GET /rbac/matrix`, and the
+seed in `migrations/0001_rbac_up.sql` (a test asserts seed == code matrix).
+
+**Custom roles** are tenant-scoped only, created per tenant (same code in two
+tenants = two unrelated roles). They may only contain tenant permissions that
+are marked delegatable: sensitive system-only powers (`tenant.rbac.assign`,
+`tenant.billing.manage`, `tenant.data.delete`, `tenant.integration.manage`,
+…) can never be put in a custom role. Reserved codes (`admin`, `owner`,
+system codes, …) are refused. Editing a custom role bumps its version and
+immediately changes every assignee — the new set must still pass the subset
+rule below. Deleting a role with active assignments is refused.
+
+## Deny-by-default checks
+
+`can(userId, permission, {tenantId})`, `assertCan(...)` (throws
+`PERMISSION_DENIED` 403) and `explain(...)` returning a machine-readable
+reason: `granted`, `unknown_permission`, `module_disabled`,
+`tenant_required`, `expired`, `scope_mismatch` (would be granted in another
+scope/tenant), `not_granted`. Unknown permissions, expired/revoked
+assignments, cross-tenant assignments and a disabled module all deny.
+`explain` is an internal/admin surface; the HTTP route only ever returns the
+caller's **own** decision, so it cannot be used as a permission oracle.
+
+## Delegation limits (privilege-escalation defences)
+
+`assignRole` enforces all of:
+
+- actor needs `<scope>.rbac.assign` in the **same scope and tenant**;
+- the granted role's permissions must be a **subset of the actor's own**
+  effective permissions there (a tenant admin cannot mint a tenant owner;
+  the error lists the exceeding permissions);
+- **no self-assignment**;
+- **bounded delegation depth** (`maxDelegationDepth`, default 3; bootstrap
+  grants are depth 0) so assign-power cannot be replicated down an endless
+  chain of admins;
+- a **delegatable** grant (`canDelegate: true`) requires a delegatable actor
+  assignment, must expire within **90 days**, and may not outlive the actor
+  assignment it derives from. Ordinary assignments may expire up to 365 days.
+
+Revocation needs `<scope>.rbac.revoke` in the same scope/tenant (or is a
+self-revoke), requires a reason, is idempotent, and the **last active
+`tenant_owner` / `platform_super_admin` cannot be revoked** — assign a
+successor first, so a tenant/platform is never orphaned.
+
+**Bootstrap** (`bootstrapPlatformSuperAdmin`, `bootstrapTenantOwner`) is
+host-only, never routed, reason-required, and only works while no active
+holder exists in that scope/tenant — first setup and break-glass recovery
+after an expiry lapse, never a second root beside a live one.
+
+## Audit hooks
+
+Every mutation and every `assertCan` denial emits an event (`role_assigned`,
+`role_revoked`, `custom_role_created/updated/deleted`, `bootstrap_granted`,
+`permission_denied`, `kill_switch_changed`) to the internal log and the
+optional `onAudit` hook. The hook runs **before** the mutation commits:
+if it throws, the change is aborted (`AUDIT_HOOK_FAILED`) instead of silently
+losing the record. The one exception is `permission_denied` — the denial
+stands even if the hook fails. Denial auditing can be turned off with
+`auditDenials: false` (not recommended). The SQL audit table is append-only
+(update/delete raise).
+
+## Kill-switch
+
+Flags `module`, `roleAssignment`, `customRoles` (actor + reason required to
+disable, audited). `module` off is **fail-closed**: every check denies and no
+new assignments/custom-role changes are accepted. Revocation is **never**
+gated (de-escalation must always work; its authority check ignores the
+switch), and toggling is host-level, deliberately not gated by an RBAC check
+inside this module — with the module off every check denies, so the switch
+could otherwise never be turned back on. The host must gate the call itself
+(`platform.kill_switch.toggle` while on, break-glass procedure while off).
+Bootstrap is likewise not kill-switch gated, for recovery.
+
+## Routes
+
+Framework-agnostic `createRbacRoutes(service)`; `actorId` comes from the host
+session context only — a body `actorId`/`userId` is never trusted for the
+caller. `GET /rbac/matrix`, `GET /rbac/me/effective`, `POST /rbac/check`
+(self only), `GET|POST /rbac/assignments`, `DELETE /rbac/assignments/:id`,
+`GET|POST /rbac/custom-roles`, `PATCH|DELETE /rbac/custom-roles/:code`.
+Bootstrap and kill-switch are not routed (403).
+
+## Honest limitations
+
+- **In-memory reference store.** `RbacStore` is the contract; production
+  needs an adapter over `migrations/0001_rbac_up.sql` (scope-guard triggers,
+  one-active-assignment partial unique index, append-only audit). The
+  migration has **not** been run against a live PostgreSQL in this module's
+  tests; the seed-vs-catalog equality is test-verified.
+- **No ABAC / row-level rules.** RBAC answers "may this role do X in this
+  tenant"; ownership checks ("only your own posts") belong to each module,
+  on top of these checks.
+- **No caching layer.** Checks read the store directly; a production adapter
+  that caches effective permissions must invalidate on assignment/custom-role
+  change and on kill-switch toggle, or revocation will lag.
+- The host app owns authentication, session actor ids, tenant existence, and
+  gating the host-only bootstrap/kill-switch calls.
+- Custom-role permission changes apply to assignees immediately (no staged
+  rollout / approval workflow).
+
+## Layout
+
+| File | Purpose |
+|---|---|
+| `catalog.js` | permission catalog, system matrix, invariants, `permissionMatrix()` |
+| `service.js` | `RbacService`: checks, assign/revoke, custom roles, bootstrap, audit, kill-switch |
+| `routes.js` | framework-agnostic HTTP handler |
+| `validation.js` | ids, expiry bounds, custom-role code/permission rules |
+| `kill-switch.js`, `errors.js`, `store.js` | flags; stable error codes; in-memory store |
+| `migrations/` | PostgreSQL up/down (`rbac_*` tables, matrix seed) |
+| `tests/rbac.test.js` | `node --test` suite (14 tests) |
+
+## Run tests
+
+```sh
+node --test tests/*.test.js   # or: npm test
+```

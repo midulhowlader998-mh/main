@@ -1,0 +1,10 @@
+BEGIN;
+DROP TABLE IF EXISTS payments_audit_log;
+DROP TABLE IF EXISTS payments_webhook_events;
+DROP TRIGGER IF EXISTS payments_refunds_cap ON payments_refunds;
+DROP TABLE IF EXISTS payments_refunds;
+DROP FUNCTION IF EXISTS payments_refund_cap();
+DROP TABLE IF EXISTS payments_settlements;
+DROP TABLE IF EXISTS payments_payments;
+DROP TABLE IF EXISTS payments_providers;
+COMMIT;
