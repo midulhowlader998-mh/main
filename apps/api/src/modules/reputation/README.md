@@ -1,0 +1,62 @@
+# Reputation module (portable trust)
+
+One reputation per subject, portable across every surface (commerce,
+learning, community, creator, developer, general). Dependency-free plain
+JS ESM, like the developer module. Parent app wires HTTP/auth and passes
+`actorRole` from the authenticated session — never from the request body.
+
+## What is real here
+
+- **Append-only hash-chained ledger** (`ledger.js`): every event gets a
+  sequence number and `hash = sha256(canonical(entry incl. prevHash))`.
+  Entries are frozen; there is no update/delete API. Corrections are new
+  entries (`event_reversed`, `event_rejected`, `sanction_lifted`,
+  `event_cleared`) that change how an earlier entry counts. `verifyChain`
+  detects edits, deletions, insertions and reordering. Idempotency keys make
+  retries safe and conflicting reuse an error.
+- **Score** (`score.js`): 0–1000, neutral 500, `500 + 500·tanh(raw/50)`.
+  Fixed per-type weights (never caller-supplied, so nobody can mint trust);
+  review weight from the 1–5 rating. Contributions decay with a 180-day
+  half-life, repeat contributions from one actor diminish as `1/√n`,
+  verification counts once, an active sanction caps the score at 299.
+  Returns tier (`new|emerging|established|trusted|exemplary|at_risk`),
+  confidence from distinct-actor volume, per-context breakdown and counts.
+- **Anti-gaming** (`anti-gaming.js`): self-review/endorsement/transaction
+  rejected; duplicate actor+subject+type+reference rejected; peer events
+  must reference a real interaction; velocity limits (actor/day,
+  actor→subject/day) rejected; reciprocal praise, 3-cycles and positive
+  bursts are **flagged** — appended for audit but excluded from the score
+  until a moderator (not a party to the event) clears them.
+- **Disputes** (`disputes.js`): `open → under_review → upheld|rejected|
+  withdrawn`, loser may appeal once → `final_upheld|final_rejected`.
+  Subject-only opening, 90-day window, one active dispute per event, no
+  self-adjudication, reasons required. The event is suspended from the
+  score while a dispute is live, excluded for good if upheld, restored if
+  rejected. Every step is also written to the ledger.
+- **Badges** (`badges.js`): derived from ledger+score, never hand-granted.
+  Verification/first-transaction are permanent; the rest revoke when
+  criteria stop holding, so a badge always means "true now".
+- **Privacy + portability** (`privacy.js`): visibility
+  `public|members|private` (default members), badge hiding, per-context
+  visibility. Public views are aggregates only — actor ids and raw events
+  are never exposed. With explicit opt-in, the subject can export a signed,
+  expiring portable credential (HMAC-SHA256, aggregates only) that another
+  surface can verify offline with `verifyCredential`.
+- **Kill-switch**: `setEnabled(false, {by, reason})` stops all writes and
+  credential issuance; score/profile reads keep working so surfaces degrade
+  to read-only trust instead of breaking.
+
+## Honest limits
+
+Storage is an in-memory reference implementation (Maps/array); the
+migration in `migrations/` is the production shape — swap the store keeping
+the same transitions, and serialize appends (the hash chain needs a single
+writer or a locked `seq` allocation). Ring detection covers reciprocal
+pairs and 3-cycles within a window, not large coordinated farms — that
+needs graph analysis over the full ledger plus account-age/IP/device
+signals owned by identity, which this module deliberately does not fake.
+Weights, half-life and limits are defaults to tune with real data, not
+proven optima. The credential is HMAC (shared secret), not asymmetric
+signing; move to Ed25519 if third parties must verify without the secret.
+
+Run: `node --test tests/*.test.js`
