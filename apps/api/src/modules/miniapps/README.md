@@ -44,3 +44,15 @@ HTTP routes/auth, and do DNS-rebinding checks on entry hosts at deploy time.
 Nothing here claims a live mini-app store.
 
 Run: `node --test tests/*.test.js`
+
+## PostgreSQL adapter (Wave 16)
+
+`postgres-store.js` exports `PostgresMiniAppsStore` over the `packages/db` adapter port,
+persisting apps/versions (conditional review/publish/yank), installs + consent history (tenant-scoped), audit and the platform kill switch; `publishedHistory` is reconstructed from audit entries. `hydrate()` loads a snapshot at boot into the existing
+synchronous service; the write methods persist each record in the exact
+shapes the service produces. Honest scope: this is the durable layer
+beside the in-memory service, not yet a drop-in database-backed service —
+wiring every mutation through to these writes (and the service/BYPASSRLS
+connection for hydrate) is host/coordinator work. Tests
+(`tests/postgres-store.test.js`) run the real `packages/db` adapter over a
+recording fake pool; no live PostgreSQL has been exercised.

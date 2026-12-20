@@ -5,3 +5,4 @@ export * from "./srs.js";
 export * from "./frames.js";
 export * from "./store.js";
 export * from "./service.js";
+export * from "./postgres-store.js";

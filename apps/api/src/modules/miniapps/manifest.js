@@ -1,4 +1,5 @@
 import { parseSemver } from "./semver.js";
+import { isSafeHttpsUrl } from "../../shared/url-safety.js";
 
 /**
  * Permission scopes a mini-app may request. There is deliberately NO scope
@@ -28,18 +29,13 @@ export const RESERVED_SLUGS = Object.freeze(new Set([
   "official", "platform", "settings", "student", "support", "system", "www", "main",
 ]));
 const SLUG = /^[a-z][a-z0-9-]{2,39}$/;
-// Hosts that must never be an entry point: loopback / link-local / private IP
-// literals and internal-looking names. (DNS rebinding is a deploy-time check;
-// this rejects the literal forms a manifest can carry.)
-const PRIVATE_HOST = /^(localhost|.*\.local|.*\.internal|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|0\.0\.0\.0|\[?::1\]?)$/i;
-
+// Hosts that must never be an entry point: loopback / link-local / private
+// literals and internal names — shared SSRF guard (SEC-21), same range
+// list as automation webhooks. DNS rebinding is checked by the serving
+// transport via assertSafeOutboundUrl before connecting.
 function httpsUrl(value) {
-  if (typeof value !== "string") return null;
-  let u;
-  try { u = new URL(value); } catch { return null; }
-  if (u.protocol !== "https:" || u.username || u.password) return null;
-  if (PRIVATE_HOST.test(u.hostname)) return null;
-  return u;
+  if (!isSafeHttpsUrl(value)) return null;
+  return new URL(value);
 }
 function scopeList(value, field, errors) {
   const list = value ?? [];

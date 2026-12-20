@@ -125,9 +125,16 @@ content — stay available. Nothing silently succeeds.
   speech recognition, no AI tutor/grading — typed sentence production
   and self-graded SRS only.
 - **In-memory reference store**: single instance, data does not
-  survive restart. Production needs the PostgreSQL schema in
-  `migrations/`; the SQL has **not** been executed against a live
-  PostgreSQL in this environment — apply to a scratch database first.
+  survive restart. `postgres-store.js` (`PostgresLanguageStore`,
+  Wave 16 Dev3) is the durable layer beside the synchronous service
+  over the `packages/db` adapter: `hydrate(tenantId)` restores one
+  tenant's enrollments/vocab/frames/cards/drills/attempts/events
+  plus kill-switch flags inside tenant RLS context, attempt inserts
+  dedupe on `clientAttemptId`, and write methods persist each
+  record. Not yet wired into the live service; tests use a
+  recording fake pool (`tests/postgres-store.test.js`, 4 tests).
+  The SQL has **not** been executed against a live PostgreSQL in
+  this environment — apply to a scratch database first.
 - **No HTTP routes / auth / rate limiting**: the host mounts
   `LanguageService` behind its own session layer (building `actor`
   server-side), maps `LanguageError.code` to responses, supplies the

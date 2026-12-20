@@ -92,8 +92,13 @@ where not archived, `(course_id, slug)` and `(course_id, position)` on
 active lessons, `(tenant_id, learner_id, course_id)` on enrollments,
 `(course_id, learner_id)` on reviews, `serial` on certificates,
 `(tenant_id, actor_id, operation, key)` on idempotency keys.
-Implement `LearningRepository` against these tables; the service does not
-change. DDL is in `migrations/0001_learning.sql` (+ `.down.sql`), including
+`postgres-store.ts` (`PostgresLearningStore`, Wave 15) is the durable layer
+beside the synchronous service: per-tenant `hydrate(tenantId)` into a
+`LearningRepository`, insert/save-versioned writes (conditional UPDATE,
+stale writer -> CONFLICT), idempotency + outbox event persistence, all in
+the tenant RLS context; tested over a recording fake pool
+(`tests/postgres-store.test.ts`, 8 tests), NOT a live PostgreSQL. Wiring
+every service mutation through it is host/coordinator work. DDL is in `migrations/0001_learning.sql` (+ `.down.sql`), including
 RLS policies keyed on the `app.tenant_id` setting — written but **not yet
 run against a live PostgreSQL** (none available in this workspace), so the
 first integrator must apply it to a scratch database and fix anything that

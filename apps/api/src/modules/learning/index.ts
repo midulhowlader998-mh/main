@@ -23,6 +23,11 @@ export {
   createInMemoryRepository,
   type LearningRepository,
 } from "./repository.ts";
+export {
+  createPostgresLearningStore,
+  PostgresLearningStore,
+  type PostgresDbPort,
+} from "./postgres-store.ts";
 export { gradeSrsCard, nextStreak, rankLearners, SRS_INITIAL, type SrsState } from "./srs.ts";
 export {
   CERTIFICATE_TRANSITIONS,

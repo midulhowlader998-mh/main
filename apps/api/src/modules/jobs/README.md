@@ -85,10 +85,12 @@ or block scam takedowns.
 Storage is an in-memory reference implementation; `migrations/` contains the
 matching PostgreSQL schema (up/down, same statuses/category allowlist/salary
 checks, one-owner, one-live-application and one-open-report partial unique
-indexes) but it has not been applied to a live database here. The parent app
+indexes) but it has not been applied to a live database here. `postgres-store.js` (`PostgresJobsStore`, Wave 16 Dev3) is the durable layer beside the synchronous service over the `packages/db` adapter: `hydrate()` restores employers (members re-embedded)/jobs/applications (internal notes re-embedded)/saved jobs/reports/audit/kill-switch flags (migration 0002 adds the kill-switch table), and write methods persist each record. Not yet wired into the live service; tests use a recording fake pool (`tests/postgres-store.test.js`, 5 tests), no live PostgreSQL claimed. The parent app
 must wire HTTP routes, authentication and ops roles (`actorId`/`isOps` are
 inputs, not proof of identity), file storage and malware scanning behind
 resume/evidence refs, notifications, identity checks behind employer
 verification evidence, and any interview scheduling or offer-letter flow
 (the pipeline records state only). Nothing here claims a live job board,
 real employers, or real hires.
+
+HTTP is wired (Wave 12 Dev3): `routes.js` (38 routes under `/api/v1/jobs`) mounted by `server/marketplace-wiring.js`; actor comes from the session only, employer verification/suspension/report review are `platform.content.moderate`, and the public board lists published jobs of currently verified employers only. Proven in `server/tests/marketplace-wiring.test.js`.
