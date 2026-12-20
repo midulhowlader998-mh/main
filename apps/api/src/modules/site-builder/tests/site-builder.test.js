@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   BLOCK_TYPES, KillSwitch, SITE_TEMPLATES, SiteBuilderStore, TEMPLATE_KINDS,
-  renderPage, slugify, validateBlocks, validateFieldValue,
+  blocksToHtml, renderPage, safeRenderUrl, slugify, validateBlocks, validateFieldValue,
 } from "../index.js";
 
 const OWNER = "owner1";
@@ -274,4 +274,40 @@ test("slugify + audit log", () => {
   publishSite(store, site);
   const actions = store.auditFor(site.id).map((a) => a.action);
   assert.ok(actions.includes("site.created") && actions.includes("site.published"));
+});
+
+test("SEC-27: render drops javascript:/data:/http hrefs and srcs, keeps https/mailto", () => {
+  const bad = ["javascript:alert(1)", "JaVaScRiPt:alert(1)", "java\tscript:alert(1)",
+    " javascript:alert(1)", "data:text/html,<script>1</script>", "vbscript:msgbox(1)",
+    "//evil.example/x", "http://example.com/x", "https://user:pass@example.com/",
+    "https://exa mple.com/", "\\evil.example", "/relative/path", ""];
+  for (const url of bad) {
+    assert.equal(safeRenderUrl(url), null, url);
+    const html = blocksToHtml([
+      { type: "cta", props: { label: "Go", url } },
+      { type: "hero", props: { heading: "H", ctaUrl: url, ctaLabel: "Go" } },
+      { type: "image", props: { src: url, alt: "a" } },
+    ]);
+    assert.ok(!html.includes("href="), `${url} -> ${html}`);
+    assert.ok(!html.includes("<img"), `${url} -> ${html}`);
+    assert.ok(!/javascript:|vbscript:|data:text/i.test(html), html);
+  }
+  const good = blocksToHtml([
+    { type: "cta", props: { label: "Go", url: "https://example.com/x?y=1" } },
+    { type: "cta", props: { label: "Mail", url: "mailto:a@example.com" } },
+    { type: "image", props: { src: "https://cdn.example.com/a.png", alt: "a" } },
+  ]);
+  assert.ok(good.includes('href="https://example.com/x?y=1"'));
+  assert.ok(good.includes('href="mailto:a@example.com"'));
+  assert.ok(good.includes('src="https://cdn.example.com/a.png"'));
+  // mailto is a link scheme only, never an image src.
+  assert.ok(!blocksToHtml([{ type: "image", props: { src: "mailto:a@example.com", alt: "a" } }]).includes("<img"));
+});
+test("SEC-27: render depth cap and malformed imported blocks do not crash", () => {
+  let deep = [{ type: "paragraph", props: { text: "x" } }];
+  for (let i = 0; i < 20000; i++) deep = [{ type: "columns", props: {}, columns: [deep] }];
+  assert.ok(blocksToHtml(deep).includes("depth-limit"));
+  assert.equal(blocksToHtml(null), "");
+  assert.ok(blocksToHtml([{ type: "table", props: { headers: "x", rows: [null, ["a"]] } }]).includes("<td>a</td>"));
+  assert.ok(blocksToHtml([{ type: "heading", props: { level: "x", text: "H" } }]).includes("<h2>H</h2>"));
 });

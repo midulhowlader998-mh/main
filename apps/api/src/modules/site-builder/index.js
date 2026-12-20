@@ -4,3 +4,4 @@ export * from "./catalog.js";
 export * from "./validation.js";
 export * from "./store.js";
 export * from "./render.js";
+export * from "./postgres-store.js";

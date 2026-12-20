@@ -159,6 +159,28 @@ export class SearchService {
       enabled: this.isEnabled(), killedTenants: [...this.#killedTenants] };
   }
 
+  // Whole-store snapshot in plain records (write-through seam, like
+  // books/reputation snapshot()): documents without derived index
+  // fields, plus the kill-switch state.
+  snapshotState() {
+    return {
+      documents: [...this.#docs.values()].map(
+        ({ fieldLens, publishedAtMs, ...doc }) => structuredClone(doc)),
+      killed: this.#killed,
+      killedTenants: [...this.#killedTenants],
+    };
+  }
+  restoreState(state) {
+    this.#docs.clear();
+    this.#postings.clear();
+    this.#killed = false;
+    this.#killedTenants = new Set();
+    for (const doc of state.documents ?? []) this.indexDocument(doc);
+    this.#killed = Boolean(state.killed);
+    this.#killedTenants = new Set(state.killedTenants ?? []);
+    return this;
+  }
+
   // ---- internals ---------------------------------------------------------
   #visibleDocs(viewer) {
     return [...this.#docs.values()].filter((d) => canView(d, viewer));

@@ -30,3 +30,15 @@ supplies `viewer` and `reputation`, and owns reindexing from source
 modules; nothing here claims a live search cluster.
 
 Run: `node --test tests/*.test.js`
+
+## PostgreSQL adapter (Wave 16)
+
+`postgres-store.js` exports `PostgresSearchStore` over the `packages/db` adapter port,
+persisting tenant documents + stemmed postings (atomic re-index), privacy deletion and kill-switch settings. Tenantless documents/hydrate need the BYPASSRLS service connection. `hydrate()` loads a snapshot at boot into the existing
+synchronous service; the write methods persist each record in the exact
+shapes the service produces. Honest scope: this is the durable layer
+beside the in-memory service, not yet a drop-in database-backed service —
+wiring every mutation through to these writes (and the service/BYPASSRLS
+connection for hydrate) is host/coordinator work. Tests
+(`tests/postgres-store.test.js`) run the real `packages/db` adapter over a
+recording fake pool; no live PostgreSQL has been exercised.

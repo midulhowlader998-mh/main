@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { createHmac } from "node:crypto";
 import assert from "node:assert/strict";
 import { ReputationService, ReputationLedger, verifyChain, computeScore,
   decayFactor, verifyCredential } from "../index.js";
@@ -231,4 +232,26 @@ test("kill-switch: writes and credential issuance stop, reads keep working", () 
   s.setEnabled(true, { by: "ops" });
   s.recordEvent(review("a2", "s1"));
   assert.equal(s.getScore("s1").events, 2);
+});
+
+test("credential verify fails closed: empty/short secret, no exp, extra parts (SEC-08)", () => {
+  const secret = "test-secret-0123456789";
+  const body = Buffer.from(JSON.stringify(
+    { v: 1, sub: "s1", score: 999, exp: Date.now() + DAY })).toString("base64url");
+  // Forged with the empty key an unconfigured verifier used to accept.
+  const forged = `${body}.${createHmac("sha256", "").update(body).digest("base64url")}`;
+  assert.equal(verifyCredential(forged, "").ok, false);
+  assert.equal(verifyCredential(forged, "").reason, "secret_not_configured");
+  assert.equal(verifyCredential(forged, undefined).reason, "secret_not_configured");
+  assert.equal(verifyCredential(forged, "short").reason, "secret_not_configured");
+  assert.equal(verifyCredential(forged, secret).reason, "bad_signature");
+  const good = `${body}.${createHmac("sha256", secret).update(body).digest("base64url")}`;
+  assert.equal(verifyCredential(good, secret).ok, true);
+  assert.equal(verifyCredential(`${good}.extra`, secret).reason, "malformed");
+  assert.equal(verifyCredential(good, secret, { expectedSubject: "other" }).reason,
+    "subject_mismatch");
+  // No exp = never expires = refused, even correctly signed.
+  const noExpBody = Buffer.from(JSON.stringify({ v: 1, sub: "s1" })).toString("base64url");
+  const noExp = `${noExpBody}.${createHmac("sha256", secret).update(noExpBody).digest("base64url")}`;
+  assert.equal(verifyCredential(noExp, secret).reason, "missing_exp");
 });

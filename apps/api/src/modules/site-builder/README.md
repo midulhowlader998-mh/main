@@ -76,3 +76,15 @@ membership/payment checks (`isMember` is an input, not proof of payment),
 media upload/storage, form submission handling, DNS lookups for domain
 verification, and scheduling of `publishDue()`. Nothing here claims a live
 site, verified domain or completed payment.
+
+## PostgreSQL adapter (Wave 16)
+
+`postgres-store.js` exports `PostgresSiteBuilderStore` over the `packages/db` adapter port,
+persisting sites (with suspension state), taxonomies/content types/terms/pages/menus, entries with term links + revisions, audit and kill-switch history. Migration `0002_site_builder_pg_adapter.sql` adds the suspension columns and `sb_kill_switch_history` the 0001 schema lacked. `hydrate()` loads a snapshot at boot into the existing
+synchronous service; the write methods persist each record in the exact
+shapes the service produces. Honest scope: this is the durable layer
+beside the in-memory service, not yet a drop-in database-backed service —
+wiring every mutation through to these writes (and the service/BYPASSRLS
+connection for hydrate) is host/coordinator work. Tests
+(`tests/postgres-store.test.js`) run the real `packages/db` adapter over a
+recording fake pool; no live PostgreSQL has been exercised.

@@ -88,10 +88,19 @@ across currencies.
 
 Storage is an in-memory reference implementation; `migrations/` contains the
 matching PostgreSQL schema (up/down, same statuses/checks) but it has not
-been applied to a live database here. The parent app must wire HTTP routes,
+been applied to a live database here. `postgres-store.js`
+(`PostgresShopStore`, Wave 15 Dev1) is the durable layer beside the
+synchronous service over the `packages/db` adapter: `hydrate()` restores
+shops/products/orders/entitlements/refunds/ledger/audit and rebuilds
+checkout idempotency (fingerprint recomputed from stored items),
+paymentRef and refundRef indexes; write methods persist each record
+(license keys as hashes only). Wave 18 Dev3 wired write-through persistence into the live service (`server/money-content-write-through.js`): mutations resolve only after the diff is persisted, and a persistence failure rolls back with 503 `PERSISTENCE_FAILED`. Kill-switch history persists via migration 0002. Tests use a recording fake pool (`tests/postgres-store.test.js`, 6 tests),
+no live PostgreSQL claimed. The parent app must wire HTTP routes,
 authentication and ops roles (`actorId`/`buyerId`/`isOps` are inputs, not
 proof of identity), real gateway payment verification before
 `confirmPayment`, real payout/refund execution (ledger rows are accounting,
 not money movement), asset hosting/signed download links for `assetRef`,
 tax/invoicing, and notifications. Nothing here claims collected payment,
 paid-out sellers, or a live storefront.
+
+HTTP is wired (Wave 12 Dev3): `routes.js` (37 routes under `/api/v1/shop`) mounted by `server/marketplace-wiring.js`; actor/buyer/seller come from the session only, moderation is `platform.content.moderate`, refund/dispute money is `platform.billing.refund`, and paid orders confirm only through host-injected `shopDeps.verifyPayment` (none configured = 503, order stays `pending_payment`). Proven in `server/tests/marketplace-wiring.test.js`.
