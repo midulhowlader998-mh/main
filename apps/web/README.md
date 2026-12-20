@@ -122,8 +122,13 @@ changed version unchecks consent and asks again, a failed read sends
 nothing and shows the server error with retry, and a current version
 missing from the server's accepted list keeps the mismatch warning
 and blocks consent. `#/ops/kill-switch` (linked from the signed-in
-dashboard) is the platform-ops admin page for identity, tenant,
-community, earning, ai and developer: the gate is the server's
+dashboard) is the platform-ops admin page for all fifteen
+snapshot-GET modules (Wave 25 added sso, site-builder, ads,
+automation, analytics, files, audit, domains, language; infra
+modules send the boolean as `value`, the rest as `enabled` —
+verified per wiring handler; POST-only switches miniapps/search/
+reputation have no snapshot and stay absent rather than faked):
+the gate is the server's
 effective platform permissions — no `platform.audit.read` means
 snapshots are not even fetched and no state/control is shown,
 audit-read alone is view-only, and `platform.kill_switch.toggle`
@@ -131,10 +136,24 @@ offers one reason-mandatory form per flag the server reported
 (reason required for every change; server refusals verbatim, flag
 never flipped locally, state re-read after a 2xx). Proven in
 `tests/real-api-e2e.test.js` against the real wired API: member
-refused 403 with no control, super-admin reads all six snapshots,
+refused 403 with no control, super-admin reads all fifteen snapshots,
 reason-less disable refused, freezing identity `registration` makes
 a real registration fail 503 `MODULE_DISABLED`, community toggles
-the same way, restore re-opens registration.
+the same way, files (`value`) and analytics (`enabled`) flip and
+restore (wrong-field toggle refused), restore re-opens registration.
+
+**Tenant member management (Wave 25 Dev4, `src/tenant-members.js`
+on `#/tenants`):** scoped to the session's bound tenant context —
+the tenant id travels only in the route path, never in a body.
+Member list + pending invites show the server's answer or refusal
+verbatim per section; invite (accountId + role, owner/admin only)
+creates a pending invite, no membership until the invited account
+accepts itself; accept/decline work by invite id (the server has
+no my-invites list, and the page says so); revoke, role change,
+remove and self-leave all surface server refusals verbatim
+(`LAST_OWNER`, `ESCALATION_BLOCKED`, `PERMISSION_DENIED`,
+`INVITE_NOT_FOUND`/`INVITE_INVALID`). Proven end to end in
+`tests/real-api-e2e.test.js` against the real wired API.
 
 **All-modules navigation (Wave 14 Dev3):** the dashboard (signed in),
 header/bottom nav and `#/modules` link **every** API module

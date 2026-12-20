@@ -42,6 +42,9 @@ import {
   validateTopup, validateWalletOpen,
 } from "./pages.js";
 import { t } from "./i18n.js";
+import {
+  validateInviteRespond, validateMemberInvite, validateMemberRole,
+} from "./tenant-members.js";
 import { REMAINING_FORMS, validateRemainingForm } from "./remaining-pages.js";
 import {
   validateDestinationRegister, validateDestinationReject,
@@ -256,7 +259,14 @@ async function loadPage(name, { force = false } = {}) {
       ...(signedIn ? [["myGroups", () => api.communityMyGroups()]] : []),
       ...(prev.groupId ? [["posts", () => api.communityPosts(prev.groupId)],
         ["questions", () => api.communityQuestions(prev.groupId)]] : [])],
-    tenants: [["tenants", () => api.tenants()]],
+    // Wave 25: member management is scoped to the bound tenant
+    // context; without one only the tenant list (and the invite
+    // respond form, which needs no context) is offered.
+    tenants: [["tenants", () => api.tenants()],
+      ...(auth.me?.tenantId
+        ? [["members", () => api.tenantMembers(auth.me.tenantId)],
+           ["invites", () => api.tenantInvites(auth.me.tenantId)]]
+        : [])],
     institution: [["summary", () => api.institutionSummary()],
       ["classes", () => api.institutionClasses()],
       ["subjects", () => api.institutionSubjects()],
@@ -527,7 +537,7 @@ async function submitPageForm(kind, formEl, submitter = null) {
     paint();
     try {
       await api.killSwitchToggle(mod.path,
-        { flag, enabled, reason: values.reason });
+        { flag, enabled, reason: values.reason, field: mod.field });
     } catch (err) {
       // Server refusal verbatim; the flag is not flipped locally.
       killSwitchState = { ...killSwitchState, busy: null,
@@ -728,6 +738,39 @@ async function submitPageForm(kind, formEl, submitter = null) {
     if (Object.keys(errors).length) { invalid("tenants", Object.values(errors)[0]); return; }
     await tenantBoundAction("tenant-create",
       () => api.tenantCreate({ ...values, locale }), "tenants.created");
+    return;
+  }
+  // Wave 25 tenant members: the tenant id comes only from the
+  // session's bound context (auth.me.tenantId) into the route path;
+  // it is never read from the form and never sent in a body.
+  if (kind === "tenant-member-invite" || kind === "tenant-member-role") {
+    const tenantId = auth.me?.tenantId;
+    if (!tenantId) { invalid("tenants", "members.pickFirst"); return; }
+    if (kind === "tenant-member-invite") {
+      const { values, errors } = validateMemberInvite(raw);
+      if (Object.keys(errors).length) { invalid("tenants", Object.values(errors)[0]); return; }
+      await pageAction("tenants", "member-invite",
+        () => api.tenantInviteMember(tenantId, values), "members.invited");
+    } else {
+      const accountId = formEl.dataset.accountId;
+      const { values, errors } = validateMemberRole(raw);
+      if (!accountId || Object.keys(errors).length) {
+        invalid("tenants", Object.values(errors)[0] ?? "members.accountId"); return;
+      }
+      await pageAction("tenants", `member-role:${accountId}`,
+        () => api.tenantChangeMemberRole(tenantId, accountId, values.role),
+        "members.roleChanged");
+    }
+    return;
+  }
+  if (kind === "tenant-invite-respond") {
+    const { values, errors } = validateInviteRespond(raw);
+    if (Object.keys(errors).length) { invalid("tenants", Object.values(errors)[0]); return; }
+    await pageAction("tenants", `invite-${values.intent}`,
+      () => (values.intent === "accept"
+        ? api.tenantAcceptInvite(values.inviteId)
+        : api.tenantDeclineInvite(values.inviteId)),
+      values.intent === "accept" ? "members.accepted" : "members.declined");
     return;
   }
   if (kind === "institution-onboard") {
@@ -1449,6 +1492,26 @@ root.addEventListener("click", (event) => {
   } else if (el.dataset.action === "submit-review") {
     void pageAction("tenants", `review:${el.dataset.id}`,
       () => api.tenantSubmitReview(el.dataset.id), "tenants.submitted");
+  } else if (el.dataset.action === "tenant-member-remove"
+      || el.dataset.action === "tenant-invite-revoke"
+      || el.dataset.action === "tenant-member-leave") {
+    // Bound-context tenant only; refusal (e.g. LAST_OWNER when the
+    // last owner tries to leave) is shown verbatim by pageAction.
+    const tenantId = auth.me?.tenantId;
+    if (!tenantId) return;
+    if (el.dataset.action === "tenant-member-remove") {
+      void pageAction("tenants", `member-remove:${el.dataset.id}`,
+        () => api.tenantRemoveMember(tenantId, el.dataset.id), "members.removed");
+    } else if (el.dataset.action === "tenant-invite-revoke") {
+      void pageAction("tenants", `invite-revoke:${el.dataset.id}`,
+        () => api.tenantRevokeInvite(tenantId, el.dataset.id), "members.revoked");
+    } else if (auth.me?.accountId) {
+      const accountId = auth.me.accountId;
+      void pageAction("tenants", "member-leave", async () => {
+        await api.tenantRemoveMember(tenantId, accountId);
+        await checkSession();
+      }, "members.left");
+    }
   } else if (el.dataset.action === "start-attempt") {
     const exam = (pageState.exam?.data?.exams ?? []).find((e) => e.id === el.dataset.id) ?? null;
     void pageAction("exam", `attempt:${el.dataset.id}`, async () => {

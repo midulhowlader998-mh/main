@@ -30,12 +30,18 @@
  *     action is recorded server-side and re-read. Wave 24: the web
  *     client carries no version literal — makeUser reads the version
  *     from GET /identity/terms exactly like the registration screen.
- *  5. Kill-switch admin (Wave 24): a member without platform
+ *  5. Kill-switch admin (Wave 24/25): a member without platform
  *     permission is refused by the server and offered no control; a
- *     host-bootstrapped super-admin reads all six module snapshots,
- *     freezes identity registration with a reason (new registration
- *     then really refused), a reason-less disable is refused, and
- *     re-enabling restores registration. */
+ *     host-bootstrapped super-admin reads all fifteen snapshot
+ *     modules, freezes identity registration with a reason (new
+ *     registration then really refused), a reason-less disable is
+ *     refused, infra `value`-field and growth `enabled`-field
+ *     toggles flip and restore, and re-enabling restores registration.
+ *  6. Tenant members (Wave 25): invite is pending-only, only the
+ *     invited account accepts/declines, revoke kills an invite,
+ *     role change + above-rank/self/last-owner refusals are the
+ *     server's own codes, a manager reads members but cannot manage,
+ *     and removal really removes. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
@@ -414,7 +420,7 @@ test("real API: kill-switch admin gate, freeze registration, reason required, re
       assert.ok(!memberHtml.includes('data-page-form="kill-switch-toggle"'),
         "member is offered no toggle control");
 
-      // Ops: gate answer + all six real snapshots.
+      // Ops: gate answer + all fifteen real snapshots.
       const opsPermissions = await ops.api.rbacEffective("platform");
       assert.ok(opsPermissions.permissions.includes("platform.audit.read"));
       assert.ok(opsPermissions.permissions.includes("platform.kill_switch.toggle"));
@@ -483,6 +489,39 @@ test("real API: kill-switch admin gate, freeze registration, reason required, re
       await ops.api.killSwitchToggle("/api/v1/community/kill-switch",
         { flag: "groupCreation", enabled: true, reason: "e2e restore" });
 
+      // Wave 25: infra modules read `value` (files), growth modules
+      // read `enabled` (analytics) — both flip for real and restore.
+      const filesMod = KILL_SWITCH_MODULES.find((m) => m.slug === "files");
+      assert.equal(filesMod.field, "value");
+      const filesOff = await ops.api.killSwitchToggle(filesMod.path,
+        { flag: "uploads", enabled: false, reason: "e2e files freeze",
+          field: filesMod.field });
+      assert.equal(filesOff.value, false);
+      assert.equal((await ops.api.killSwitchSnapshot(filesMod.path))
+        .flags.uploads, false, "infra value-field toggle landed");
+      const wrongField = await ops.api.killSwitchToggle(filesMod.path,
+        { flag: "uploads", enabled: true, reason: "e2e wrong field" })
+        .then(() => null, (err) => err);
+      assert.ok(wrongField?.status >= 400,
+        "enabled-field on an infra module is refused by the server");
+      assert.equal((await ops.api.killSwitchSnapshot(filesMod.path))
+        .flags.uploads, false, "refused toggle changed nothing");
+      await ops.api.killSwitchToggle(filesMod.path,
+        { flag: "uploads", enabled: true, reason: "e2e files restore",
+          field: filesMod.field });
+      assert.equal((await ops.api.killSwitchSnapshot(filesMod.path))
+        .flags.uploads, true);
+      const analyticsOff = await ops.api.killSwitchToggle(
+        "/api/v1/analytics/kill-switch",
+        { flag: "ingestion", enabled: false, reason: "e2e analytics freeze" });
+      assert.equal(analyticsOff.value, false);
+      assert.equal((await ops.api.killSwitchSnapshot(
+        "/api/v1/analytics/kill-switch")).flags.ingestion, false);
+      await ops.api.killSwitchToggle("/api/v1/analytics/kill-switch",
+        { flag: "ingestion", enabled: true, reason: "e2e analytics restore" });
+      assert.equal((await ops.api.killSwitchSnapshot(
+        "/api/v1/analytics/kill-switch")).flags.ingestion, true);
+
       // Restore identity registration; the blocked user can now register.
       const restored = await ops.api.killSwitchToggle(
         "/api/v1/identity/kill-switch",
@@ -492,5 +531,115 @@ test("real API: kill-switch admin gate, freeze registration, reason required, re
         .flags.registration, true);
       const after = await makeUser(base, "e2e_ks_blocked");
       assert.ok(after.accountId, "registration works again after restore");
+    });
+  });
+
+test("real API: tenant members invite/accept/decline/revoke/role/remove + refusals",
+  { timeout: 55_000 }, async () => {
+    await withRealApi(async ({ base }) => {
+      const owner = await makeUser(base, "e2e_tm_owner");
+      const joiner = await makeUser(base, "e2e_tm_joiner");
+      const decliner = await makeUser(base, "e2e_tm_decliner");
+      const revoked = await makeUser(base, "e2e_tm_revoked");
+      const tenant = await owner.api.tenantCreate({
+        slug: "e2e-members", kind: "school", displayName: "Members", locale: "bn",
+      });
+      const tid = tenant.id;
+      assert.ok(tid, "tenant created");
+      await owner.api.tenantSwitch(tid);
+
+      // Invite is pending-only: no membership until accept.
+      const invite = await owner.api.tenantInviteMember(tid,
+        { accountId: joiner.accountId, role: "member" });
+      assert.equal(invite.status, "pending");
+      let members = await owner.api.tenantMembers(tid);
+      assert.deepEqual(members.map((m) => m.accountId), [owner.accountId],
+        "invited account is not a member yet");
+      let invites = await owner.api.tenantInvites(tid);
+      assert.deepEqual(invites.map((i) => i.id), [invite.id],
+        "pending invite listed for the manager");
+
+      // Only the invited account may accept.
+      const wrong = await decliner.api.tenantAcceptInvite(invite.id)
+        .then(() => null, (err) => err);
+      assert.equal(wrong?.code, "INVITE_NOT_FOUND",
+        "another account cannot accept someone else's invite");
+      const accepted = await joiner.api.tenantAcceptInvite(invite.id);
+      assert.equal(accepted.role, "member");
+      assert.equal(accepted.tenantId, tid);
+      members = await owner.api.tenantMembers(tid);
+      assert.equal(members.length, 2, "accept really created the membership");
+      assert.equal((await owner.api.tenantInvites(tid)).length, 0,
+        "accepted invite leaves the pending list");
+
+      // Decline and revoke are real, and a revoked invite cannot accept.
+      const declineInvite = await owner.api.tenantInviteMember(tid,
+        { accountId: decliner.accountId, role: "viewer" });
+      assert.equal((await decliner.api.tenantDeclineInvite(declineInvite.id))
+        .declined, true);
+      const revokeInvite = await owner.api.tenantInviteMember(tid,
+        { accountId: revoked.accountId, role: "viewer" });
+      assert.equal((await owner.api.tenantRevokeInvite(tid, revokeInvite.id))
+        .revoked, true);
+      const lateAccept = await revoked.api.tenantAcceptInvite(revokeInvite.id)
+        .then(() => null, (err) => err);
+      assert.equal(lateAccept?.code, "INVITE_INVALID",
+        "revoked invite cannot be accepted");
+      assert.equal((await owner.api.tenantMembers(tid)).length, 2,
+        "decline/revoke created no membership");
+
+      // Role change lands; self-change and above-rank invite refused.
+      const promoted = await owner.api.tenantChangeMemberRole(
+        tid, joiner.accountId, "manager");
+      assert.equal(promoted.role, "manager");
+      assert.equal((await owner.api.tenantMembers(tid))
+        .find((m) => m.accountId === joiner.accountId).role, "manager");
+      const selfRole = await owner.api.tenantChangeMemberRole(
+        tid, owner.accountId, "admin").then(() => null, (err) => err);
+      assert.equal(selfRole?.code, "ESCALATION_BLOCKED",
+        "nobody changes their own role");
+      await joiner.api.tenantSwitch(tid);
+      const managerInvites = await joiner.api.tenantInvites(tid)
+        .then(() => null, (err) => err);
+      assert.equal(managerInvites?.code, "PERMISSION_DENIED",
+        "manager cannot read pending invites");
+      assert.equal((await joiner.api.tenantMembers(tid)).length, 2,
+        "manager can read the member list");
+      const managerInvite = await joiner.api.tenantInviteMember(tid,
+        { accountId: decliner.accountId, role: "viewer" })
+        .then(() => null, (err) => err);
+      assert.equal(managerInvite?.code, "PERMISSION_DENIED",
+        "manager cannot invite");
+
+      // Last owner cannot leave; the refusal is the server's code.
+      const lastOwner = await owner.api.tenantRemoveMember(tid, owner.accountId)
+        .then(() => null, (err) => err);
+      assert.equal(lastOwner?.code, "LAST_OWNER",
+        "last owner removal refused verbatim");
+      assert.equal((await owner.api.tenantMembers(tid)).length, 2,
+        "refused removal changed nothing");
+
+      // Rendered page from real answers: owner controls, counted.
+      const ownerAuth = await authOf(owner);
+      const html = renderApp({ hash: "#/tenants", locale: "bn", auth: ownerAuth,
+        pageState: { tenants: ready({
+          tenants: await owner.api.tenants(),
+          members: await owner.api.tenantMembers(tid),
+          invites: await owner.api.tenantInvites(tid),
+        }) } });
+      assert.ok(html.includes(t("bn", "members.title")));
+      assert.equal((html.match(/data-page-form="tenant-member-role"/g) ?? []).length, 2,
+        "one role form per real member");
+      assert.ok(html.includes('data-page-form="tenant-member-invite"'));
+      assert.ok(html.includes('data-page-form="tenant-invite-respond"'));
+      assert.equal((html.match(/data-action="lang"/g) ?? []).length, 1,
+        "exactly one toggle");
+
+      // Removal really removes.
+      assert.equal((await owner.api.tenantRemoveMember(tid, joiner.accountId))
+        .removed, true);
+      members = await owner.api.tenantMembers(tid);
+      assert.deepEqual(members.map((m) => m.accountId), [owner.accountId],
+        "removed member is gone from the server list");
     });
   });

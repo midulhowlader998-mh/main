@@ -17,6 +17,7 @@ import { normalizeLocale, t } from "./i18n.js";
 import { escapeHtml } from "./register.js";
 import { REMAINING_PAGE_NAMES, renderRemainingPage } from "./remaining-pages.js";
 import { renderPayoutDestinations, renderSecurityPage } from "./security-pages.js";
+import { renderTenantMembers } from "./tenant-members.js";
 
 export const PAGE_NAMES = Object.freeze([
   "learning", "wallet", "security", "shop", "community",
@@ -436,7 +437,8 @@ function tenantsPage(locale, state, auth) {
       `<option value="${k}">${escapeHtml(k)}</option>`).join("")}</select></div>
     <button type="submit" class="btn btn-primary"${busyAttr(state, "tenant-create")}>${escapeHtml(t(locale, "tenants.create"))}</button>
   </form></section>`;
-  return pageShell(locale, "tenants", state, auth, noContext + list + create);
+  return pageShell(locale, "tenants", state, auth,
+    noContext + list + renderTenantMembers(locale, state, auth) + create);
 }
 
 /* ---- Wave 16: institution -------------------------------------------- */

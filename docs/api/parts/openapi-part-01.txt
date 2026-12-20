@@ -3,7 +3,7 @@
   "info": {
     "title": "MAIN API",
     "version": "1.0.0",
-    "description": "Generated from the live route table (router.list()) by apps/api/src/server/openapi.js — do not hand-edit; regenerate with `npm run openapi:generate` and verify with `npm run openapi:check`. Every response uses the envelope { data, requestId } on success and { error: { code, message: { en, bn }, details? }, requestId } on error. Core routes (auth, tenant create/context, wallet account/balance/top-up/payout/points and payout destinations, billing checkout/payment-intent/subscription/invoices, payments charge/refund/webhook, institution onboarding, exam attempt start/submit, fees invoices/collections) carry real body schemas read from the handlers (x-schema-status: documented); every other operation is envelope-only — the route table does not carry body schemas, so none are invented. Authentication is the session cookie only (no bearer tokens in the wired app); cookie-authenticated writes must also send the x-csrf-token header. x-permission is the exact gate the server enforces: \"public\" needs no session, \"public:signature-verified\" is a webhook whose handler verifies the provider signature, \"authenticated\" needs any verified session, and a dotted code additionally needs that RBAC grant (deny-by-default)."
+    "description": "Generated from the live route table (router.list()) by apps/api/src/server/openapi.js — do not hand-edit; regenerate with `npm run openapi:generate` and verify with `npm run openapi:check`. Every response uses the envelope { data, requestId } on success and { error: { code, message: { en, bn }, details? }, requestId } on error. Core routes (auth, tenant create/context, wallet account/balance/top-up/payout/points and payout destinations, billing checkout/payment-intent/subscription/invoices, payments charge/refund/webhook, institution onboarding, exam attempt start/submit, fees invoices/collections, community, chat, support, notifications, and the learning/courses/books/shop core catalog, authoring, enrolment, reading and checkout routes) carry real body schemas read from the handlers (x-schema-status: documented); every other operation is envelope-only — the route table does not carry body schemas, so none are invented. Authentication is the session cookie only (no bearer tokens in the wired app); cookie-authenticated writes must also send the x-csrf-token header. x-permission is the exact gate the server enforces: \"public\" needs no session, \"public:signature-verified\" is a webhook whose handler verifies the provider signature, \"authenticated\" needs any verified session, and a dotted code additionally needs that RBAC grant (deny-by-default)."
   },
   "servers": [
     {
@@ -7198,7 +7198,7 @@
         },
         "responses": {
           "202": {
-            "description": "Registration accepted; account is pending email verification.",
+            "description": "Registration accepted; account is pending email verification. terms names the consent presented: while the effective version is a placeholder it is placeholder-consent with contentHash null, never consent to published legal text (SEC-36).",
             "content": {
               "application/json": {
                 "schema": {
@@ -7213,7 +7213,8 @@
                       "required": [
                         "accepted",
                         "emailVerified",
-                        "verificationDelivery"
+                        "verificationDelivery",
+                        "terms"
                       ],
                       "properties": {
                         "accepted": {
@@ -7231,6 +7232,42 @@
                             "accepted"
                           ],
                           "description": "Honest mail state: \"queued\" only when a real mailer accepted the verification mail; never a fabricated success."
+                        },
+                        "terms": {
+                          "type": "object",
+                          "required": [
+                            "version",
+                            "placeholder",
+                            "consentKind",
+                            "contentHash"
+                          ],
+                          "properties": {
+                            "version": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 64
+                            },
+                            "placeholder": {
+                              "type": "boolean"
+                            },
+                            "consentKind": {
+                              "type": "string",
+                              "enum": [
+                                "placeholder-consent",
+                                "terms-consent"
+                              ],
+                              "description": "\"placeholder-consent\" while no approved legal text is published for the version; \"terms-consent\" only for a hash-pinned published version."
+                            },
+                            "contentHash": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "pattern": "^sha256:[0-9a-f]{64}$",
+                              "description": "SHA-256 pin of the consented text; null while placeholder."
+                            }
+                          },
+                          "additionalProperties": false
                         }
                       },
                       "additionalProperties": false
@@ -11345,74 +11382,3 @@
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/offerings/{id}/slots/generate": {
-      "post": {
-        "operationId": "booking_post_api_v1_booking_offerings_by_id_slots_generate",
-        "summary": "POST /api/v1/booking/offerings/:id/slots/generate",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/slots/{id}": {
-      "get": {
-        "operationId": "booking_get_api_v1_booking_slots_by_id",
-        "summary": "GET /api/v1/booking/slots/:id",
-        "description": "Public: no session required.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "public",

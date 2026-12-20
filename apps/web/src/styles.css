@@ -235,3 +235,8 @@ h3 { font-size: 19px; margin: 0 0 8px; }
 .ks-form { max-width: none; margin: 12px 0 0; }
 .ks-form .btn { min-height: 48px; }
 .ks-history { overflow-wrap: anywhere; margin-top: 10px; }
+
+/* Wave 25: tenant member cards — mobile-first, ids wrap, 48px targets. */
+.member-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0; overflow-wrap: anywhere; }
+.member-form { max-width: none; margin: 12px 0 0; }
+.member-form .btn, .member-card .btn { min-height: 48px; }

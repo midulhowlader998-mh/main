@@ -1,4 +1,4 @@
-/** Wave 24 Dev4: platform kill-switch admin page (#/ops/kill-switch).
+/** Wave 24/25 Dev4: platform kill-switch admin page (#/ops/kill-switch).
  * Gate honesty is the contract: state and controls follow only the
  * server's effective platform permissions — no permission means no
  * state and no control, audit.read alone means view without controls,
@@ -54,13 +54,24 @@ test("route + i18n parity: #/ops/kill-switch, ks keys both locales, one toggle",
     assert.ok(DICT.bn[key]?.length > 0, `bn ${key}`);
     assert.ok(DICT.en[key]?.length > 0, `en ${key}`);
   }
-  assert.equal(KILL_SWITCH_MODULES.length, 6, "identity + five more modules");
+  // Wave 25: every snapshot-GET module (15). POST-only switches
+  // (miniapps/search/reputation) have no snapshot and stay absent.
+  assert.equal(KILL_SWITCH_MODULES.length, 15, "all snapshot modules");
   assert.equal(KILL_SWITCH_MODULES[0].slug, "identity");
   assert.deepEqual(KILL_SWITCH_MODULES.map((m) => m.path), [
     "/api/v1/identity/kill-switch", "/api/v1/tenants/kill-switch",
-    "/api/v1/community/kill-switch", "/api/v1/earning/kill-switch",
-    "/api/v1/ai/kill-switch", "/api/v1/developer/kill-switch",
+    "/api/v1/sso/kill-switch", "/api/v1/community/kill-switch",
+    "/api/v1/earning/kill-switch", "/api/v1/ai/kill-switch",
+    "/api/v1/developer/kill-switch", "/api/v1/site-builder/kill-switch",
+    "/api/v1/ads/kill-switch", "/api/v1/automation/kill-switch",
+    "/api/v1/analytics/kill-switch", "/api/v1/files/kill-switch",
+    "/api/v1/audit/kill-switch", "/api/v1/domains/kill-switch",
+    "/api/v1/language/kill-switch",
   ]);
+  // infra-wiring reads `value`; the other eleven read `enabled`.
+  assert.deepEqual(KILL_SWITCH_MODULES.filter((m) => m.field === "value")
+    .map((m) => m.slug), ["files", "audit", "domains", "language"]);
+  assert.equal(KILL_SWITCH_MODULES.filter((m) => m.field === "enabled").length, 11);
   for (const locale of LOCALES) {
     const html = render(locale, AUTHED, readyState(TOGGLE));
     assert.ok(html.includes(t(locale, "ks.title")), locale);
@@ -126,12 +137,12 @@ test("toggle forms: per server flag, reason mandatory, escaped, busy + errors", 
       actionError: { message: "refused <i>by</i> server", code: "PERMISSION_DENIED" },
     }));
     const forms = html.match(/data-page-form="kill-switch-toggle"/g) ?? [];
-    assert.equal(forms.length, 12, "6 modules x 2 server-reported flags");
+    assert.equal(forms.length, 30, "15 modules x 2 server-reported flags");
     assert.match(html, /data-module="identity" data-flag="module"\s+data-enabled="false"/,
       "on flag offers turn-off");
     assert.match(html, /data-module="identity" data-flag="registration"\s+data-enabled="true"/,
       "off flag offers turn-on");
-    assert.equal((html.match(/name="reason"[^>]*required/g) ?? []).length, 12,
+    assert.equal((html.match(/name="reason"[^>]*required/g) ?? []).length, 30,
       "every form demands a reason");
     assert.ok(html.includes(t(locale, "ks.reason")));
     assert.ok(html.includes(t(locale, "ks.disable")));
@@ -185,6 +196,14 @@ test("api client: snapshot/toggle paths, CSRF write, path guard, bad shape", asy
     { flag: "creation", enabled: false, reason: "freeze" });
   assert.equal(calls[1].opts.headers["x-csrf-token"], "csrf-9",
     "toggle is a CSRF-protected cookie write");
+  // Wave 25: infra modules send `value`, never `enabled`.
+  await api.killSwitchToggle("/api/v1/files/kill-switch",
+    { flag: "uploads", enabled: false, reason: "freeze", field: "value" });
+  assert.deepEqual(JSON.parse(calls.at(-1).opts.body),
+    { flag: "uploads", value: false, reason: "freeze" });
+  await assert.rejects(() => api.killSwitchToggle("/api/v1/files/kill-switch",
+    { flag: "uploads", enabled: false, reason: "x", field: "tenantId" }),
+    TypeError, "only enabled/value may be sent");
   await assert.rejects(() => api.killSwitchSnapshot("/api/v1/identity/profile"),
     TypeError, "non-kill-switch path refused client-side");
   await assert.rejects(() => api.killSwitchToggle("https://evil.example/kill-switch",

@@ -1,0 +1,191 @@
+/** Wave 25 Dev4: tenant member management on #/tenants.
+ * Pure render like pages.js; main.js fetches the real server answers
+ * into pageState.tenants.data.{members,invites} (+ per-section errors)
+ * and owns every action.
+ *
+ * Server contract (apps/api tenant routes.ts/service.ts, verified):
+ *  - GET    /tenants/:id/members            members:read (owner/admin/manager)
+ *      -> { members: [{ accountId, role, joinedAt }] }
+ *  - POST   /tenants/:id/members            members:manage (owner/admin)
+ *      body { accountId, role } -> 202 invite view; NO membership
+ *      exists until the invited account accepts for itself.
+ *  - GET    /tenants/:id/invites            members:manage
+ *      -> { invites: [{ id, tenantId, accountId, role, status,
+ *                       expiresAt, createdAt }] } (pending only)
+ *  - POST   /tenants/invites/:inviteId/accept   invited account only
+ *  - POST   /tenants/invites/:inviteId/decline  invited account only
+ *  - DELETE /tenants/:id/invites/:inviteId  members:manage (revoke)
+ *  - PATCH  /tenants/:id/members/:accountId/role  roles:manage
+ *      body { role }; self-change and above-rank grants are refused
+ *      (ESCALATION_BLOCKED), demoting the last owner is LAST_OWNER.
+ *  - DELETE /tenants/:id/members/:accountId members:manage, or self
+ *      (leave); removing the last owner is LAST_OWNER.
+ * There is NO "my invites" list endpoint: accept/decline work by
+ * invite id, which the inviter can read in the pending list above.
+ * The page says so instead of inventing an inbox.
+ *
+ * Honesty rules:
+ *  - Management is scoped to the session's bound tenant context
+ *    (auth.me.tenantId, server-revalidated). The tenant id travels
+ *    only in the route path, never in a request body.
+ *  - Manage controls are offered only when the server's own tenant
+ *    list reports this account as owner/admin of the bound tenant.
+ *    The list sections are still fetched for every bound member, so
+ *    a manager/member/viewer sees the server's real answer or its
+ *    refusal verbatim — never a client-invented empty list.
+ *  - Every server string (account ids, roles, invite ids, errors)
+ *    is escaped, including data-* attributes. */
+import { normalizeLocale, t } from "./i18n.js";
+import { escapeHtml } from "./register.js";
+
+/** Server role enum (tenant types.ts TenantRole); the server
+ * re-validates and refuses above-rank grants verbatim. */
+export const TENANT_ROLES = Object.freeze(
+  ["owner", "admin", "manager", "member", "viewer"]);
+
+export function validateMemberInvite(input = {}) {
+  const accountId = String(input.accountId ?? "").trim();
+  const role = String(input.role ?? "");
+  const errors = {};
+  if (!accountId || accountId.length > 200) errors.accountId = "members.accountId";
+  if (!TENANT_ROLES.includes(role)) errors.role = "members.roleLabel";
+  return { values: { accountId, role }, errors };
+}
+export function validateMemberRole(input = {}) {
+  const role = String(input.role ?? "");
+  return TENANT_ROLES.includes(role)
+    ? { values: { role }, errors: {} }
+    : { values: { role }, errors: { role: "members.roleLabel" } };
+}
+export function validateInviteRespond(input = {}) {
+  const inviteId = String(input.inviteId ?? "").trim();
+  const intent = String(input.intent ?? "");
+  const errors = {};
+  if (!inviteId || inviteId.length > 200) errors.inviteId = "members.inviteId";
+  if (intent !== "accept" && intent !== "decline") errors.intent = "members.inviteId";
+  return { values: { inviteId, intent }, errors };
+}
+
+const busyAttr = (state, key) =>
+  (state?.busy === key ? ' disabled aria-busy="true"' : "");
+
+function sectionError(locale, error) {
+  if (!error?.message) return "";
+  const code = error.code ? ` (<code>${escapeHtml(error.code)}</code>)` : "";
+  return `<div class="alert alert-error" role="alert"><p>${escapeHtml(t(locale, "page.sectionError"))} ${escapeHtml(error.message)}${code}</p></div>`;
+}
+
+/** One fetched section: checking / its own server error / empty / items. */
+function fetched(locale, state, key, emptyKey, renderItems) {
+  const data = state?.data?.[key];
+  const error = state?.errors?.[key];
+  if (error) return sectionError(locale, error);
+  if (!state || state.status === "unknown" || state.status === "checking"
+      || !Array.isArray(data)) {
+    return `<div class="empty-state" role="status" aria-busy="true"><p>${escapeHtml(t(locale, "page.checking"))}</p></div>`;
+  }
+  if (data.length === 0) {
+    return `<div class="empty-state" role="status"><p>${escapeHtml(t(locale, emptyKey))}</p></div>`;
+  }
+  return renderItems(data);
+}
+
+function roleOptions(locale, selected) {
+  return TENANT_ROLES.map((role) =>
+    `<option value="${role}"${role === selected ? " selected" : ""}>${escapeHtml(role)}</option>`).join("");
+}
+
+function memberRow(locale, state, member, index, { canManage, isSelf }) {
+  const accountId = String(member?.accountId ?? "");
+  const head = `<p class="member-head"><code>${escapeHtml(accountId || "—")}</code>
+    <span class="state-badge">${escapeHtml(member?.role ?? "—")}</span>
+    ${isSelf ? `<span class="state-badge">${escapeHtml(t(locale, "members.you"))}</span>` : ""}</p>
+    <p class="muted">${escapeHtml(t(locale, "members.joined"))}: ${escapeHtml(member?.joinedAt ?? "—")}</p>`;
+  if (!canManage) return `<li class="card member-card">${head}</li>`;
+  const roleId = `member-role-${index}`;
+  return `<li class="card member-card">${head}
+    <form class="page-form member-form" data-page-form="tenant-member-role"
+      data-account-id="${escapeHtml(accountId)}">
+      <div class="field"><label for="${roleId}">${escapeHtml(t(locale, "members.roleLabel"))}</label>
+      <select id="${roleId}" name="role">${roleOptions(locale, member?.role)}</select></div>
+      <button type="submit" class="btn"${busyAttr(state, `member-role:${accountId}`)}>${escapeHtml(t(locale, "members.changeRole"))}</button>
+    </form>
+    ${isSelf ? "" : `<p class="cta-row"><button type="button" class="btn"
+      data-action="tenant-member-remove" data-id="${escapeHtml(accountId)}"${busyAttr(state, `member-remove:${accountId}`)}>${escapeHtml(t(locale, "members.remove"))}</button></p>`}
+  </li>`;
+}
+
+function inviteRow(locale, state, invite, canManage) {
+  const id = String(invite?.id ?? "");
+  return `<li class="card member-card">
+    <p class="member-head"><code>${escapeHtml(String(invite?.accountId ?? "—"))}</code>
+    <span class="state-badge">${escapeHtml(invite?.role ?? "—")}</span>
+    <span class="state-badge">${escapeHtml(invite?.status ?? "—")}</span></p>
+    <p class="muted">${escapeHtml(t(locale, "members.inviteId"))}: <code>${escapeHtml(id || "—")}</code> ·
+    ${escapeHtml(t(locale, "members.inviteExpires"))}: ${escapeHtml(invite?.expiresAt ?? "—")}</p>
+    ${canManage ? `<p class="cta-row"><button type="button" class="btn"
+      data-action="tenant-invite-revoke" data-id="${escapeHtml(id)}"${busyAttr(state, `invite-revoke:${id}`)}>${escapeHtml(t(locale, "members.revoke"))}</button></p>` : ""}
+  </li>`;
+}
+
+/** Member management for the bound tenant + invite respond form.
+ * `auth` must already be authenticated (tenantsPage gates that). */
+export function renderTenantMembers(locale, state, auth) {
+  const loc = normalizeLocale(locale);
+  const currentId = auth?.me?.tenantId ?? null;
+  const myAccountId = auth?.me?.accountId ?? null;
+  const tenants = Array.isArray(state?.data?.tenants) ? state.data.tenants : null;
+  const current = currentId && tenants
+    ? tenants.find((tn) => tn?.id === currentId) ?? null : null;
+  const canManage = current?.role === "owner" || current?.role === "admin";
+
+  const respond = `<section class="page-section" aria-label="${escapeHtml(t(loc, "members.respondTitle"))}">
+  <h2>${escapeHtml(t(loc, "members.respondTitle"))}</h2>
+  <p class="muted">${escapeHtml(t(loc, "members.respondLead"))}</p>
+  <form class="page-form" data-page-form="tenant-invite-respond">
+    <div class="field"><label for="invite-respond-id">${escapeHtml(t(loc, "members.inviteId"))}</label>
+    <input id="invite-respond-id" name="inviteId" maxlength="200" required autocomplete="off"></div>
+    <p class="cta-row">
+      <button type="submit" class="btn btn-primary" name="intent" value="accept"${busyAttr(state, "invite-accept")}>${escapeHtml(t(loc, "members.accept"))}</button>
+      <button type="submit" class="btn" name="intent" value="decline"${busyAttr(state, "invite-decline")}>${escapeHtml(t(loc, "members.decline"))}</button>
+    </p>
+  </form>
+</section>`;
+
+  if (!currentId) {
+    return `<section class="page-section" aria-label="${escapeHtml(t(loc, "members.title"))}">
+  <h2>${escapeHtml(t(loc, "members.title"))}</h2>
+  <div class="alert alert-notice" role="status"><p>${escapeHtml(t(loc, "members.pickFirst"))}</p></div>
+</section>${respond}`;
+  }
+
+  const members = fetched(loc, state, "members", "members.none", (items) =>
+    `<ul class="page-list">${items.map((member, i) => memberRow(loc, state, member, i,
+      { canManage, isSelf: myAccountId !== null && member?.accountId === myAccountId })).join("")}</ul>`);
+  const invites = fetched(loc, state, "invites", "members.invitesNone", (items) =>
+    `<ul class="page-list">${items.map((invite) =>
+      inviteRow(loc, state, invite, canManage)).join("")}</ul>`);
+  const inviteForm = canManage ? `<form class="page-form" data-page-form="tenant-member-invite">
+    <div class="field"><label for="member-invite-account">${escapeHtml(t(loc, "members.accountId"))}</label>
+    <input id="member-invite-account" name="accountId" maxlength="200" required autocomplete="off"
+      aria-describedby="member-invite-hint">
+    <p class="hint" id="member-invite-hint">${escapeHtml(t(loc, "members.accountIdHint"))}</p></div>
+    <div class="field"><label for="member-invite-role">${escapeHtml(t(loc, "members.roleLabel"))}</label>
+    <select id="member-invite-role" name="role">${roleOptions(loc, "member")}</select></div>
+    <button type="submit" class="btn btn-primary"${busyAttr(state, "member-invite")}>${escapeHtml(t(loc, "members.invite"))}</button>
+  </form>` : (current
+    ? `<div class="alert alert-notice" role="status"><p>${escapeHtml(t(loc, "members.manageNote"))}</p></div>`
+    : "");
+
+  return `<section class="page-section" aria-label="${escapeHtml(t(loc, "members.title"))}">
+  <h2>${escapeHtml(t(loc, "members.title"))}</h2>
+  <p class="muted">${escapeHtml(t(loc, "members.lead"))}</p>
+  <h3>${escapeHtml(t(loc, "members.list"))}</h3>
+  ${members}
+  <p class="cta-row"><button type="button" class="btn" data-action="tenant-member-leave"${busyAttr(state, "member-leave")}>${escapeHtml(t(loc, "members.leave"))}</button></p>
+  <h3>${escapeHtml(t(loc, "members.inviteTitle"))}</h3>
+  ${inviteForm}
+  <h3>${escapeHtml(t(loc, "members.invitesTitle"))}</h3>
+  ${invites}
+</section>${respond}`;
+}

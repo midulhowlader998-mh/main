@@ -15,7 +15,10 @@
 import { normalizeLocale, languageToggle, t } from "./i18n.js";
 import { MODULES, moduleBody, moduleBySlug, moduleState, moduleTitle } from "./modules.js";
 import { TABS, guardRoute } from "./navigation.js";
-import { errorText, TENANT_KINDS } from "./api-client.js";
+import { errorText, TENANT_KINDS, TENANT_ROLES } from "./api-client.js";
+import {
+  MEMBERS_UNKNOWN, TENANT_ROLE_RANK, canManageMembers,
+} from "./tenant-members.js";
 import { canOpsReviewDestination } from "./payout.js";
 import { TERMS_UNKNOWN } from "./terms.js";
 import {
@@ -272,6 +275,7 @@ export function profileScreen({ locale, session, profile = null, error = null, p
     error: error ? errorText(loc, error) : null,
     actions: session?.status === "signedIn" ? [
       { id: "tenants", label: t(loc, "home.ctaTenants"), route: { name: "tenants", params: {} } },
+      { id: "tenant-members", label: t(loc, "member.title"), route: { name: "tenant-members", params: {} } },
       { id: "security", label: t(loc, "security.title"), route: { name: "security", params: {} } },
       { id: "payout-destinations", label: t(loc, "payout.title"), route: { name: "payout-destinations", params: {} } },
       { id: "terms", label: t(loc, "terms.title"), route: { name: "terms", params: {} } },
@@ -332,6 +336,7 @@ export function screenForRoute(route, context) {
     "reset": recoveryScreen, "notifications": notificationsScreen,
     "profile": profileScreen, "settings": settingsScreen, "not-found": notFoundScreen,
     "tenants": tenantPickerScreen, "tenant-create": tenantCreateScreen,
+    "tenant-members": tenantMembersScreen,
     "learning": learningScreen, "security": securityScreen,
     "payout-destinations": payoutDestinationsScreen,
     "terms": termsScreen, "login-mfa": loginMfaScreen,
@@ -470,6 +475,148 @@ export function tenantCreateScreen({
       : null,
   } : null;
   return screen;
+}
+
+/** Member management from tenant-members.js state (Wave 25).
+ * Rows are the server's verbatim (accountId + role + joinedAt —
+ * no invented names). Manage controls render only for owner/
+ * admin and never above the viewer's own rank or on the viewer
+ * themself (self gets leave instead); the server still gates
+ * every write and its refusal is shown verbatim. The my-invite
+ * section is always present for a signed-in user: the server
+ * has no my-invites list, so an inviteId is entered/handed in
+ * and nothing about it is claimed until accept/decline answers. */
+export function tenantMembersScreen({
+  locale, session, membersState, fieldErrors = {},
+}) {
+  const loc = normalizeLocale(locale);
+  const state = membersState ?? MEMBERS_UNKNOWN;
+  const errors = { ...(state.fieldErrors ?? {}), ...fieldErrors };
+  const fieldError = (name) => errors[name] ? t(loc, errors[name]) : null;
+  const manage = canManageMembers(state.myRole);
+  const myRank = TENANT_ROLE_RANK[state.myRole] ?? -1;
+  const roleLabel = (role) => TENANT_ROLES.includes(role)
+    ? t(loc, TENANT_ROLE_KEYS[role]) : role;
+  const grantableRoles = TENANT_ROLES
+    .filter((role) => TENANT_ROLE_RANK[role] <= myRank)
+    .map((role) => ({ id: role, label: roleLabel(role) }));
+  const busy = state.phase === "busy" || state.phase === "loading";
+
+  const items = (state.members ?? []).map((member) => {
+    const isYou = Boolean(state.myAccountId)
+      && member.accountId === state.myAccountId;
+    const manageable = manage && !isYou
+      && TENANT_ROLE_RANK[member.role] <= myRank;
+    return {
+      accountId: member.accountId,
+      role: member.role,
+      roleLabel: roleLabel(member.role),
+      joinedAt: member.joinedAt,
+      joinedLabel: t(loc, "member.joined"),
+      isYou,
+      youLabel: isYou ? t(loc, "member.you") : null,
+      roleOptions: manageable
+        ? grantableRoles.filter((r) => r.id !== member.role)
+          .map((r) => ({ ...r, accountId: member.accountId,
+            label: `${t(loc, "member.roleChange")}: ${r.label}`,
+            busy }))
+        : [],
+      removeAction: manageable
+        ? { label: t(loc, "member.remove"),
+            accountId: member.accountId, busy }
+        : null,
+      leaveAction: isYou
+        ? { label: t(loc, "member.leave"),
+            accountId: member.accountId, busy }
+        : null,
+    };
+  });
+
+  const inviteItems = (state.invites ?? []).map((invite) => ({
+    id: invite.id,
+    accountId: invite.accountId,
+    role: invite.role,
+    roleLabel: roleLabel(invite.role),
+    status: invite.status,
+    statusLabel: invite.status === "pending"
+      ? t(loc, "member.invitePending") : invite.status,
+    expiresAt: invite.expiresAt,
+    expiresLabel: t(loc, "member.inviteExpires"),
+    revokeAction: manage && invite.status === "pending"
+      ? { label: t(loc, "member.revoke"), inviteId: invite.id, busy }
+      : null,
+  }));
+
+  const myInvite = state.myInvite ?? null;
+  return {
+    name: "tenant-members",
+    header: header(loc),
+    tabs: tabBar(loc, "profile", session?.status),
+    title: t(loc, "member.title"),
+    lead: t(loc, "member.lead"),
+    state: state.phase,
+    tenantId: state.tenantId ?? null,
+    myRole: state.myRole ?? null,
+    myRoleLabel: state.myRole ? roleLabel(state.myRole) : null,
+    noTenant: state.phase === "no-tenant" ? noTenantState(loc) : null,
+    contextMismatchLabel: state.phase === "context-mismatch"
+      ? t(loc, "member.contextMismatch") : null,
+    pickAction: ["no-tenant", "context-mismatch"].includes(state.phase)
+      ? { label: t(loc, "noTenant.action"),
+          route: { name: "tenants", params: {} } }
+      : null,
+    forbiddenLabel: state.phase === "forbidden"
+      ? t(loc, "member.forbidden") : null,
+    loadingLabel: ["unknown", "loading"].includes(state.phase)
+      && state.members === null ? t(loc, "common.loading") : null,
+    readOnlyNotice: state.myRole === "manager"
+      && state.members !== null ? t(loc, "member.readOnlyNotice") : null,
+    items,
+    emptyLabel: state.members !== null && items.length === 0
+      ? t(loc, "member.empty") : null,
+    invitesTitle: manage ? t(loc, "member.invitesTitle") : null,
+    inviteItems: manage ? inviteItems : [],
+    invitesEmptyLabel: manage && state.invites !== null
+      && inviteItems.length === 0 ? t(loc, "member.invitesEmpty") : null,
+    invitesError: state.invitesError
+      ? errorText(loc, state.invitesError) : null,
+    inviteForm: manage && state.members !== null ? {
+      title: t(loc, "member.inviteTitle"),
+      lead: t(loc, "member.inviteLead"),
+      fields: [
+        { name: "accountId", label: t(loc, "field.accountId"),
+          kind: "text", value: "", error: fieldError("accountId") },
+        { name: "role", label: t(loc, "field.memberRole"),
+          kind: "select", value: "", error: fieldError("role") },
+      ],
+      roleOptions: grantableRoles,
+      submit: { label: t(loc, "member.inviteSubmit"), busy },
+    } : null,
+    myInvite: {
+      title: t(loc, "member.myInviteTitle"),
+      lead: t(loc, "member.myInviteLead"),
+      field: { name: "inviteId", label: t(loc, "field.inviteId"),
+        kind: "text", value: myInvite?.inviteId ?? "",
+        error: fieldError("inviteId") },
+      status: myInvite?.status ?? null,
+      tenantId: myInvite?.tenantId ?? null,
+      role: myInvite?.role ?? null,
+      roleLabel: myInvite?.role ? roleLabel(myInvite.role) : null,
+      acceptAction: myInvite?.status !== "accepted"
+          && myInvite?.status !== "declined"
+        ? { label: t(loc, "member.accept"), busy } : null,
+      declineAction: myInvite?.status !== "accepted"
+          && myInvite?.status !== "declined"
+        ? { label: t(loc, "member.decline"), busy } : null,
+      pickAction: myInvite?.status === "accepted"
+        ? { label: t(loc, "noTenant.action"),
+            route: { name: "tenants", params: {} } }
+        : null,
+    },
+    notice: state.notice ? t(loc, state.notice) : null,
+    error: state.error ? errorText(loc, state.error) : null,
+    retryLabel: state.phase === "error" ? t(loc, "common.retry") : null,
+  };
 }
 
 /** Learning from loadLearning() result; tenant-less is the honest

@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { loadMigrations, runMigrations, rollbackMigrations } from "./migrations.js";
@@ -38,13 +38,19 @@ import { loadMigrations, runMigrations, rollbackMigrations } from "./migrations.
  *   5. cross-tenant main_app role + app.tenant_id=A sees only A,
  *                  cannot insert tenant C, sees nothing unset;
  *                  role attributes + schema_migrations/audit grants
- *   6. app-path    Wave 24 pilot modules (chat/exam/notifications):
- *                  seeded A/B rows in chat_conversations/exam_exams/
- *                  notifications; main_app under A sees only A in
- *                  each, foreign insert denied (42501) in each,
- *                  foreign update touches 0 rows, unset context
- *                  sees 0, and a kill-switch write as main_app is
- *                  denied (platform ops really need main_service)
+ *   6. app-path    Wave 24/25 app-path modules (9: audit/chat/exam/
+ *                  files/institution/language/learning/
+ *                  notifications/support): seeded A/B rows in one
+ *                  head table per module; main_app under A sees
+ *                  only A in each, foreign insert denied (42501)
+ *                  in each, foreign update touches 0 rows (audit:
+ *                  UPDATE itself denied — append-only grant),
+ *                  unset context sees 0, and platform writes as
+ *                  main_app are denied / touch 0 (kill-switch
+ *                  history + tables, tenant_id-NULL platform audit
+ *                  rows, audit purge DELETE — platform/pre-context/
+ *                  purge ops really need main_service). Learning
+ *                  seeds its own UUID tenant pair (uuid-shaped RLS).
  *   7. rate-limit  two store instances share one counter, 3rd hit
  *                  at max 2 denied (platform table proven live)
  *   8. rollback    platform first, then modules in reverse; every
@@ -330,39 +336,103 @@ export async function runPgProof({
     });
 
     await step("app-path-pilot-modules", async () => {
-      // Wave 24: the three pilot modules routed through main_app
-      // (docs/db/APP-PATH-MODULES.md). Tenants A/B were seeded by
-      // the cross-tenant step; seed one head row per pilot table
-      // per tenant as the owner under each tenant's own context
-      // (FORCE RLS binds the owner too), then prove main_app
-      // denial per table — not just on tenant_tenants.
+      // Wave 24/25: the nine app-path modules routed through
+      // main_app (docs/db/APP-PATH-MODULES.md). Tenants A/B were
+      // seeded by the cross-tenant step; seed one head row per
+      // module table per tenant as the owner under each tenant's
+      // own context (FORCE RLS binds the owner too), then prove
+      // main_app denial per table — not just on tenant_tenants.
+      // insert(tenantId, tag) with tag a/b/foreign: the foreign
+      // attempt reuses tenant B's shape under A's context with
+      // every unique key varied, so the denial is RLS (42501),
+      // never a unique-violation lookalike. Learning tenant ids
+      // are UUIDs (uuid-shaped policy + column), so it seeds its
+      // own pair; the context assertions are identical.
       const tenantA = `pgproof-tenant-a-${suffix}`;
       const tenantB = `pgproof-tenant-b-${suffix}`;
+      const uuidA = randomUUID();
+      const uuidB = randomUUID();
       const pilot = [
         { table: "exam_exams", updateCol: "title",
-          insert: (t) => [
+          insert: (t, tag) => [
             "INSERT INTO exam_exams (id, tenant_id, title, " +
               "total_marks, pass_mark) VALUES ($1, $2, $3, $4, $5)",
-            [`pgproof-exam-${t === tenantA ? "a" : "b"}-${suffix}`, t,
+            [`pgproof-exam-${tag}-${suffix}`, t,
               "PG Proof Exam", 10, 5]] },
         { table: "notifications", updateCol: "template_id",
-          insert: (t) => [
+          insert: (t, tag) => [
             "INSERT INTO notifications (id, tenant_id, user_id, " +
               "template_id, category, locale, rendered) " +
               "VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)",
-            [`pgproof-notif-${t === tenantA ? "a" : "b"}-${suffix}`, t,
+            [`pgproof-notif-${tag}-${suffix}`, t,
               `pgproof-${suffix}`, "welcome", "transactional", "en",
               JSON.stringify({ subject: "s", body: "b" })]] },
         { table: "chat_conversations", updateCol: "name",
-          insert: (t) => [
+          insert: (t, tag) => [
             "INSERT INTO chat_conversations (id, tenant_id, kind, " +
               "name, created_by) VALUES ($1, $2, 'group', $3, $4)",
-            [`pgproof-chat-${t === tenantA ? "a" : "b"}-${suffix}`, t,
+            [`pgproof-chat-${tag}-${suffix}`, t,
               "PG Proof Group", `pgproof-${suffix}`]] },
+        // Wave 25 head tables. Audit UPDATE is grant-revoked for
+        // main_app (append-only), so its foreign update must be
+        // denied outright, not merely touch 0 rows.
+        { table: "audit_entries", updateCol: "action",
+          foreignUpdateDenied: true,
+          insert: (t, tag) => [
+            "INSERT INTO audit_entries (id, tenant_id, seq, " +
+              "prev_hash, hash, actor_id, actor_type, action, " +
+              "resource_type, outcome, occurred_at, recorded_at) " +
+              "VALUES ($1, $2, $3, $4, $5, $6, 'system', " +
+              "'pg.proof', 'proof', 'success', now(), now())",
+            [`pgproof-audit-${tag}-${suffix}`, t,
+              tag === "foreign" ? 2 : 1,
+              { a: "1", b: "2", foreign: "3" }[tag].repeat(64),
+              { a: "a", b: "b", foreign: "f" }[tag].repeat(64),
+              `pgproof-${suffix}`]] },
+        { table: "support_tickets", updateCol: "subject",
+          insert: (t, tag) => [
+            "INSERT INTO support_tickets (id, tenant_id, " +
+              "requester_id, subject, created_at, updated_at, " +
+              "sla_policy_snapshot) VALUES ($1, $2, $3, $4, " +
+              "now(), now(), '{}'::jsonb)",
+            [`pgproof-ticket-${tag}-${suffix}`, t,
+              `pgproof-${suffix}`, "PG Proof ticket"]] },
+        { table: "files_files", updateCol: "filename",
+          insert: (t, tag) => [
+            "INSERT INTO files_files (id, tenant_id, owner_id, " +
+              "filename, extension, content_type, category, " +
+              "size_bytes, storage_key, declaration_hash, " +
+              "upload_expires_at) VALUES ($1, $2, $3, 'proof.txt', " +
+              "'txt', 'text/plain', 'document', 1, " +
+              "'pgproof-' || $1, 'pgproof', now() + interval '1 day')",
+            [`pgproof-file-${tag}-${suffix}`, t, `pgproof-${suffix}`]] },
+        { table: "institution_institutions", updateCol: "name",
+          insert: (t, tag) => [
+            "INSERT INTO institution_institutions (id, tenant_id, " +
+              "type, name, academic_year, idempotency_key, " +
+              "payload_fingerprint, created_by) VALUES ($1, $2, " +
+              "'school', 'PG Proof School', 2026, $1, 'pgproof', $3)",
+            [`pgproof-inst-${tag}-${suffix}`, t, `pgproof-${suffix}`]] },
+        { table: "language_enrollments", updateCol: "learner_id",
+          insert: (t, tag) => [
+            "INSERT INTO language_enrollments (id, tenant_id, " +
+              "learner_id, language_code) VALUES ($1, $2, $3, 'en')",
+            [`pgproof-lang-${tag}-${suffix}`, t,
+              `pgproof-${tag}-${suffix}`]] },
+        { table: "learning_courses", updateCol: "title_en",
+          tenants: [uuidA, uuidB],
+          insert: (t, tag) => [
+            "INSERT INTO learning_courses (id, tenant_id, slug, " +
+              "title_bn, title_en, owner_id, created_by) " +
+              "VALUES ($1, $2, $3, 'প্রমাণ', 'PG Proof Course', " +
+              "$4, $4)",
+            [randomUUID(), t, `pgproof-${tag}-${suffix}`,
+              randomUUID()]] },
       ];
-      for (const { insert } of pilot) {
-        for (const tenantId of [tenantA, tenantB]) {
-          const [sql, params] = insert(tenantId);
+      for (const entry of pilot) {
+        const [a, b] = entry.tenants ?? [tenantA, tenantB];
+        for (const [tenantId, tag] of [[a, "a"], [b, "b"]]) {
+          const [sql, params] = entry.insert(tenantId, tag);
           await adapter.withClient((client) =>
             client.transaction(async (tx) => {
               await tx.query(
@@ -388,30 +458,43 @@ export async function runPgProof({
         }
       };
       const perTable = {};
-      for (const { table, updateCol, insert } of pilot) {
-        const seen = await asApp(tenantA, async (tx) => {
+      for (const entry of pilot) {
+        const { table, updateCol } = entry;
+        const [a, b] = entry.tenants ?? [tenantA, tenantB];
+        const seen = await asApp(a, async (tx) => {
           const { rows } = await tx.query(
             `SELECT tenant_id FROM ${table} ORDER BY tenant_id`);
           return rows.map((r) => r.tenant_id);
         });
-        assert(JSON.stringify(seen) === JSON.stringify([tenantA]),
+        assert(JSON.stringify(seen) === JSON.stringify([a]),
           `main_app under A saw ${table} tenants ${JSON.stringify(seen)}`);
         // Foreign insert: B's row shape under A's context.
-        const [foreignSql, foreignParams] = insert(tenantB);
-        foreignParams[0] = `${foreignParams[0]}-foreign`;
+        const [foreignSql, foreignParams] = entry.insert(b, "foreign");
         const insertDenied = await denied42501(() =>
-          asApp(tenantA, (tx) => tx.query(foreignSql, foreignParams)));
+          asApp(a, (tx) => tx.query(foreignSql, foreignParams)));
         assert(insertDenied,
           `main_app inserted a foreign-tenant row into ${table}`);
-        // Foreign update: RLS hides B's row, so 0 rows touched.
-        const updated = await asApp(tenantA, async (tx) => {
-          const result = await tx.query(
-            `UPDATE ${table} SET ${updateCol} = $1 WHERE tenant_id = $2`,
-            ["pgproof-foreign-update", tenantB]);
-          return result.rowCount;
-        });
-        assert(updated === 0,
-          `main_app updated ${updated} foreign rows in ${table}`);
+        // Foreign update: RLS hides B's row, so 0 rows touched —
+        // except audit, where UPDATE is grant-revoked outright.
+        let updated;
+        if (entry.foreignUpdateDenied) {
+          const updateDenied = await denied42501(() =>
+            asApp(a, (tx) => tx.query(
+              `UPDATE ${table} SET ${updateCol} = $1 WHERE tenant_id = $2`,
+              ["pg.proof", b])));
+          assert(updateDenied,
+            `main_app UPDATE on ${table} was not grant-denied`);
+          updated = "denied";
+        } else {
+          updated = await asApp(a, async (tx) => {
+            const result = await tx.query(
+              `UPDATE ${table} SET ${updateCol} = $1 WHERE tenant_id = $2`,
+              ["pgproof-foreign-update", b]);
+            return result.rowCount;
+          });
+          assert(updated === 0,
+            `main_app updated ${updated} foreign rows in ${table}`);
+        }
         const unsetCount = await asApp(null, async (tx) => {
           const { rows } = await tx.query(
             `SELECT count(*)::int AS n FROM ${table}`);
@@ -424,18 +507,63 @@ export async function runPgProof({
           foreignUpdateRows: updated, unsetSees: unsetCount,
         };
       }
-      // Kill-switch platform write as main_app must be denied:
-      // that is why the pilot adapter keeps platform ops on
-      // main_service instead of routing them through the app path.
-      const killSwitchWriteDenied = await denied42501(() =>
-        asApp(tenantA, (tx) => tx.query(
+      // Platform/pre-context/purge writes as main_app must be
+      // denied (or, for read-only kill-switch tables with seeded
+      // rows, touch 0): that is why the tenant module adapter
+      // keeps those ops on main_service instead of routing them
+      // through the app path.
+      const platformDenied = [
+        ["exam_kill_switch_history",
           "INSERT INTO exam_kill_switch_history (flag, value, actor) " +
             "VALUES ($1, $2, $3)",
-          ["module", true, `pgproof-${suffix}`])));
-      assert(killSwitchWriteDenied,
-        "main_app wrote exam_kill_switch_history (platform table)");
+          ["module", true, `pgproof-${suffix}`]],
+        ["support_kill_switch_history",
+          "INSERT INTO support_kill_switch_history (flag, value, actor) " +
+            "VALUES ($1, $2, $3)",
+          ["module", true, `pgproof-${suffix}`]],
+        ["audit_kill_switch_history",
+          "INSERT INTO audit_kill_switch_history (flag, value, actor) " +
+            "VALUES ($1, $2, $3)",
+          ["module", true, `pgproof-${suffix}`]],
+        ["institution_kill_switch",
+          "INSERT INTO institution_kill_switch (flag, enabled, changed_by) " +
+            "VALUES ($1, $2, $3)",
+          ["module", true, `pgproof-${suffix}`]],
+        // Platform audit rows (tenant_id NULL) under a tenant
+        // context: WITH CHECK tenant_id = context rejects NULL.
+        ["support_audit_log platform row",
+          "INSERT INTO support_audit_log (tenant_id, type) " +
+            "VALUES (NULL, 'pgproof')", []],
+        ["files_audit_log platform row",
+          "INSERT INTO files_audit_log (action, tenant_id) " +
+            "VALUES ('pgproof', NULL)", []],
+        // Audit retention purge: DELETE grant revoked (append-only).
+        ["audit_entries purge DELETE",
+          "DELETE FROM audit_entries WHERE tenant_id = $1", [tenantA]],
+      ];
+      const platformWritesDenied = {};
+      for (const [name, sql, params] of platformDenied) {
+        const denied = await denied42501(() =>
+          asApp(tenantA, (tx) => tx.query(sql, params)));
+        assert(denied, `main_app platform write not denied: ${name}`);
+        platformWritesDenied[name] = true;
+      }
+      // Read-only kill-switch tables (files/language, seeded
+      // scopes): UPDATE as main_app sees no updatable row.
+      for (const table of ["files_kill_switches",
+          "language_kill_switches"]) {
+        const touched = await asApp(tenantA, async (tx) => {
+          const result = await tx.query(
+            `UPDATE ${table} SET enabled = false WHERE scope = 'module'`);
+          return result.rowCount;
+        });
+        assert(touched === 0,
+          `main_app updated ${touched} rows in ${table}`);
+        platformWritesDenied[`${table} update`] = "0 rows";
+      }
       report.counts.appPathPilotTables = pilot.length;
-      return { tables: perTable, killSwitchWriteDenied: true };
+      return { tables: perTable, killSwitchWriteDenied: true,
+        platformWritesDenied };
     });
 
     await step("rate-limit-shared-store", async () => {

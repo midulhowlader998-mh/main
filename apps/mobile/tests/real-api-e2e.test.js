@@ -32,6 +32,11 @@ import {
   TERMS_UNKNOWN, acceptCurrentTerms, hasAcceptedCurrentTerms, loadTerms,
   submitRegistration, toggleTermsConsent,
 } from "../src/terms.js";
+import {
+  MEMBERS_UNKNOWN, acceptMyTenantInvite, changeTenantMemberRole,
+  declineMyTenantInvite, inviteTenantMember, loadTenantMembers,
+  presentMyInvite, removeTenantMember, revokeTenantInvite,
+} from "../src/tenant-members.js";
 import { checkSession } from "../src/session.js";
 
 /** Minimal platform-jar stand-in: stores Set-Cookie, sends Cookie. */
@@ -360,36 +365,6 @@ test("real API: register->login->tenant->destination pending->payout refusal->te
   }
 });
 
-/** Raw HTTP fixture client — setup only (tenant invite/accept,
- * which the mobile core has no model for yet). Every asserted
- * flow below goes through the mobile client/models. */
-function rawClient(base) {
-  const jar = new Map();
-  return {
-    async post(path, body = {}) {
-      const headers = { "content-type": "application/json" };
-      if (jar.size) {
-        headers.cookie = [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
-        const csrf = [...jar].find(([k]) => k.endsWith("csrf"))?.[1];
-        if (csrf) headers["x-csrf-token"] = csrf;
-      }
-      const res = await fetch(`${base}${path}`, {
-        method: "POST", headers, body: JSON.stringify(body),
-      });
-      for (const setCookie of res.headers.getSetCookie()) {
-        const [pair] = setCookie.split(";");
-        const eq = pair.indexOf("=");
-        const name = pair.slice(0, eq).trim();
-        const value = pair.slice(eq + 1).trim();
-        if (value === "" || /max-age=0/i.test(setCookie)) jar.delete(name);
-        else jar.set(name, value);
-      }
-      const json = await res.json().catch(() => null);
-      return { status: res.status, data: json?.data, error: json?.error };
-    },
-  };
-}
-
 test("real API: ops verifies/rejects another's destination + identity kill-switch", async () => {
   const app = await createWiredApp({ loadModuleCode: false, rateLimit: false });
   const { port } = await app.start(0);
@@ -428,7 +403,8 @@ test("real API: ops verifies/rejects another's destination + identity kill-switc
     assert.ok(!memberPermissions.permissions.includes("platform.wallet.operate"));
 
     // Ops creates the tenant (mobile) and binds context; the member
-    // is invited via the raw fixture, then binds context (mobile).
+    // is invited and accepts through the mobile member model
+    // (Wave 25 — no raw-HTTP fixture), then binds context (mobile).
     let opsTenants = await loadTenants(opsApi, TENANT_UNKNOWN, null);
     const created = await createTenantDraft(opsApi, opsTenants, {
       slug: `mobile-shop-${Date.now().toString(36)}`, kind: "shop",
@@ -441,22 +417,24 @@ test("real API: ops verifies/rejects another's destination + identity kill-switc
     assert.equal(opsSwitched.confirmed, true,
       JSON.stringify(opsSwitched.state.error));
 
-    const rawOps = rawClient(base);
-    assert.equal((await rawOps.post("/api/v1/auth/login",
-      { email: "mobile_ops@example.com", password: PASSWORD })).status, 200);
-    assert.equal((await rawOps.post("/api/v1/tenants/context",
-      { tenantId })).status, 200);
-    const invite = await rawOps.post(`/api/v1/tenants/${tenantId}/members`,
+    const opsMembers = await loadTenantMembers(opsApi, MEMBERS_UNKNOWN,
+      createTenantCache(), { tenantId, currentTenantId: tenantId,
+        myRole: "owner", myAccountId: opsLogin.accountId });
+    assert.equal(opsMembers.state.phase, "ready",
+      JSON.stringify(opsMembers.error));
+    assert.deepEqual(opsMembers.state.members.map((m) => m.accountId),
+      [opsLogin.accountId]);
+    const invited = await inviteTenantMember(opsApi, opsMembers.state,
+      createTenantCache(),
       { accountId: memberLogin.accountId, role: "member" });
-    assert.ok([201, 202].includes(invite.status), JSON.stringify(invite));
-    if (invite.data?.status === "pending") {
-      const rawMember = rawClient(base);
-      assert.equal((await rawMember.post("/api/v1/auth/login",
-        { email: "mobile_member@example.com", password: PASSWORD })).status, 200);
-      const accepted = await rawMember.post(
-        `/api/v1/tenants/invites/${invite.data.id}/accept`, {});
-      assert.ok([200, 201].includes(accepted.status), JSON.stringify(accepted));
-    }
+    assert.equal(invited.error, null, JSON.stringify(invited.error));
+    assert.equal(invited.invite.status, "pending"); // not a member yet
+    assert.equal(invited.state.members.length, 1);
+    const presented = presentMyInvite(MEMBERS_UNKNOWN, invited.invite.id);
+    const accepted = await acceptMyTenantInvite(memberApi, presented.state);
+    assert.equal(accepted.error, null, JSON.stringify(accepted.error));
+    assert.deepEqual(accepted.result, { accountId: memberLogin.accountId,
+      role: "member", tenantId });
     const memberTenants = await loadTenants(memberApi, TENANT_UNKNOWN, null);
     assert.ok(memberTenants.tenants.some((t) => t.id === tenantId),
       JSON.stringify(memberTenants.tenants));
@@ -579,6 +557,223 @@ test("real API: ops verifies/rejects another's destination + identity kill-switc
     });
     assert.equal(lateReg2.error, null, JSON.stringify(lateReg2.error));
     assert.equal(lateReg2.result.accepted, true);
+  } finally {
+    await app.close();
+  }
+});
+
+test("real API: tenant members invite/accept/decline/revoke/role/remove/leave", async () => {
+  const app = await createWiredApp({ loadModuleCode: false, rateLimit: false });
+  const { port } = await app.start(0);
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const mk = () => createMobileApiClient({
+      base, dev: true, fetchImpl: cookieJarFetch() });
+    const ownerApi = mk(); const inviteeApi = mk();
+    const declinerApi = mk(); const revokeeApi = mk();
+    const logins = {};
+    for (const [api, handle] of [
+      [ownerApi, "member_owner"], [inviteeApi, "member_invitee"],
+      [declinerApi, "member_decliner"], [revokeeApi, "member_revokee"],
+    ]) {
+      const reg = await submitRegistration(api, TERMS_UNKNOWN, {
+        email: `${handle}@example.com`, displayName: handle, handle,
+        password: PASSWORD, dateOfBirth: "2000-01-15",
+        termsAccepted: true, locale: "bn",
+      });
+      assert.equal(reg.error, null, JSON.stringify(reg.error));
+      logins[handle] = await api.login(
+        { email: `${handle}@example.com`, password: PASSWORD });
+    }
+    const ownerId = logins.member_owner.accountId;
+    const inviteeId = logins.member_invitee.accountId;
+
+    // Owner creates + binds the tenant through the mobile model.
+    const ownerTenants = await loadTenants(ownerApi, TENANT_UNKNOWN, null);
+    const created = await createTenantDraft(ownerApi, ownerTenants, {
+      slug: `mobile-members-${Date.now().toString(36)}`, kind: "school",
+      displayName: "Mobile Members School", locale: "bn",
+    });
+    assert.equal(created.error, null, JSON.stringify(created.error));
+    const tenantId = created.tenant.id;
+    const ownerCache = createTenantCache();
+    const ownerSwitched = await switchTenant(
+      ownerApi, created.state, ownerCache, tenantId);
+    assert.equal(ownerSwitched.confirmed, true,
+      JSON.stringify(ownerSwitched.state.error));
+
+    const loadOwner = (state, refresh = false) => loadTenantMembers(
+      ownerApi, state, ownerCache,
+      { tenantId, currentTenantId: tenantId, myRole: "owner",
+        myAccountId: ownerId, refresh });
+    let owner = (await loadOwner(MEMBERS_UNKNOWN)).state;
+    assert.equal(owner.phase, "ready", JSON.stringify(owner.error));
+    assert.deepEqual(owner.members.map((m) => [m.accountId, m.role]),
+      [[ownerId, "owner"]]);
+    assert.deepEqual(owner.invites, []);
+
+    // Unknown account: server refusal verbatim, nothing changes.
+    const unknown = await inviteTenantMember(ownerApi, owner, ownerCache,
+      { accountId: "no-such-account", role: "member" });
+    assert.equal(unknown.error?.status, 404, JSON.stringify(unknown.error));
+    assert.equal(unknown.error?.code, "ACCOUNT_NOT_FOUND");
+    assert.deepEqual(unknown.state.invites, []);
+    owner = unknown.state;
+
+    // Invite as viewer, then supersede as member: the stale invite
+    // is dead, the live one is pending and earns no membership.
+    const first = await inviteTenantMember(ownerApi, owner, ownerCache,
+      { accountId: inviteeId, role: "viewer" });
+    assert.equal(first.error, null, JSON.stringify(first.error));
+    assert.equal(first.invite.status, "pending");
+    assert.equal(first.state.members.length, 1);
+    const second = await inviteTenantMember(ownerApi, first.state, ownerCache,
+      { accountId: inviteeId, role: "member" });
+    assert.equal(second.error, null, JSON.stringify(second.error));
+    assert.notEqual(second.invite.id, first.invite.id);
+    assert.deepEqual(second.state.invites.map((i) => i.id), [second.invite.id]);
+    owner = second.state;
+
+    const stale = await acceptMyTenantInvite(inviteeApi,
+      presentMyInvite(MEMBERS_UNKNOWN, first.invite.id).state);
+    assert.equal(stale.error?.code, "INVITE_INVALID",
+      JSON.stringify(stale.error));
+    assert.equal(stale.state.myInvite.status, "unknown");
+
+    // Wrong accepter sees INVITE_NOT_FOUND; the invitee accepts.
+    const wrong = await acceptMyTenantInvite(ownerApi,
+      presentMyInvite(MEMBERS_UNKNOWN, second.invite.id).state);
+    assert.equal(wrong.error?.code, "INVITE_NOT_FOUND");
+    const accepted = await acceptMyTenantInvite(inviteeApi,
+      presentMyInvite(MEMBERS_UNKNOWN, second.invite.id).state);
+    assert.equal(accepted.error, null, JSON.stringify(accepted.error));
+    assert.deepEqual(accepted.result,
+      { accountId: inviteeId, role: "member", tenantId });
+
+    // Invitee binds context (me-confirmed), then the member list
+    // honestly refuses a plain member: model forbidden + raw 403.
+    let inviteeTenants = await loadTenants(inviteeApi, TENANT_UNKNOWN, null);
+    assert.equal(inviteeTenants.tenants
+      .find((t) => t.id === tenantId)?.role, "member");
+    const inviteeCache = createTenantCache();
+    const inviteeSwitched = await switchTenant(
+      inviteeApi, inviteeTenants, inviteeCache, tenantId);
+    assert.equal(inviteeSwitched.confirmed, true,
+      JSON.stringify(inviteeSwitched.state.error));
+    const loadInvitee = (state, myRole, refresh = false) =>
+      loadTenantMembers(inviteeApi, state, inviteeCache,
+        { tenantId, currentTenantId: tenantId, myRole,
+          myAccountId: inviteeId, refresh });
+    const forbidden = await loadInvitee(MEMBERS_UNKNOWN, "member");
+    assert.equal(forbidden.state.phase, "forbidden");
+    assert.equal(forbidden.error?.status, 403);
+    assert.equal(forbidden.error?.code, "PERMISSION_DENIED");
+    assert.equal(forbidden.state.members, null);
+    await assert.rejects(inviteeApi.tenantMembers(tenantId),
+      (err) => err.status === 403 && err.code === "PERMISSION_DENIED");
+
+    // Decline path: decliner declines; owner re-read sees it gone.
+    const toDecliner = await inviteTenantMember(ownerApi, owner, ownerCache,
+      { accountId: logins.member_decliner.accountId, role: "member" });
+    assert.equal(toDecliner.error, null, JSON.stringify(toDecliner.error));
+    owner = toDecliner.state;
+    const declined = await declineMyTenantInvite(declinerApi,
+      presentMyInvite(MEMBERS_UNKNOWN, toDecliner.invite.id).state);
+    assert.equal(declined.error, null, JSON.stringify(declined.error));
+    assert.equal(declined.state.myInvite.status, "declined");
+    owner = (await loadOwner(owner, true)).state;
+    assert.ok(!owner.invites.some((i) => i.id === toDecliner.invite.id));
+    assert.equal(owner.members.length, 2);
+
+    // Revoke path: revoked invite cannot be accepted afterwards.
+    const toRevokee = await inviteTenantMember(ownerApi, owner, ownerCache,
+      { accountId: logins.member_revokee.accountId, role: "viewer" });
+    assert.equal(toRevokee.error, null, JSON.stringify(toRevokee.error));
+    const revoked = await revokeTenantInvite(
+      ownerApi, toRevokee.state, ownerCache, toRevokee.invite.id);
+    assert.equal(revoked.error, null, JSON.stringify(revoked.error));
+    assert.deepEqual(revoked.state.invites, []);
+    owner = revoked.state;
+    const deadAccept = await acceptMyTenantInvite(revokeeApi,
+      presentMyInvite(MEMBERS_UNKNOWN, toRevokee.invite.id).state);
+    assert.equal(deadAccept.error?.code, "INVITE_INVALID");
+
+    // Role change member -> manager: invitee can now read the list
+    // (read-only), but inviting is still refused by the server.
+    const promoted = await changeTenantMemberRole(
+      ownerApi, owner, ownerCache, inviteeId, "manager");
+    assert.equal(promoted.error, null, JSON.stringify(promoted.error));
+    assert.equal(promoted.state.members
+      .find((m) => m.accountId === inviteeId).role, "manager");
+    owner = promoted.state;
+    const managerView = await loadInvitee(MEMBERS_UNKNOWN, "manager", true);
+    assert.equal(managerView.state.phase, "ready",
+      JSON.stringify(managerView.error));
+    assert.equal(managerView.state.members.length, 2);
+    assert.equal(managerView.state.invites, null); // manage-only, not fake
+    const managerInvite = await inviteTenantMember(
+      inviteeApi, managerView.state, inviteeCache,
+      { accountId: logins.member_decliner.accountId, role: "viewer" });
+    assert.equal(managerInvite.error?.status, 403,
+      JSON.stringify(managerInvite.error));
+    assert.equal(managerInvite.error?.code, "PERMISSION_DENIED");
+    assert.deepEqual(managerInvite.state.members, managerView.state.members);
+
+    // Demote back; duplicate invite refused; owner removes invitee
+    // and the invitee's bound context is unbound server-side.
+    const demoted = await changeTenantMemberRole(
+      ownerApi, owner, ownerCache, inviteeId, "member");
+    assert.equal(demoted.error, null, JSON.stringify(demoted.error));
+    owner = demoted.state;
+    const dupe = await inviteTenantMember(ownerApi, owner, ownerCache,
+      { accountId: inviteeId, role: "member" });
+    assert.equal(dupe.error?.code, "MEMBER_DUPLICATE",
+      JSON.stringify(dupe.error));
+    owner = dupe.state;
+    const removed = await removeTenantMember(
+      ownerApi, owner, ownerCache, inviteeId);
+    assert.equal(removed.error, null, JSON.stringify(removed.error));
+    assert.deepEqual(removed.state.members.map((m) => m.accountId), [ownerId]);
+    owner = removed.state;
+    assert.equal((await inviteeApi.me()).tenantId, null);
+    inviteeTenants = await loadTenants(inviteeApi, TENANT_UNKNOWN, null);
+    assert.ok(!inviteeTenants.tenants.some((t) => t.id === tenantId));
+
+    // Re-invite, accept, switch, then self-leave through the model:
+    // cache dropped, context unbound, membership gone.
+    const reinvited = await inviteTenantMember(ownerApi, owner, ownerCache,
+      { accountId: inviteeId, role: "member" });
+    assert.equal(reinvited.error, null, JSON.stringify(reinvited.error));
+    owner = reinvited.state;
+    const reaccepted = await acceptMyTenantInvite(inviteeApi,
+      presentMyInvite(MEMBERS_UNKNOWN, reinvited.invite.id).state);
+    assert.equal(reaccepted.error, null, JSON.stringify(reaccepted.error));
+    inviteeTenants = await loadTenants(inviteeApi, TENANT_UNKNOWN, null);
+    const reswitched = await switchTenant(
+      inviteeApi, inviteeTenants, inviteeCache, tenantId);
+    assert.equal(reswitched.confirmed, true,
+      JSON.stringify(reswitched.state.error));
+    inviteeCache.set(tenantId, "notifications",
+      { status: "ready", items: [{ id: "stale" }] });
+    const left = await removeTenantMember(inviteeApi,
+      { ...MEMBERS_UNKNOWN, phase: "forbidden", tenantId,
+        myAccountId: inviteeId, myRole: "member" },
+      inviteeCache, inviteeId);
+    assert.equal(left.error, null, JSON.stringify(left.error));
+    assert.equal(left.left, true);
+    assert.equal(left.state.phase, "left");
+    assert.equal(inviteeCache.size, 0);
+    assert.equal((await inviteeApi.me()).tenantId, null);
+
+    // Last owner cannot leave/remove themself: refusal verbatim.
+    owner = (await loadOwner(owner, true)).state;
+    assert.deepEqual(owner.members.map((m) => m.accountId), [ownerId]);
+    const lastOwner = await removeTenantMember(
+      ownerApi, owner, ownerCache, ownerId);
+    assert.equal(lastOwner.error?.code, "LAST_OWNER",
+      JSON.stringify(lastOwner.error));
+    assert.equal(lastOwner.left, false);
+    assert.deepEqual(lastOwner.state.members, owner.members);
   } finally {
     await app.close();
   }

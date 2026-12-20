@@ -287,7 +287,7 @@ export function createApiClient({ base = "", fetchImpl = null, cookieReader = nu
     },
     /** Platform kill-switch (Wave 24): GET snapshot
      * { flags, history } (platform.audit.read) and POST toggle
-     * { flag, enabled, reason } (platform.kill_switch.toggle) on the
+     * { flag, enabled|value, reason } (platform.kill_switch.toggle) on the
      * module's own route. The path is restricted to the uniform
      * kill-switch route shape; the server still gates both calls and
      * its refusal is returned to the caller verbatim. A snapshot
@@ -301,9 +301,15 @@ export function createApiClient({ base = "", fetchImpl = null, cookieReader = nu
       }
       return data;
     },
-    async killSwitchToggle(path, { flag, enabled, reason }) {
+    async killSwitchToggle(path, { flag, enabled, reason, field = "enabled" }) {
       assertKillSwitchPath(path);
-      const data = await write("POST", path, { flag, enabled, reason });
+      // Wave 25: infra-wiring modules (files/audit/domains/language)
+      // read `value`; every other snapshot module reads `enabled`.
+      // Only those two field names may ever be sent.
+      if (field !== "enabled" && field !== "value") {
+        throw new TypeError(`not a kill-switch field: ${field}`);
+      }
+      const data = await write("POST", path, { flag, [field]: enabled, reason });
       if (!data || typeof data.flag !== "string"
           || typeof data.value !== "boolean") {
         throw new ApiError({ kind: "bad_response", status: 200 });
@@ -533,6 +539,71 @@ export function createApiClient({ base = "", fetchImpl = null, cookieReader = nu
     },
     tenantSubmitReview(tenantId) {
       return write("POST", `/api/v1/tenants/${encodeURIComponent(tenantId)}/submit-review`, {});
+    },
+    /* ---- Wave 25: tenant member management ----
+     * The tenant id travels only in the route path (the session's
+     * bound context, chosen by the caller) — never in a body. Every
+     * answer shape is checked; a malformed success is bad_response,
+     * never rendered as done. Refusals (LAST_OWNER,
+     * ESCALATION_BLOCKED, PERMISSION_DENIED, …) pass through verbatim. */
+    tenantMembers(tenantId) {
+      return request("GET", `/api/v1/tenants/${encodeURIComponent(tenantId)}/members`)
+        .then((d) => expectField(d, "members"));
+    },
+    async tenantInviteMember(tenantId, { accountId, role }) {
+      const data = await write("POST",
+        `/api/v1/tenants/${encodeURIComponent(tenantId)}/members`,
+        { accountId, role });
+      if (!data || typeof data.id !== "string" || data.status !== "pending") {
+        throw new ApiError({ kind: "bad_response", status: 202 });
+      }
+      return data;
+    },
+    tenantInvites(tenantId) {
+      return request("GET", `/api/v1/tenants/${encodeURIComponent(tenantId)}/invites`)
+        .then((d) => expectField(d, "invites"));
+    },
+    async tenantAcceptInvite(inviteId) {
+      const data = await write("POST",
+        `/api/v1/tenants/invites/${encodeURIComponent(inviteId)}/accept`, {});
+      if (!data || typeof data.accountId !== "string"
+          || typeof data.role !== "string" || typeof data.tenantId !== "string") {
+        throw new ApiError({ kind: "bad_response", status: 201 });
+      }
+      return data;
+    },
+    async tenantDeclineInvite(inviteId) {
+      const data = await write("POST",
+        `/api/v1/tenants/invites/${encodeURIComponent(inviteId)}/decline`, {});
+      if (data?.declined !== true) {
+        throw new ApiError({ kind: "bad_response", status: 200 });
+      }
+      return data;
+    },
+    async tenantRevokeInvite(tenantId, inviteId) {
+      const data = await write("DELETE",
+        `/api/v1/tenants/${encodeURIComponent(tenantId)}/invites/${encodeURIComponent(inviteId)}`, {});
+      if (data?.revoked !== true) {
+        throw new ApiError({ kind: "bad_response", status: 200 });
+      }
+      return data;
+    },
+    async tenantChangeMemberRole(tenantId, accountId, role) {
+      const data = await write("PATCH",
+        `/api/v1/tenants/${encodeURIComponent(tenantId)}/members/${encodeURIComponent(accountId)}/role`,
+        { role });
+      if (!data || data.accountId !== accountId || typeof data.role !== "string") {
+        throw new ApiError({ kind: "bad_response", status: 200 });
+      }
+      return data;
+    },
+    async tenantRemoveMember(tenantId, accountId) {
+      const data = await write("DELETE",
+        `/api/v1/tenants/${encodeURIComponent(tenantId)}/members/${encodeURIComponent(accountId)}`, {});
+      if (data?.removed !== true) {
+        throw new ApiError({ kind: "bad_response", status: 200 });
+      }
+      return data;
     },
     institutionSummary() {
       return request("GET", "/api/v1/institution/summary");

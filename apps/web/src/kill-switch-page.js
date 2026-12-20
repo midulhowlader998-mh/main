@@ -1,4 +1,4 @@
-/** Wave 24 Dev4: platform kill-switch admin page (#/ops/kill-switch).
+/** Wave 24/25 Dev4: platform kill-switch admin page (#/ops/kill-switch).
  * Pure render like terms-page.js; main.js fetches the real server
  * answers and passes them in `state`:
  * { status, permissions, permissionsError, modules, busy, noticeKey,
@@ -7,13 +7,21 @@
  * server's { flags: {flag: boolean}, history: [record] }.
  *
  * Server contract (identity Wave 23, tenant/community/earning/ai/
- * developer Wave 22 — same shape on every module):
+ * developer Wave 22, the rest Wave 25 — verified per wiring file):
  *  - GET  /api/v1/<module>/kill-switch   (platform.audit.read)
- *      -> { flags, history }
+ *      -> { flags, history } snapshot
  *  - POST /api/v1/<module>/kill-switch   (platform.kill_switch.toggle)
- *      body { flag, enabled, reason } -> the appended record
- *      { flag, value, by, reason, at }. The server requires a reason
- *      to disable; this UI requires one for every change.
+ *      body { flag, <field>, reason } -> the appended record
+ *      { flag, value, by, reason, at }. The boolean field is
+ *      `enabled` everywhere EXCEPT infra-wiring (files/audit/domains/
+ *      language), whose handler reads `value` — sending `enabled`
+ *      there is refused, so each module carries its real field.
+ *      The server requires a reason to disable; this UI requires one
+ *      for every change.
+ * Modules with a POST-only kill-switch and no snapshot GET
+ * (miniapps platform, search, reputation) are deliberately absent:
+ * without a server snapshot this page cannot show their state, and
+ * inventing one would be fake state.
  *
  * Gate honesty: controls follow the server's effective platform
  * permissions (GET /rbac/me/effective?scope=platform) only.
@@ -37,13 +45,26 @@ export const KILL_SWITCH_TOGGLE_PERMISSION = "platform.kill_switch.toggle";
 /** Modules whose kill-switch is HTTP-exposed with the uniform
  * contract above (identity first — the one this wave is anchored on).
  * `path` is the exact server route; tenant's route is plural. */
+const ksModule = (slug, path, field = "enabled") =>
+  Object.freeze({ slug, path, field });
+
 export const KILL_SWITCH_MODULES = Object.freeze([
-  Object.freeze({ slug: "identity", path: "/api/v1/identity/kill-switch" }),
-  Object.freeze({ slug: "tenant", path: "/api/v1/tenants/kill-switch" }),
-  Object.freeze({ slug: "community", path: "/api/v1/community/kill-switch" }),
-  Object.freeze({ slug: "earning", path: "/api/v1/earning/kill-switch" }),
-  Object.freeze({ slug: "ai", path: "/api/v1/ai/kill-switch" }),
-  Object.freeze({ slug: "developer", path: "/api/v1/developer/kill-switch" }),
+  ksModule("identity", "/api/v1/identity/kill-switch"),
+  ksModule("tenant", "/api/v1/tenants/kill-switch"),
+  ksModule("sso", "/api/v1/sso/kill-switch"),
+  ksModule("community", "/api/v1/community/kill-switch"),
+  ksModule("earning", "/api/v1/earning/kill-switch"),
+  ksModule("ai", "/api/v1/ai/kill-switch"),
+  ksModule("developer", "/api/v1/developer/kill-switch"),
+  ksModule("site-builder", "/api/v1/site-builder/kill-switch"),
+  ksModule("ads", "/api/v1/ads/kill-switch"),
+  ksModule("automation", "/api/v1/automation/kill-switch"),
+  ksModule("analytics", "/api/v1/analytics/kill-switch"),
+  // infra-wiring handlers read `value`, not `enabled`.
+  ksModule("files", "/api/v1/files/kill-switch", "value"),
+  ksModule("audit", "/api/v1/audit/kill-switch", "value"),
+  ksModule("domains", "/api/v1/domains/kill-switch", "value"),
+  ksModule("language", "/api/v1/language/kill-switch", "value"),
 ]);
 
 export function killSwitchModule(slug) {

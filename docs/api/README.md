@@ -51,7 +51,7 @@ envelope; the raw document is this directory's `openapi.json`.
   writes to non-public routes, and the pipeline error responses
   (400/401/403/413/415/429/500 as applicable; `GET /health` is
   rate-limit-exempt and claims no 429).
-- **Real body schemas on core routes (90 operations):** auth
+- **Real body schemas on core routes (135 operations):** auth
   register/login/step-up/MFA (9), tenant create/context (2), wallet
   payout-destinations (5), wallet account/balance/top-up/payout/
   points (10), billing checkout/payment-intent/subscription/
@@ -61,7 +61,11 @@ envelope; the raw document is this directory's `openapi.json`.
   reactions/Q&A (12), chat conversations/messages/read/reactions
   (10), support tickets/replies/notes/status/assign/priority/CSAT/
   stats (10) and notifications inbox/preferences/enqueue/stats/
-  process-queue/cancel (9 — every notifications route) carry
+  process-queue/cancel (9 — every notifications route), learning
+  courses/lessons/enrol/progress (11), courses catalog/authoring/
+  lessons/enrol (11), books catalog/shelf/bookmarks/authoring/
+  chapter-read (11) and shop catalog/shops/products/checkout/
+  orders (12) carry
   request/response schemas read
   out of the handlers/services/validation code
   (`apps/api/src/server/openapi-overrides.js`), marked
@@ -70,14 +74,20 @@ envelope; the raw document is this directory's `openapi.json`.
   (locale, rememberMe, atPeriodEnd, non-string ids treated as `""`,
   community `String(body ?? "")`, chat/support `Number()` query and
   cursor values, clamped notification limits, null meaning "use the
-  default")
+  default", courses `Boolean()` flags, books clamped
+  `Number()`/truncated paging and exact-`"true"` query flags, shop
+  currency uppercasing and `new Date()` sale dates, learning/books/
+  shop slug lowercasing vs courses' exact slug)
   or answers malformed credentials with the generic `AUTH_INVALID`,
   the schema description says so. Query/header parameters are
   documented only where the handler actually reads them
   (`walletId`, invoice paging/filters, `Idempotency-Key`,
   webhook signature, community paging/search, chat
   `beforeSeq`/`limit`, support ticket filters, inbox
-  `unreadOnly`/`limit`).
+  `unreadOnly`/`limit`, learning paging/status/level/search and
+  enrol `Idempotency-Key`, courses `includeDrafts`, books catalog/
+  shelf filters, shop product filters, checkout `Idempotency-Key`
+  and orders `as`).
 - **Envelope-only bodies everywhere else:** the
   route table carries no body schemas, so none are invented. Those
   operations are marked `x-schema-status: "envelope-only"`; success
@@ -105,7 +115,11 @@ override replaces the generated `2XX`. `operationId`, tags and
 `x-permission` are route-table facts and cannot be overridden.
 Overrides are validated at generation time: unknown keys, malformed
 schemas (bad type, required field without a property schema,
-uncompilable pattern), non-exact response keys — and an override
+uncompilable pattern, contradictory bounds — `minimum` above
+`maximum`, exclusive bounds closing the range, length/item/property
+counts that are not non-negative integers; negative numeric bounds
+such as `utcOffsetMinutes` minimum −720 are legitimate and allowed),
+non-exact response keys — and an override
 naming a route that no longer exists — all throw `SPEC_DRIFT`, so
 stale or broken schemas cannot survive silently.
 

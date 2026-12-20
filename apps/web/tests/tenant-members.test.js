@@ -1,0 +1,228 @@
+/** Wave 25 Dev4: tenant member management on #/tenants.
+ * Contract: management is scoped to the bound tenant context, manage
+ * controls follow the server-reported own role (owner/admin), list
+ * sections show the server's answer or refusal verbatim, invite is
+ * pending-only (no membership until accept), accept/decline work by
+ * invite id (no my-invites endpoint exists), and no request body ever
+ * carries a tenantId. Real-server proof lives in real-api-e2e. */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { DICT, LOCALES, t } from "../src/i18n.js";
+import { escapeHtml, renderApp } from "../src/app.js";
+import { createApiClient } from "../src/api.js";
+import {
+  TENANT_ROLES, validateInviteRespond, validateMemberInvite,
+  validateMemberRole,
+} from "../src/tenant-members.js";
+
+const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
+const auth = (tenantId, accountId = "me-1") => ({
+  status: "authenticated",
+  me: { accountId, tenantId, authMethod: "cookie" },
+  profile: { accountId, handle: "me", displayName: "Me",
+    email: "me@example.com", emailVerified: true, status: "active",
+    verificationLevel: "none" },
+  profileError: null, emailVerified: true, error: null,
+});
+const tenant = (role) => ({ id: "tn-1", slug: "school", kind: "school",
+  status: "active", role, memberCount: 2,
+  settings: { displayName: "School" } });
+const MEMBERS = [
+  { accountId: "me-1", role: "owner", joinedAt: "2026-12-01T00:00:00Z" },
+  { accountId: "other-<b>2</b>", role: "member", joinedAt: "2026-12-02T00:00:00Z" },
+];
+const INVITES = [{ id: "inv-<i>1</i>", tenantId: "tn-1", accountId: "new-3",
+  role: "manager", status: "pending", expiresAt: "2026-12-27T00:00:00Z",
+  createdAt: "2026-12-20T00:00:00Z" }];
+const ready = (data, errors = {}, extra = {}) =>
+  ({ status: "ready", data, errors, ...extra });
+const render = (locale, a, state) => renderApp({
+  hash: "#/tenants", locale, auth: a, pageState: { tenants: state } });
+
+test("i18n parity: 32 members keys both locales, one toggle, roles counted", () => {
+  const keys = Object.keys(DICT.bn).filter((k) => k.startsWith("members."));
+  assert.equal(keys.length, 32, `counted ${keys.length} members keys`);
+  for (const key of keys) {
+    assert.ok(DICT.bn[key]?.length > 0, `bn ${key}`);
+    assert.ok(DICT.en[key]?.length > 0, `en ${key}`);
+  }
+  assert.deepEqual([...TENANT_ROLES],
+    ["owner", "admin", "manager", "member", "viewer"]);
+  for (const locale of LOCALES) {
+    const html = render(locale, auth("tn-1"),
+      ready({ tenants: [tenant("owner")], members: MEMBERS, invites: INVITES }));
+    assert.ok(html.includes(escapeHtml(t(locale, "members.title"))), locale);
+    assert.equal((html.match(/data-action="lang"/g) ?? []).length, 1,
+      "exactly one toggle");
+  }
+});
+
+test("owner: list, invite form, role forms, remove, revoke, leave, respond", () => {
+  for (const locale of LOCALES) {
+    const html = render(locale, auth("tn-1"),
+      ready({ tenants: [tenant("owner")], members: MEMBERS, invites: INVITES }));
+    assert.ok(html.includes("<code>me-1</code>"), locale);
+    assert.ok(html.includes(escapeHtml(t(locale, "members.you"))), "self marked");
+    assert.ok(html.includes("other-&lt;b&gt;2&lt;/b&gt;"), "member id escaped");
+    assert.ok(!html.includes("<b>2</b>"), "no injected markup");
+    assert.equal((html.match(/data-page-form="tenant-member-role"/g) ?? []).length, 2,
+      "one role form per member");
+    assert.ok(html.includes('data-account-id="other-&lt;b&gt;2&lt;/b&gt;"'),
+      "account id escaped in attribute");
+    assert.equal((html.match(/data-action="tenant-member-remove"/g) ?? []).length, 1,
+      "remove offered for the other member, not self");
+    assert.ok(html.includes('data-page-form="tenant-member-invite"'));
+    assert.ok(html.includes(escapeHtml(t(locale, "members.accountIdHint"))));
+    assert.ok(html.includes("inv-&lt;i&gt;1&lt;/i&gt;"), "invite id escaped");
+    assert.equal((html.match(/data-action="tenant-invite-revoke"/g) ?? []).length, 1);
+    assert.ok(html.includes('data-action="tenant-member-leave"'));
+    assert.ok(html.includes('data-page-form="tenant-invite-respond"'));
+    assert.ok(html.includes('name="intent" value="accept"'));
+    assert.ok(html.includes('name="intent" value="decline"'));
+    assert.ok(html.includes(escapeHtml(t(locale, "members.respondLead"))),
+      "no-my-invites honesty stated");
+    for (const role of TENANT_ROLES) {
+      assert.ok(html.includes(`<option value="${role}"`), `role ${role} offered`);
+    }
+  }
+});
+
+test("manager/member: no manage controls; server refusal verbatim; leave kept", () => {
+  // Manager can read members (server answer) but not invites/manage.
+  const manager = render("en", auth("tn-1"), ready(
+    { tenants: [tenant("manager")], members: MEMBERS },
+    { invites: { message: "permission denied: tenant:members:manage",
+        code: "PERMISSION_DENIED" } }));
+  assert.ok(manager.includes("<code>me-1</code>"), "manager reads the list");
+  assert.ok(manager.includes("permission denied: tenant:members:manage"),
+    "invite refusal verbatim");
+  assert.ok(manager.includes("PERMISSION_DENIED"));
+  assert.ok(!manager.includes('data-page-form="tenant-member-invite"'));
+  assert.ok(!manager.includes('data-page-form="tenant-member-role"'));
+  assert.ok(!manager.includes('data-action="tenant-member-remove"'));
+  assert.ok(!manager.includes('data-action="tenant-invite-revoke"'));
+  assert.ok(manager.includes(escapeHtml(t("en", "members.manageNote"))));
+  assert.ok(manager.includes('data-action="tenant-member-leave"'),
+    "self-leave still offered (server decides, LAST_OWNER verbatim)");
+
+  // Member: both sections refused by the server, shown as-is.
+  const denied = { message: "permission denied <b>now</b>", code: "PERMISSION_DENIED" };
+  const member = render("bn", auth("tn-1"), ready(
+    { tenants: [tenant("member")] }, { members: denied, invites: denied }));
+  assert.equal((member.match(/permission denied &lt;b&gt;now&lt;\/b&gt;/g) ?? []).length, 2,
+    "both refusals verbatim and escaped");
+  assert.ok(!member.includes('data-page-form="tenant-member-invite"'));
+  assert.ok(member.includes('data-page-form="tenant-invite-respond"'),
+    "respond form needs no membership");
+});
+
+test("no context: pick-first, no member state claimed, respond still offered", () => {
+  const html = render("bn", auth(null), ready({ tenants: [tenant("owner")] }));
+  assert.ok(html.includes(escapeHtml(t("bn", "members.pickFirst"))));
+  assert.ok(!html.includes('data-page-form="tenant-member-invite"'));
+  assert.ok(!html.includes('data-action="tenant-member-leave"'));
+  assert.ok(html.includes('data-page-form="tenant-invite-respond"'),
+    "an invited non-member can still accept/decline");
+  const anon = renderApp({ hash: "#/tenants", locale: "en",
+    auth: { status: "anonymous", me: null, profile: null } });
+  assert.ok(!anon.includes('data-page-form="tenant-invite-respond"'),
+    "signed out: no respond form");
+});
+
+test("validators: account/role/invite-id/intent", () => {
+  assert.deepEqual(validateMemberInvite({ accountId: " a-1 ", role: "admin" }),
+    { values: { accountId: "a-1", role: "admin" }, errors: {} });
+  assert.equal(validateMemberInvite({ accountId: " ", role: "member" })
+    .errors.accountId, "members.accountId");
+  assert.equal(validateMemberInvite({ accountId: "a", role: "super" })
+    .errors.role, "members.roleLabel");
+  assert.deepEqual(validateMemberRole({ role: "viewer" }),
+    { values: { role: "viewer" }, errors: {} });
+  assert.equal(validateMemberRole({ role: "" }).errors.role, "members.roleLabel");
+  assert.deepEqual(validateInviteRespond({ inviteId: " i-1 ", intent: "accept" }),
+    { values: { inviteId: "i-1", intent: "accept" }, errors: {} });
+  assert.equal(validateInviteRespond({ inviteId: "", intent: "accept" })
+    .errors.inviteId, "members.inviteId");
+  assert.equal(validateInviteRespond({ inviteId: "i", intent: "maybe" })
+    .errors.intent, "members.inviteId");
+});
+
+test("api client: paths, methods, bodies carry no tenantId, bad shapes refused", async () => {
+  const calls = [];
+  const answers = {
+    "GET /api/v1/tenants/tn-1/members": { members: MEMBERS },
+    "POST /api/v1/tenants/tn-1/members":
+      { id: "inv-9", status: "pending", accountId: "new-3", role: "member" },
+    "GET /api/v1/tenants/tn-1/invites": { invites: INVITES },
+    "POST /api/v1/tenants/invites/inv-9/accept":
+      { accountId: "me-1", role: "member", tenantId: "tn-1" },
+    "POST /api/v1/tenants/invites/inv-9/decline": { declined: true },
+    "DELETE /api/v1/tenants/tn-1/invites/inv-9": { revoked: true },
+    "PATCH /api/v1/tenants/tn-1/members/other-2/role":
+      { accountId: "other-2", role: "admin" },
+    "DELETE /api/v1/tenants/tn-1/members/other-2": { removed: true },
+  };
+  const api = createApiClient({ cookieReader: () => "__Host-csrf=csrf-9",
+    fetchImpl: async (url, opts) => { calls.push({ url, opts });
+      return { ok: true, status: 200, json: async () => ({
+        requestId: "r", data: answers[`${opts.method} ${url}`] }) }; } });
+  assert.equal((await api.tenantMembers("tn-1")).length, 2);
+  assert.equal((await api.tenantInviteMember("tn-1",
+    { accountId: "new-3", role: "member" })).status, "pending");
+  assert.equal((await api.tenantInvites("tn-1")).length, 1);
+  assert.equal((await api.tenantAcceptInvite("inv-9")).role, "member");
+  assert.equal((await api.tenantDeclineInvite("inv-9")).declined, true);
+  assert.equal((await api.tenantRevokeInvite("tn-1", "inv-9")).revoked, true);
+  assert.equal((await api.tenantChangeMemberRole("tn-1", "other-2", "admin")).role,
+    "admin");
+  assert.equal((await api.tenantRemoveMember("tn-1", "other-2")).removed, true);
+  assert.deepEqual(calls.map((c) => `${c.opts.method} ${c.url}`),
+    Object.keys(answers), "exact server routes, counted");
+  for (const call of calls) {
+    if (call.opts.body) {
+      assert.ok(!("tenantId" in JSON.parse(call.opts.body)),
+        `no tenantId in body: ${call.url}`);
+    }
+    if (call.opts.method !== "GET") {
+      assert.equal(call.opts.headers["x-csrf-token"], "csrf-9",
+        "cookie write is CSRF-protected");
+    }
+  }
+  assert.deepEqual(JSON.parse(calls[1].opts.body),
+    { accountId: "new-3", role: "member" });
+  assert.deepEqual(JSON.parse(calls[6].opts.body), { role: "admin" });
+
+  const bad = createApiClient({ cookieReader: () => "",
+    fetchImpl: async () => ({ ok: true, status: 200,
+      json: async () => ({ data: { nope: true }, requestId: "r" }) }) });
+  for (const run of [
+    () => bad.tenantMembers("tn-1"),
+    () => bad.tenantInviteMember("tn-1", { accountId: "a", role: "member" }),
+    () => bad.tenantAcceptInvite("inv-9"),
+    () => bad.tenantDeclineInvite("inv-9"),
+    () => bad.tenantRemoveMember("tn-1", "other-2"),
+  ]) {
+    const err = await run().catch((e) => e);
+    assert.equal(err.kind, "bad_response", "malformed success is not success");
+  }
+});
+
+test("main wiring + mobile CSS: context-only tenant, actions wired", () => {
+  const main = read("../src/main.js");
+  assert.match(main, /api\.tenantMembers\(auth\.me\.tenantId\)/,
+    "members fetched for the bound context only");
+  assert.match(main, /api\.tenantInvites\(auth\.me\.tenantId\)/);
+  for (const needle of ["tenant-member-invite", "tenant-member-role",
+    "tenant-invite-respond", "tenant-member-remove",
+    "tenant-invite-revoke", "tenant-member-leave",
+    "validateMemberInvite(raw)", "validateInviteRespond(raw)"]) {
+    assert.ok(main.includes(needle), needle);
+  }
+  assert.ok(!/tenantInviteMember\([^)]*tenantId:/.test(main),
+    "tenantId never sent as a body field");
+  const css = read("../src/styles.css");
+  assert.match(css, /\.member-head \{[^}]*flex-wrap: wrap/, "wraps on mobile");
+  assert.match(css, /\.member-form \.btn, \.member-card \.btn \{ min-height: 48px; \}/,
+    "touch targets");
+});

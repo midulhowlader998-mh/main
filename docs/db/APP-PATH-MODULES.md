@@ -1,27 +1,38 @@
-# App-path (main_app) module routing — counted state (Wave 24)
+# App-path (main_app) module routing — counted state (Wave 25)
 
 With `DATABASE_RUNTIME_ROLES=on`, runtime SQL selects a role per
 transaction: service path `SET LOCAL ROLE main_service`
 (BYPASSRLS), app path `SET LOCAL ROLE main_app` (NOBYPASSRLS) +
 `app.tenant_id`, so FORCE RLS policies scope every row.
 
-**This is a pilot, not a finished migration.** Of the 39 wired
-modules, **3** route their tenant reads/writes through the app
-path and **36** still run on the service path, each for a counted
-reason below. Readiness (`checks.databaseRoles.runtimeRoles`)
-reports both lists live; roles off routes nothing and says so.
-Source of truth in code: `POSTGRES_APP_PATH_MODULES` /
+**This is still not a finished migration, and still has no live
+PostgreSQL proof.** Of the 39 wired modules, **9** route their
+tenant reads/writes through the app path and **30** still run on
+the service path, each for a counted reason below. Wave 24
+piloted chat/exam/notifications; Wave 25 audited the remaining
+tenant modules store by store and routed every non-money one
+(audit/files/institution/language/learning/support), separating
+platform-row, pre-context and purge operations onto the service
+path. Readiness (`checks.databaseRoles.runtimeRoles`) reports
+both lists live; roles off routes nothing and says so. Source of
+truth in code: `POSTGRES_APP_PATH_MODULES` /
 `POSTGRES_SERVICE_PATH_REASONS` in
 `apps/api/src/server/postgres-wiring.js` (a test asserts
-3 + 36 = 39 wired modules, disjoint).
+9 + 30 = 39 wired modules, disjoint).
 
-## Pilot: app path (3)
+## App path (9)
 
 | Module | Tenant reads/writes | Platform ops staying on main_service |
 |---|---|---|
+| audit | per-tenant hydrate + append/read via `withTenant` | retention purge + legal-hold set/release dispatched whole-method to the service store (`routeServiceMethods`); kill-switch history load/append (deny-all for main_app) |
 | chat | per-tenant hydrate + write-through via `withTenant` | `chat_kill_switches` load/flip (read-only for main_app) |
-| exam | per-tenant hydrate + write-through via `withTenant` | `exam_kill_switch_history` load/append (deny-all for main_app) |
-| notifications | per-tenant hydrate + write-through via `withTenant` | `notification_kill_switches` load/flip (read-only for main_app) |
+| exam | per-tenant hydrate + write-through via `withTenant` | `exam_kill_switch_history` load/append (deny-all) |
+| files | per-tenant hydrate (files/quota/signed links) + write-through via `withTenant`; signed-link redemption derives its tenant from the file record, then runs scoped | `files_audit_log` platform rows (`tenant_id NULL`); `files_kill_switches` load/flip (read-only) |
+| institution | per-tenant hydrate + onboarding bundle + structure write-through via `withTenant` | `institution_kill_switch` load/flip (read-only) |
+| language | per-tenant hydrate + write-through via `withTenant` (snapshot kill-switch read rides the tenant tx under its read-only policy) | `language_kill_switches` load/flip (read-only) |
+| learning | per-tenant hydrate + write-through via `withTenant`; tenant ids must be UUIDs (uuid-shaped RLS policy and column — a non-uuid tenant matches no rows and inserts fail on the column either way) | certificate serial verification (`findCertificateBySerial`) is a cross-tenant pre-context read on plain `query` |
+| notifications | per-tenant hydrate + write-through via `withTenant` | `notification_kill_switches` load/flip (read-only) |
+| support | per-tenant hydrate + write-through via `withTenant`, incl. tenant audit rows | `support_audit_log` platform rows (`tenant_id NULL`, incl. the tenantless boot list) and `support_kill_switch_history` (deny-all) |
 
 Routing mechanism: `createTenantModuleAdapter`
 (`apps/api/src/server/postgres-boot.js`). `withTenant(tenantId)`
@@ -30,14 +41,26 @@ statement; plain `query`/`transaction` (the platform surface
 above) → service path; `withClient`/`connect` refused so the
 role is never ambiguous. The adapter is only sound for a store
 whose tenant SQL really goes through `withTenant` with a
-`tenant_id` filter — that split was audited per pilot module,
-and the fake-pool tests assert every pilot tenant-table
-statement ran under `main_app` with the acting tenant as
-context and every kill-switch statement under `main_service`.
-Caller-injected pilot services are not routed and are not
-claimed in readiness.
+`tenant_id` filter — that split was audited per module, and the
+fake-pool tests assert every app-path tenant-table statement ran
+under `main_app` with the acting tenant as context and every
+platform statement under `main_service`. Caller-injected
+app-path services are not routed and are not claimed in
+readiness.
 
-## Still service path (36), counted by reason
+Audit is the one module the adapter alone cannot split: purge
+and legal-hold arrive through `withTenant` like tenant ops, but
+UPDATE/DELETE on `audit_entries`/`audit_anchors`/
+`audit_legal_holds` are revoked from `main_app` on purpose
+(append-only), and the purge transaction (advisory lock + hold
+check + DELETE + anchor) must stay atomic. So
+`tenant-persistence.js` builds the audit store twice when roles
+are on and `routeServiceMethods` dispatches `purgePrefix` /
+`setLegalHold` whole to the service-path store (main_service +
+tenant context); append/read/hydrate stay on the app store.
+Roles off, audit keeps its single store exactly as before.
+
+## Still service path (30), counted by reason
 
 ### Global registry (2) — cross-tenant by design
 
@@ -66,42 +89,40 @@ platform registries/catalogues (developer, miniapps, rbac, ai,
 sso, domains); money-adjacent (payments, fees, earning) deferred
 with wallet/billing below.
 
-### Tenant modules not in the pilot (8)
+### Tenant modules not routed (2) — the money pair
 
-- **audit** — app-role-denied on purpose: retention purge
-  `DELETE` and anchor/legal-hold `UPDATE` are revoked from
-  `main_app` (append-only). Append/read could route; purge and
-  legal hold cannot.
-- **billing** — platform rows + money-deferred:
-  `billing_webhook_events` is tenantless deny-all; the money
-  path waits for live-PostgreSQL proof of the pilot.
-- **files** — platform rows: `files_audit_log` platform rows
-  (`tenant_id NULL`) are service-only; signed-link redemption is
-  pre-context.
-- **institution** — sequencing: onboarding bundle + ops reads
-  need their own audit; routable in shape after pilot proof.
-- **language** — sequencing: routable in shape (kill-switch
-  platform ops aside); after pilot proof.
-- **learning** — platform rows: certificate serial verification
-  is a cross-tenant pre-context read; tenant ids must be UUIDs.
-- **support** — platform rows: `support_audit_log` platform
-  rows (`tenant_id NULL`) and kill-switch history are deny-all
-  for `main_app`.
+- **billing** — money-deferred: `billing_webhook_events` is
+  tenantless deny-all; the money path waits for live-PostgreSQL
+  proof of the app path.
 - **wallet** — money-deferred: ledger/escrow/payout after live
-  pilot proof; settlement sweeps are cross-tenant service work.
+  app-path proof; settlement sweeps are cross-tenant service
+  work.
+
+These two are the only tenant modules left unrouted, and the
+reason is sequencing, not shape: no live server has run the
+app path yet, and money does not go first.
 
 ## Proof state (honest)
 
 - Fake-pool tests (`apps/api/src/server/tests/tenant-app-path.test.js`)
-  prove statement shapes, role/context per statement, refusal
-  without tenant context, and emulated-RLS denial. They do
-  **not** prove live PostgreSQL semantics.
-- Live gate: `tools/pg-proof.mjs` on a disposable database now
+  prove statement shapes, role/context per statement for all 9
+  modules (hydrate reads, runtime writes, platform/purge ops on
+  the service path), refusal without tenant context, and
+  emulated-RLS denial. They do **not** prove live PostgreSQL
+  semantics.
+- Live gate: `tools/pg-proof.mjs` on a disposable database
   includes the `app-path-pilot-modules` step — seeded A/B rows
-  in `chat_conversations` / `exam_exams` / `notifications`;
-  `main_app` under A sees only A per table, foreign insert is
-  denied (42501) per table, foreign update touches 0 rows,
-  unset context sees 0, and a kill-switch history write as
-  `main_app` is denied. **Not yet run against a live server**
-  (none exists in this workspace); until it passes there, the
-  app path is code-proven only.
+  in one head table per app-path module (9 tables:
+  `audit_entries`, `chat_conversations`, `exam_exams`,
+  `files_files`, `institution_institutions`,
+  `language_enrollments`, `learning_courses` on its own UUID
+  tenant pair, `notifications`, `support_tickets`); `main_app`
+  under A sees only A per table, foreign insert is denied
+  (42501) per table, foreign update touches 0 rows (audit:
+  UPDATE grant-denied outright), unset context sees 0, and
+  platform writes as `main_app` are denied or touch 0 rows
+  (kill-switch history/tables, tenant_id-NULL platform audit
+  rows, audit purge DELETE). **Not yet run against a live
+  server** (none exists in this workspace); until it passes
+  there, the app path is code-proven only, and billing/wallet
+  stay deferred behind that gate.
