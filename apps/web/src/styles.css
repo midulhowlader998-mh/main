@@ -90,3 +90,126 @@ h3 { font-size: 19px; margin: 0 0 8px; }
 @media (prefers-reduced-motion: reduce) {
   * { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
 }
+
+/* Auth screens + dashboard states (Wave 10). Error/notice colours derive
+   from theme tokens plus a fixed danger hue readable on all three themes. */
+:root { --danger:#b3261e; --danger-surface:#fdecea; }
+:root[data-theme="dark"] { --danger:#f2b8b5; --danger-surface:#3a1d1b; }
+:root[data-theme="paper"] { --danger:#8c1d18; --danger-surface:#f6e3d8; }
+.topnav .nav-action, .bottom-nav button {
+  font: inherit; font-weight: 600; color: var(--text); background: none; border: 0;
+  padding: 10px 12px; min-height: 44px; cursor: pointer; border-radius: 10px;
+}
+.bottom-nav button { flex: 1; min-height: 56px; }
+.account-chip {
+  align-self: center; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  background: var(--surface-muted); border-radius: 999px; padding: 4px 12px; font-weight: 700;
+}
+.auth-section { max-width: 560px; margin: 0 auto; }
+.auth-form { display: grid; gap: 16px; margin-top: 20px; }
+.field { display: grid; gap: 6px; }
+.field label { font-weight: 700; }
+.field input {
+  font: inherit; min-height: 52px; padding: 10px 14px; width: 100%;
+  color: var(--text); background: var(--bg);
+  border: 1.5px solid var(--border); border-radius: 12px;
+}
+.field input[aria-invalid="true"] { border-color: var(--danger); }
+.hint { margin: 0; color: var(--text-muted); font-size: 14px; }
+.field-error { margin: 0; color: var(--danger); font-weight: 600; }
+.btn-block { width: 100%; min-height: 54px; }
+.btn[disabled] { opacity: .65; cursor: wait; }
+.form-links { margin-top: 16px; }
+.alert { border-radius: 14px; padding: 16px 18px; margin: 18px 0; border: 1.5px solid var(--border); background: var(--surface); }
+.alert p { margin: 0 0 6px; }
+.alert-error { border-color: var(--danger); background: var(--danger-surface); }
+.alert-title { font-weight: 800; }
+.error-code { color: var(--text-muted); font-size: 14px; }
+.profile-list { display: grid; gap: 10px; margin: 0; }
+.profile-list div { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.profile-list dt { color: var(--text-muted); font-weight: 600; }
+.profile-list dd { margin: 0; font-weight: 700; overflow-wrap: anywhere; text-align: end; }
+
+/* Registration terms checkbox + verification screens: the whole label is
+   the touch target (>=52px), the box itself is 24px for small screens. */
+.check-field {
+  display: flex; align-items: center; gap: 12px; min-height: 52px;
+  padding: 10px 14px; border: 1.5px solid var(--border); border-radius: 12px;
+  cursor: pointer; font-weight: 600; overflow-wrap: anywhere;
+}
+.check-field input[type="checkbox"] {
+  width: 24px; height: 24px; min-width: 24px; accent-color: var(--accent); cursor: pointer;
+}
+.check-field:has(input[aria-invalid="true"]) { border-color: var(--danger); }
+
+/* Login form on small screens: readable 16px input text (no focus zoom),
+   full-size touch targets for the remember-me row and form links, and
+   scroll margins so a focused field or the submit button can scroll
+   clear of the sticky topbar, the fixed bottom nav and the on-screen
+   keyboard instead of hiding underneath them. The page itself stays
+   scrollable; nothing is fixed-height. */
+.auth-form .field input { font-size: 16px; }
+.auth-form .field input, .auth-form .check-field, .auth-form .btn {
+  scroll-margin-top: 88px; scroll-margin-bottom: 112px;
+}
+.auth-section { padding-bottom: calc(88px + env(safe-area-inset-bottom)); }
+.form-links a {
+  display: inline-flex; align-items: center; min-height: 44px;
+  padding: 6px 2px; overflow-wrap: anywhere;
+}
+.alert { overflow-wrap: anywhere; }
+@media (min-width: 900px) {
+  .auth-section { padding-bottom: 28px; }
+}
+
+/* All-modules navigation (Wave 14): grouped, mobile-first list; every
+   row is a >=56px touch target and state badges wrap, never overflow. */
+.module-group { margin-top: 24px; }
+.module-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.module-link {
+  display: grid; gap: 2px; min-height: 56px; padding: 12px 14px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+  color: var(--text); text-decoration: none; overflow-wrap: anywhere;
+}
+.module-link:hover, .module-link:focus-visible { border-color: var(--accent); }
+.module-name { font-weight: 800; }
+.module-body { color: var(--text-muted); font-size: 15px; }
+.module-link .state-badge { justify-self: start; margin-top: 4px; }
+.module-state-wired { background: var(--surface-muted); color: var(--accent); font-weight: 700; }
+.module-state-load-failed { color: var(--danger); background: var(--danger-surface); font-weight: 700; }
+@media (min-width: 640px) {
+  .module-list { grid-template-columns: repeat(2, 1fr); }
+}
+@media (min-width: 900px) {
+  .module-list { grid-template-columns: repeat(3, 1fr); }
+}
+
+/* Wave 15 pages: sections, lists, forms, grade buttons. Mobile-first,
+   44px+ targets, wraps instead of overflowing. */
+.page-section { margin-top: 28px; }
+.page-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.page-list .card { overflow-wrap: anywhere; }
+.page-form { display: grid; gap: 12px; margin: 16px 0; max-width: 560px; }
+.page-form .field { display: grid; gap: 6px; }
+.page-form .field label { font-weight: 700; }
+.page-form .field input {
+  font: inherit; font-size: 16px; min-height: 52px; padding: 10px 14px; width: 100%;
+  color: var(--text); background: var(--bg);
+  border: 1.5px solid var(--border); border-radius: 12px;
+}
+.page-form .btn { justify-self: start; }
+.grade-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.grade-btn { min-width: 48px; min-height: 48px; padding: 8px 12px; }
+.topnav { flex-wrap: wrap; }
+
+/* Wave 16 pages: selects/textareas match inputs (52px, 16px font so
+   mobile browsers do not zoom), fieldsets for exam questions. */
+.page-form .field select,
+.page-form .field textarea {
+  font: inherit; font-size: 16px; min-height: 52px; padding: 10px 14px; width: 100%;
+  color: var(--text); background: var(--bg);
+  border: 1.5px solid var(--border); border-radius: 12px;
+}
+.page-form fieldset.field { border: 1.5px solid var(--border); border-radius: 12px; padding: 12px; }
+.page-form fieldset.field legend { font-weight: 700; padding: 0 6px; }
+.page-form .check-field { display: flex; gap: 10px; align-items: center; min-height: 44px; }

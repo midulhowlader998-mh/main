@@ -1,0 +1,94 @@
+# MAIN local/staging stack: API + web, optional Postgres profile.
+#   cp .env.example .env   # then fill in real values in .env only
+#   docker compose up --build
+#   docker compose --profile db up --build   # adds Postgres
+#
+# Honest state: without DATABASE_URL the API runs in-memory; with it,
+# PostgreSQL is wired partially (identity+tenant durable, the rest
+# snapshot/in-memory — see docs/DEPLOYMENT.md). Either way
+# GET /health/ready returns 503 by design today.
+# Healthchecks below use liveness (/health, /) — never readiness — so a
+# not-yet-ready API is not restart-looped. Run exactly one API replica
+# until write-through persistence lands; restarts lose in-memory data.
+name: main
+
+services:
+  api:
+    build:
+      context: .
+      target: api
+    image: main-api:local
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "4000"
+    ports:
+      - "${API_PORT:-4000}:4000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+  web:
+    build:
+      context: .
+      target: web
+    image: main-web:local
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "4173"
+      API_ORIGIN: http://api:4000
+    ports:
+      - "${WEB_PORT:-4173}:4173"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4173/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 5s
+      retries: 3
+
+  # Optional database for the packages/db migration CLI and the API's
+  # PostgreSQL wiring (set DATABASE_URL in .env to enable it; apply
+  # every module's migrations first, and install the `pg` driver).
+  # POSTGRES_PASSWORD has no default: compose refuses to start the db
+  # profile until you set a real value in .env.
+  db:
+    profiles: [db]
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-main}
+      POSTGRES_DB: ${POSTGRES_DB:-main}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (no default secret)}
+    ports:
+      - "${DB_PORT:-5432}:5432"
+    volumes:
+      - main-db-data:/var/lib/postgresql/data
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+
+volumes:
+  main-db-data:
