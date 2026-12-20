@@ -11,6 +11,11 @@ import { createHash, createHmac } from "node:crypto";
  * change the encoding for v1 entries, add a v2 instead.
  */
 export const CHAIN_VERSION = 1;
+// SEC-23: version 2 entries are HMAC-SHA256 keyed with a host-held
+// chain key. An unkeyed SHA-256 chain can be recomputed wholesale by
+// anyone who can write the DB; a keyed chain cannot be forged
+// without the key, which never lives in the DB.
+export const KEYED_CHAIN_VERSION = 2;
 export const GENESIS_PREFIX = "audit-genesis:v1:";
 
 export function canonical(value) {
@@ -25,10 +30,17 @@ export const sha256Hex = (text) => createHash("sha256").update(text, "utf8").dig
 /** Chain origin for a tenant; binds the chain to the tenant from entry 1. */
 export const genesisHash = (tenantId) => sha256Hex(GENESIS_PREFIX + tenantId);
 
-/** Hash of an entry body (the entry without its `hash` field). */
-export function entryHash(body) {
+/**
+ * Hash of an entry body (the entry without its `hash` field).
+ * With a chainKey this is HMAC-SHA256 (v2); without, plain SHA-256
+ * (v1, legacy/dev only — see AuditService chainKey).
+ */
+export function entryHash(body, chainKey = null) {
   const { hash, ...rest } = body;
-  return sha256Hex(canonical(rest));
+  const text = canonical(rest);
+  return chainKey
+    ? createHmac("sha256", chainKey).update(text, "utf8").digest("hex")
+    : sha256Hex(text);
 }
 
 /**

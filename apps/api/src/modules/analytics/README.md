@@ -30,8 +30,10 @@ svc.ingest({
                                    // strings ≤256 chars
   context: { platform: "web", locale: "bn-BD", country: "BD" }, // allowlist:
                                    // platform|appVersion|locale|country|channel|surface
-  idempotencyKey: "evt-…",         // optional; same key+payload = duplicate,
-                                   // same key+different payload = conflict
+  idempotencyKey: "evt-…",         // optional; scoped tenant+identity+ingest
+                                   // (SEC-17): same scope+key+payload =
+                                   // duplicate, different payload = conflict,
+                                   // another identity's key never collides
 })
 // -> { status: "stored" | "duplicate" | "dropped_opt_out", event }
 ```
@@ -63,8 +65,9 @@ Unknown top-level fields are rejected. `ingestBatch` (≤500) returns
 
 Every method requires `tenantId`; the store keeps per-tenant buckets and has
 **no cross-tenant read path at all** — aggregation and export only ever see
-one tenant's events, idempotency keys and opt-outs are per-tenant, and the
-same subject id in two tenants is two unrelated identities. The migration
+one tenant's events and opt-outs are per-tenant, idempotency keys are
+scoped per tenant+identity (SEC-17, Wave 15), and the same subject id
+in two tenants is two unrelated identities. The migration
 mirrors this with PostgreSQL row-level security (`app.tenant_id` setting;
 unset = no rows, fail closed).
 
@@ -111,3 +114,15 @@ nothing silently succeeds. Privacy operations (opt-out, erasure, purge) are
 - No real-time streaming, no identity stitching (anonymous→subject merging),
   no sampling/approximation — counts are exact over stored events, so very
   large tenants will want the SQL store (and possibly rollups) in production.
+
+## PostgreSQL adapter (Wave 16)
+
+`postgres-store.js` exports `PostgresAnalyticsStore` over the `packages/db` adapter port,
+persisting tenant-scoped events with SEC-17 idempotency scope, opt-outs, identity erasure, retention purge and kill-switch history. No cross-tenant read exists. `hydrate()` loads a snapshot at boot into the existing
+synchronous service; the write methods persist each record in the exact
+shapes the service produces. Honest scope: this is the durable layer
+beside the in-memory service, not yet a drop-in database-backed service —
+wiring every mutation through to these writes (and the service/BYPASSRLS
+connection for hydrate) is host/coordinator work. Tests
+(`tests/postgres-store.test.js`) run the real `packages/db` adapter over a
+recording fake pool; no live PostgreSQL has been exercised.

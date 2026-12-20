@@ -78,10 +78,26 @@ matching PostgreSQL schema (up/down: excused⇔leave CHECK, no-self-approval
 CHECK, one session per slot+date, one record per session+person; unmarked =
 no row) but it has not been applied to a live database here. Slot/membership/
 leave overlap checks live in `service.js` (DB exclusion constraints would
-need `btree_gist`). The parent app must wire HTTP routes, authentication/
-roles (`actorId`/`isAdmin` are inputs, not proof of identity), notifications,
+need `btree_gist`). HTTP is wired (Wave 12, `routes.js` +
+`server/education-wiring.js`, 31 routes under `/api/v1/attendance`):
+`tenant.attendance.read` own records, `.self` check-in/leave,
+`.write` staff marking, `.manage` roster/leave decisions;
+scope/actor/isAdmin are session+membership-derived and cross-tenant
+ids are 404. The parent must still wire notifications,
 and any QR/biometric/geolocation proof behind self check-in — this module
 records who claimed presence and how (`source`), it cannot prove a body was
 in the room. "Today" is the UTC date of the injected `now`; a parent in
 another timezone injects a `now` shifted to the institution's local date.
 Nothing here claims a live institution, a real timetable, or a leave policy.
+
+## PostgreSQL adapter (Wave 16)
+
+`postgres-store.js` exports `PostgresAttendanceStore` over the `packages/db` adapter port,
+persisting routines/slots/members/leave/sessions/records scoped by `scope_id` RLS, audit and kill-switch history. Migration `0003_attendance_pg_adapter.sql` adds `attendance_kill_switch_history`. Unmarked stays unmarked — no record is invented. `hydrate()` loads a snapshot at boot into the existing
+synchronous service; the write methods persist each record in the exact
+shapes the service produces. Honest scope: this is the durable layer
+beside the in-memory service, not yet a drop-in database-backed service —
+wiring every mutation through to these writes (and the service/BYPASSRLS
+connection for hydrate) is host/coordinator work. Tests
+(`tests/postgres-store.test.js`) run the real `packages/db` adapter over a
+recording fake pool; no live PostgreSQL has been exercised.

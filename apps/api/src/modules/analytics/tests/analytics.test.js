@@ -319,3 +319,28 @@ test("purgeExpired: drops only events past the horizon, reports count", () => {
   assert.equal(r.deleted, 1); assert.equal(s.count("tenant-a"), 1);
   assert.equal(s.purgeExpired("tenant-a", { retentionDays: 90 }).deleted, 0);
 });
+
+test("SEC-17: idempotency scope is tenant+identity+operation, no cross-subject conflict/loss", () => {
+  const s = svc();
+  const mine = s.ingest(ev({ subjectId: "user-1", idempotencyKey: "sec17-shared-key" }));
+  assert.equal(mine.status, "stored");
+  // Same key, different subject, different payload: stored as its
+  // own event — not a conflict, not silently lost.
+  const theirs = s.ingest(ev({ subjectId: "user-2", name: "lesson_done",
+    idempotencyKey: "sec17-shared-key" }));
+  assert.equal(theirs.status, "stored");
+  assert.notEqual(theirs.event.id, mine.event.id);
+  // Anonymous identity is its own principal too.
+  const anon = s.ingest(ev({ subjectId: undefined, anonymousId: "anon-1",
+    idempotencyKey: "sec17-shared-key" }));
+  assert.equal(anon.status, "stored");
+  assert.equal(s.count("tenant-a"), 3);
+  // Own retry duplicates; own conflicting reuse conflicts.
+  const retry = s.ingest(ev({ subjectId: "user-1", idempotencyKey: "sec17-shared-key",
+    occurredAt: mine.event.occurredAt }));
+  assert.equal(retry.status, "duplicate");
+  assert.equal(retry.event.id, mine.event.id);
+  assert.throws(() => s.ingest(ev({ subjectId: "user-1", name: "other_event",
+    idempotencyKey: "sec17-shared-key" })), /different event/);
+  assert.equal(s.count("tenant-a"), 3);
+});

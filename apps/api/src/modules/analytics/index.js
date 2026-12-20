@@ -6,3 +6,4 @@ export * from "./store.js";
 export * from "./aggregate.js";
 export * from "./export.js";
 export * from "./service.js";
+export * from "./postgres-store.js";

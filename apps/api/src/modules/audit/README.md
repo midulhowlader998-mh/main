@@ -111,3 +111,18 @@ seq)`, `UNIQUE (tenant_id, prev_hash)` (a fork cannot commit), RLS
 never under legal hold), and redaction backstop constraints. Concurrent
 appends for one tenant must serialise (advisory lock or serializable retry
 on the unique indexes); grant the app role INSERT/SELECT only.
+
+## PostgreSQL adapter (Wave 16)
+
+`postgres-store.js` (`PostgresAuditStore`) persists entries, anchors,
+legal holds and kill-switch history over the packages/db port
+(migrations 0001+0002, FORCE RLS via `withTenant`): appends serialise
+per tenant on an advisory lock and re-check head seq/prevHash in the
+transaction (fork = `CHAIN_FORK`), idempotent replay returns the
+stored entry, `purgePrefix` anchors in the same transaction under
+`app.audit_retention` (retention role), and `hydrate(tenantId)` loads
+an `AuditStore` — run `verify()` after, hashes are not trusted on
+load. It is the durable layer beside the synchronous service, not yet
+wired into the live path (host/coordinator work), and is tested
+against a recording fake pool (`tests/postgres-store.test.js`,
+8 tests), NOT a live PostgreSQL.

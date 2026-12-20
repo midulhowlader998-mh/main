@@ -80,6 +80,8 @@ export class AttendanceService {
     return structuredClone(r);
   }
   getRoutine(id) { return structuredClone(this._routine(id)); }
+  /** Single-slot read (Wave 12 HTTP scope checks: slot -> routine -> scope). */
+  getSlot(id) { return structuredClone(this._slot(id)); }
   listRoutines({ scopeId, groupId, status } = {}) {
     return [...this.routines.values()]
       .filter((r) => (!scopeId || r.scopeId === scopeId) && (!groupId || r.groupId === groupId) && (!status || r.status === status))
@@ -181,6 +183,12 @@ export class AttendanceService {
     if (leftOn < m.joinedOn) fail("VALIDATION_FAILED", "leftOn must be on/after joinedOn");
     m.leftOn = leftOn;
     this._audit("roster.membership_ended", m.id, { leftOn, by: actorId });
+    return structuredClone(m);
+  }
+  /** Single-membership read (Wave 12 HTTP scope checks). */
+  getMember(id) {
+    const m = this.members.get(id);
+    if (!m) fail("MEMBER_NOT_FOUND", `membership not found: ${id}`);
     return structuredClone(m);
   }
   _rosterOn(scopeId, groupId, date) {

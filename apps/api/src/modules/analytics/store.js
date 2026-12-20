@@ -42,16 +42,29 @@ export class AnalyticsStore {
 
   /**
    * Insert a validated draft. Returns { status: "stored"|"duplicate", event }.
-   * Same (tenant, idempotencyKey) + same payload = duplicate (safe retry);
-   * same key + different payload = conflict, never a silent overwrite.
+   * Idempotency scope is tenant+principal+operation (SEC-17, Wave 15);
+   * the principal is the event identity (subjectId ?? anonymousId,
+   * pseudonymous). Same scope + key + payload = duplicate (safe
+   * retry); same scope + key + different payload = conflict, never a
+   * silent overwrite. A different identity reusing the key is a
+   * separate event — it can neither replay nor conflict-oracle (and
+   * silently lose) another subject's event.
    */
   insert(draft, receivedAtMs) {
     const b = this.#bucket(draft.tenantId, true);
-    if (draft.idempotencyKey) {
-      const prior = b.byIdem.get(draft.idempotencyKey);
+    // JSON-encoded scope: no component can forge another scope with
+    // separator characters. (Bucket already isolates the tenant;
+    // tenantId stays in the key so the scope is self-describing and
+    // matches the SQL unique in migration 0003.)
+    const scope = draft.idempotencyKey
+      ? JSON.stringify([draft.tenantId, `identity:${draft.identity}`,
+          "analytics.ingest", draft.idempotencyKey])
+      : null;
+    if (scope) {
+      const prior = b.byIdem.get(scope);
       if (prior) {
         if (prior.fingerprint !== AnalyticsStore.fingerprint(draft))
-          fail("IDEMPOTENCY_CONFLICT", "idempotencyKey already used for a different event in this tenant");
+          fail("IDEMPOTENCY_CONFLICT", "idempotencyKey already used for a different event by this identity in this tenant");
         return { status: "duplicate", event: prior.event };
       }
     }
@@ -74,8 +87,8 @@ export class AnalyticsStore {
       idempotencyKey: draft.idempotencyKey,
     });
     b.events.push(event);
-    if (draft.idempotencyKey)
-      b.byIdem.set(draft.idempotencyKey, { fingerprint: AnalyticsStore.fingerprint(draft), event });
+    if (scope)
+      b.byIdem.set(scope, { fingerprint: AnalyticsStore.fingerprint(draft), event });
     return { status: "stored", event };
   }
 
