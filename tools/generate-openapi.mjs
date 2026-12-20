@@ -36,6 +36,7 @@ import {
   validateOpenApiDocument,
   operationKeys,
 } from "../apps/api/src/server/openapi.js";
+import { CORE_SCHEMA_OVERRIDES } from "../apps/api/src/server/openapi-overrides.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const OUT = path.join(root, "docs", "api", "openapi.json");
@@ -89,7 +90,7 @@ for (const arg of args) {
 const app = await createWiredApp({ rateLimit: { enabled: false } });
 let doc;
 try {
-  doc = buildOpenApiDocument(app.router.list());
+  doc = buildOpenApiDocument(app.router.list(), { overrides: CORE_SCHEMA_OVERRIDES });
 } finally {
   await app.close();
 }
@@ -103,8 +104,13 @@ if (problems.length) {
 
 const text = serializeOpenApiDocument(doc);
 const ops = operationKeys(doc);
+const documented = Object.values(doc.paths)
+  .flatMap((item) => Object.values(item))
+  .filter((op) => op["x-schema-status"] === "documented").length;
 const summary =
-  `${ops.length} operations, ${Object.keys(doc.paths).length} paths, ` +
+  `${ops.length} operations (${documented} with real body schemas, ` +
+  `${ops.length - documented} envelope-only), ` +
+  `${Object.keys(doc.paths).length} paths, ` +
   `${doc.tags.length} modules, ${Buffer.byteLength(text)} bytes`;
 
 if (args.has("--stdout")) {

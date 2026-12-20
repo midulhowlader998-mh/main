@@ -57,6 +57,7 @@ const DENY_ALL = new Set([
   "payments/payments_kill_switch_history",
   "payments/payments_webhook_events",
   "support/support_kill_switch_history",
+  "tenant/tenant_kill_switch_history", // Wave 22
 ]);
 
 const TENANT_COLUMNS = ["tenant_id", "institution_id", "scope_id",
@@ -158,10 +159,15 @@ test("RLS: every kill-switch history table is classified (Wave 19)", async () =>
     "fees/fees_kill_switch_history",
     "payments/payments_kill_switch_history",
     "support/support_kill_switch_history",
+    "tenant/tenant_kill_switch_history", // Wave 22
   ];
   const platform = [ // platform modules: no tenant RLS module-wide,
     // service connection only (see their 0001/0002 headers)
+    "ai/ai_kill_switch_history", // Wave 22
+    "community/community_kill_switch_history", // Wave 22
     "courses/courses_kill_switch_history",
+    "developer/developer_kill_switch_history", // Wave 22
+    "earning/earning_kill_switch_history", // Wave 22
     "shop/shop_kill_switch_history",
     "site-builder/sb_kill_switch_history",
     "sso/sso_kill_switch_history",

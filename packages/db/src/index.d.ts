@@ -136,3 +136,22 @@ export function rollbackMigrations(input: {
   dryRun?: boolean;
   scope?: string | null;
 }): Promise<Record<string, unknown>>;
+
+export interface MigrationPlanScope {
+  scope: string;
+  dir: string;
+  migrations: Migration[];
+}
+export function discoverMigrationPlan(
+  rootDir: string,
+): Promise<MigrationPlanScope[]>;
+export function runPgProof(options: {
+  rootDir: string;
+  createAdapter: () => PostgresAdapter;
+  createIdentity: (adapter: PostgresAdapter) => unknown;
+  createRateLimitStore: (adapter: PostgresAdapter) => unknown;
+  allowNonempty?: boolean;
+  reapply?: boolean;
+  live?: boolean;
+  log?: (line: string) => void;
+}): Promise<Record<string, unknown>>;

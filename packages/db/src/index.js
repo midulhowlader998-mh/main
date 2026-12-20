@@ -6,3 +6,4 @@ export {
   loadMigrations, planMigrations, stripTransactionWrapper,
   runMigrations, rollbackMigrations, validateMigrationScope,
 } from "./migrations.js";
+export { discoverMigrationPlan, runPgProof } from "./pg-proof.js";

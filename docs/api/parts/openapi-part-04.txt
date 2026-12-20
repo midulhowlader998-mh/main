@@ -1,3 +1,1339 @@
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/portfolio/projects/{id}/unpublish": {
+      "post": {
+        "operationId": "portfolio_post_api_v1_portfolio_projects_by_id_unpublish",
+        "summary": "POST /api/v1/portfolio/projects/:id/unpublish",
+        "description": "Any verified session.",
+        "tags": [
+          "portfolio"
+        ],
+        "x-module": "portfolio",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/portfolio/public": {
+      "get": {
+        "operationId": "portfolio_get_api_v1_portfolio_public",
+        "summary": "GET /api/v1/portfolio/public",
+        "description": "Public: no session required.",
+        "tags": [
+          "portfolio"
+        ],
+        "x-module": "portfolio",
+        "x-permission": "public",
+        "x-schema-status": "envelope-only",
+        "security": [],
+        "responses": {
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/portfolio/public/{slug}": {
+      "get": {
+        "operationId": "portfolio_get_api_v1_portfolio_public_by_slug",
+        "summary": "GET /api/v1/portfolio/public/:slug",
+        "description": "Public: no session required.",
+        "tags": [
+          "portfolio"
+        ],
+        "x-module": "portfolio",
+        "x-permission": "public",
+        "x-schema-status": "envelope-only",
+        "security": [],
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/portfolio/public/{slug}/cv": {
+      "get": {
+        "operationId": "portfolio_get_api_v1_portfolio_public_by_slug_cv",
+        "summary": "GET /api/v1/portfolio/public/:slug/cv",
+        "description": "Public: no session required.",
+        "tags": [
+          "portfolio"
+        ],
+        "x-module": "portfolio",
+        "x-permission": "public",
+        "x-schema-status": "envelope-only",
+        "security": [],
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/portfolio/reports": {
+      "post": {
+        "operationId": "portfolio_post_api_v1_portfolio_reports",
+        "summary": "POST /api/v1/portfolio/reports",
+        "description": "Any verified session.",
+        "tags": [
+          "portfolio"
+        ],
+        "x-module": "portfolio",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/portfolio/reports/{id}/resolve": {
+      "post": {
+        "operationId": "portfolio_post_api_v1_portfolio_reports_by_id_resolve",
+        "summary": "POST /api/v1/portfolio/reports/:id/resolve",
+        "description": "Verified session plus the RBAC grant `platform.content.moderate` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "portfolio"
+        ],
+        "x-module": "portfolio",
+        "x-permission": "platform.content.moderate",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/portfolio/reports/{id}/withdraw": {
+      "post": {
+        "operationId": "portfolio_post_api_v1_portfolio_reports_by_id_withdraw",
+        "summary": "POST /api/v1/portfolio/reports/:id/withdraw",
+        "description": "Any verified session.",
+        "tags": [
+          "portfolio"
+        ],
+        "x-module": "portfolio",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/portfolio/revoke-verification": {
+      "post": {
+        "operationId": "portfolio_post_api_v1_portfolio_revoke_verification",
+        "summary": "POST /api/v1/portfolio/revoke-verification",
+        "description": "Verified session plus the RBAC grant `platform.content.moderate` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "portfolio"
+        ],
+        "x-module": "portfolio",
+        "x-permission": "platform.content.moderate",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/portfolio/skills/{id}": {
+      "patch": {
+        "operationId": "portfolio_patch_api_v1_portfolio_skills_by_id",
+        "summary": "PATCH /api/v1/portfolio/skills/:id",
+        "description": "Any verified session.",
+        "tags": [
+          "portfolio"
+        ],
+        "x-module": "portfolio",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "portfolio_delete_api_v1_portfolio_skills_by_id",
+        "summary": "DELETE /api/v1/portfolio/skills/:id",
+        "description": "Any verified session.",
+        "tags": [
+          "portfolio"
+        ],
+        "x-module": "portfolio",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/portfolio/verify": {
+      "post": {
+        "operationId": "portfolio_post_api_v1_portfolio_verify",
+        "summary": "POST /api/v1/portfolio/verify",
+        "description": "Verified session plus the RBAC grant `platform.content.moderate` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "portfolio"
+        ],
+        "x-module": "portfolio",
+        "x-permission": "platform.content.moderate",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/rbac/assignments": {
+      "get": {
+        "operationId": "rbac_get_api_v1_rbac_assignments",
+        "summary": "GET /api/v1/rbac/assignments",
+        "description": "Any verified session.",
+        "tags": [
+          "rbac"
+        ],
+        "x-module": "rbac",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      },
+      "post": {
+        "operationId": "rbac_post_api_v1_rbac_assignments",
+        "summary": "POST /api/v1/rbac/assignments",
+        "description": "Any verified session.",
+        "tags": [
+          "rbac"
+        ],
+        "x-module": "rbac",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/rbac/assignments/{id}": {
+      "delete": {
+        "operationId": "rbac_delete_api_v1_rbac_assignments_by_id",
+        "summary": "DELETE /api/v1/rbac/assignments/:id",
+        "description": "Any verified session.",
+        "tags": [
+          "rbac"
+        ],
+        "x-module": "rbac",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/rbac/check": {
+      "post": {
+        "operationId": "rbac_post_api_v1_rbac_check",
+        "summary": "POST /api/v1/rbac/check",
+        "description": "Any verified session.",
+        "tags": [
+          "rbac"
+        ],
+        "x-module": "rbac",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/rbac/custom-roles": {
+      "get": {
+        "operationId": "rbac_get_api_v1_rbac_custom_roles",
+        "summary": "GET /api/v1/rbac/custom-roles",
+        "description": "Verified session plus the RBAC grant `tenant.rbac.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "rbac"
+        ],
+        "x-module": "rbac",
+        "x-permission": "tenant.rbac.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      },
+      "post": {
+        "operationId": "rbac_post_api_v1_rbac_custom_roles",
+        "summary": "POST /api/v1/rbac/custom-roles",
+        "description": "Verified session plus the RBAC grant `tenant.rbac.custom.create` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "rbac"
+        ],
+        "x-module": "rbac",
+        "x-permission": "tenant.rbac.custom.create",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/rbac/custom-roles/{code}": {
+      "patch": {
+        "operationId": "rbac_patch_api_v1_rbac_custom_roles_by_code",
+        "summary": "PATCH /api/v1/rbac/custom-roles/:code",
+        "description": "Verified session plus the RBAC grant `tenant.rbac.custom.update` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "rbac"
+        ],
+        "x-module": "rbac",
+        "x-permission": "tenant.rbac.custom.update",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "rbac_delete_api_v1_rbac_custom_roles_by_code",
+        "summary": "DELETE /api/v1/rbac/custom-roles/:code",
+        "description": "Verified session plus the RBAC grant `tenant.rbac.custom.delete` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "rbac"
+        ],
+        "x-module": "rbac",
+        "x-permission": "tenant.rbac.custom.delete",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/rbac/matrix": {
+      "get": {
+        "operationId": "rbac_get_api_v1_rbac_matrix",
+        "summary": "GET /api/v1/rbac/matrix",
+        "description": "Any verified session.",
+        "tags": [
+          "rbac"
+        ],
+        "x-module": "rbac",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/rbac/me/effective": {
+      "get": {
+        "operationId": "rbac_get_api_v1_rbac_me_effective",
+        "summary": "GET /api/v1/rbac/me/effective",
+        "description": "Any verified session.",
+        "tags": [
+          "rbac"
+        ],
+        "x-module": "rbac",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/reputation/credentials/verify": {
+      "post": {
+        "operationId": "reputation_post_api_v1_reputation_credentials_verify",
+        "summary": "POST /api/v1/reputation/credentials/verify",
+        "description": "Public: no session required.",
+        "tags": [
+          "reputation"
+        ],
+        "x-module": "reputation",
+        "x-permission": "public",
+        "x-schema-status": "envelope-only",
+        "security": [],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/reputation/disputes/{id}": {
+      "get": {
+        "operationId": "reputation_get_api_v1_reputation_disputes_by_id",
+        "summary": "GET /api/v1/reputation/disputes/:id",
+        "description": "Any verified session.",
+        "tags": [
+          "reputation"
+        ],
+        "x-module": "reputation",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/reputation/disputes/{id}/transition": {
+      "post": {
+        "operationId": "reputation_post_api_v1_reputation_disputes_by_id_transition",
+        "summary": "POST /api/v1/reputation/disputes/:id/transition",
+        "description": "Any verified session.",
+        "tags": [
+          "reputation"
+        ],
+        "x-module": "reputation",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/reputation/events": {
+      "post": {
+        "operationId": "reputation_post_api_v1_reputation_events",
+        "summary": "POST /api/v1/reputation/events",
+        "description": "Any verified session.",
+        "tags": [
+          "reputation"
+        ],
+        "x-module": "reputation",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/reputation/events/{id}/disputes": {
+      "post": {
+        "operationId": "reputation_post_api_v1_reputation_events_by_id_disputes",
+        "summary": "POST /api/v1/reputation/events/:id/disputes",
+        "description": "Any verified session.",
+        "tags": [
+          "reputation"
+        ],
+        "x-module": "reputation",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/reputation/events/{id}/moderate": {
+      "post": {
+        "operationId": "reputation_post_api_v1_reputation_events_by_id_moderate",
+        "summary": "POST /api/v1/reputation/events/:id/moderate",
+        "description": "Verified session plus the RBAC grant `platform.content.moderate` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "reputation"
+        ],
+        "x-module": "reputation",
+        "x-permission": "platform.content.moderate",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/reputation/kill-switch": {
+      "post": {
+        "operationId": "reputation_post_api_v1_reputation_kill_switch",
+        "summary": "POST /api/v1/reputation/kill-switch",
+        "description": "Verified session plus the RBAC grant `platform.kill_switch.toggle` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "reputation"
+        ],
+        "x-module": "reputation",
+        "x-permission": "platform.kill_switch.toggle",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/reputation/ledger/verify": {
+      "get": {
+        "operationId": "reputation_get_api_v1_reputation_ledger_verify",
+        "summary": "GET /api/v1/reputation/ledger/verify",
+        "description": "Verified session plus the RBAC grant `platform.audit.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "reputation"
+        ],
+        "x-module": "reputation",
+        "x-permission": "platform.audit.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
             "$ref": "#/components/responses/Success"
           }
         }
@@ -6652,23 +7988,191 @@
       },
       "post": {
         "operationId": "tenant_post_api_v1_tenants",
-        "summary": "POST /api/v1/tenants",
+        "summary": "Create a tenant (draft; creator becomes owner, session binds to it)",
         "description": "Any verified session.",
         "tags": [
           "tenant"
         ],
         "x-module": "tenant",
         "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
+        "x-schema-status": "documented",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
           }
         ],
         "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
+          "required": true,
+          "description": "A client-sent maxMembers is refused loudly: the member cap is a plan property.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "slug",
+                  "kind",
+                  "displayName"
+                ],
+                "properties": {
+                  "slug": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 40,
+                    "pattern": "^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])?$",
+                    "description": "Subdomain label: trimmed/lowercased, 3-40 chars, no double hyphen; reserved system names and look-alikes are refused (NAME_RESERVED), a taken slug is SUBDOMAIN_TAKEN."
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "kindergarten",
+                      "primary_school",
+                      "school",
+                      "college",
+                      "school_and_college",
+                      "madrasa",
+                      "university",
+                      "polytechnic",
+                      "coaching",
+                      "shop",
+                      "creator_space",
+                      "custom"
+                    ]
+                  },
+                  "displayName": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120,
+                    "description": "Trimmed; non-blank, <= 120 chars."
+                  },
+                  "locale": {
+                    "type": "string",
+                    "description": "Optional. Only literal \"en\" selects English; anything else coerces to \"bn\"."
+                  },
+                  "timezone": {
+                    "type": "string",
+                    "description": "Optional IANA timezone; absent/empty defaults to \"Asia/Dhaka\", an unknown name is SETTINGS_INVALID."
+                  }
+                }
+              }
+            }
+          }
         },
         "responses": {
+          "201": {
+            "description": "Draft tenant created; public site stays draft until review.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "slug",
+                        "kind",
+                        "status",
+                        "settings",
+                        "memberCount",
+                        "maxMembers",
+                        "createdAt"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "slug": {
+                          "type": "string",
+                          "pattern": "^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])?$"
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "kindergarten",
+                            "primary_school",
+                            "school",
+                            "college",
+                            "school_and_college",
+                            "madrasa",
+                            "university",
+                            "polytechnic",
+                            "coaching",
+                            "shop",
+                            "creator_space",
+                            "custom"
+                          ]
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "draft",
+                            "pending_review",
+                            "active",
+                            "suspended",
+                            "closed"
+                          ],
+                          "description": "A new tenant is \"draft\" until platform review activates it."
+                        },
+                        "settings": {
+                          "type": "object",
+                          "required": [
+                            "displayName",
+                            "brandColor",
+                            "locale",
+                            "timezone"
+                          ],
+                          "properties": {
+                            "displayName": {
+                              "type": "string"
+                            },
+                            "brandColor": {
+                              "type": "string",
+                              "pattern": "^#[0-9a-fA-F]{6}$"
+                            },
+                            "locale": {
+                              "type": "string",
+                              "enum": [
+                                "bn",
+                                "en"
+                              ]
+                            },
+                            "timezone": {
+                              "type": "string",
+                              "description": "IANA timezone name."
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "memberCount": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "maxMembers": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "description": "Plan property; a client-sent maxMembers is refused, not honoured."
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
@@ -6678,20 +8182,37 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "409": {
+            "description": "409 SUBDOMAIN_TAKEN — the slug is already claimed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "422": {
+            "description": "422 NAME_RESERVED (reserved/look-alike slug), SETTINGS_INVALID (unknown timezone), or QUOTA_EXCEEDED (tenant creation cap).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "429": {
             "$ref": "#/components/responses/RateLimited"
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
           }
         }
       }
@@ -6699,23 +8220,107 @@
     "/api/v1/tenants/context": {
       "post": {
         "operationId": "tenant_post_api_v1_tenants_context",
-        "summary": "POST /api/v1/tenants/context",
+        "summary": "Switch the session's bound tenant context (membership revalidated)",
         "description": "Any verified session.",
         "tags": [
           "tenant"
         ],
         "x-module": "tenant",
         "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
+        "x-schema-status": "documented",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
           }
         ],
         "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "tenantId"
+                ],
+                "properties": {
+                  "tenantId": {
+                    "type": "string",
+                    "description": "Tenant to enter. Non-members and unknown ids answer the same CONTEXT_MISMATCH; a suspended tenant is TENANT_SUSPENDED."
+                  }
+                }
+              }
+            }
+          }
         },
         "responses": {
+          "200": {
+            "description": "Context bound server-side to this session; permissions re-derived.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "tenantId",
+                        "slug",
+                        "accountId",
+                        "role",
+                        "permissions"
+                      ],
+                      "properties": {
+                        "tenantId": {
+                          "type": "string"
+                        },
+                        "slug": {
+                          "type": "string"
+                        },
+                        "accountId": {
+                          "type": "string"
+                        },
+                        "role": {
+                          "type": "string",
+                          "enum": [
+                            "owner",
+                            "admin",
+                            "manager",
+                            "member",
+                            "viewer"
+                          ]
+                        },
+                        "permissions": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "tenant:read",
+                              "tenant:settings",
+                              "tenant:members:read",
+                              "tenant:members:manage",
+                              "tenant:roles:manage",
+                              "tenant:export",
+                              "tenant:close"
+                            ]
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
@@ -6723,7 +8328,14 @@
             "$ref": "#/components/responses/Unauthenticated"
           },
           "403": {
-            "$ref": "#/components/responses/Forbidden"
+            "description": "403 CONTEXT_MISMATCH (not a member, unknown or closed tenant — indistinguishable) or TENANT_SUSPENDED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -6736,9 +8348,6 @@
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
           }
         }
       }
@@ -6818,6 +8427,81 @@
               "type": "string"
             }
           },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/tenants/kill-switch": {
+      "get": {
+        "operationId": "tenant_get_api_v1_tenants_kill_switch",
+        "summary": "GET /api/v1/tenants/kill-switch",
+        "description": "Verified session plus the RBAC grant `platform.audit.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "tenant"
+        ],
+        "x-module": "tenant",
+        "x-permission": "platform.audit.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      },
+      "post": {
+        "operationId": "tenant_post_api_v1_tenants_kill_switch",
+        "summary": "POST /api/v1/tenants/kill-switch",
+        "description": "Verified session plus the RBAC grant `platform.kill_switch.toggle` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "tenant"
+        ],
+        "x-module": "tenant",
+        "x-permission": "platform.kill_switch.toggle",
+        "x-schema-status": "envelope-only",
+        "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
           }
@@ -7907,15 +9591,133 @@
     "/api/v1/wallet/payout-destinations": {
       "get": {
         "operationId": "wallet_get_api_v1_wallet_payout_destinations",
-        "summary": "GET /api/v1/wallet/payout-destinations",
+        "summary": "List payout destinations (own; ops see the tenant's)",
         "description": "Verified session plus the RBAC grant `tenant.wallet.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
         "tags": [
           "wallet"
         ],
         "x-module": "wallet",
         "x-permission": "tenant.wallet.read",
-        "x-schema-status": "envelope-only",
+        "x-schema-status": "documented",
         "responses": {
+          "200": {
+            "description": "Destinations in creation order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "destinations"
+                      ],
+                      "properties": {
+                        "destinations": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "id",
+                              "tenantId",
+                              "ownerAccountId",
+                              "destinationRef",
+                              "label",
+                              "last4",
+                              "status",
+                              "verificationRef",
+                              "rejectionReason",
+                              "verifiedBy",
+                              "createdAt",
+                              "updatedAt"
+                            ],
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "tenantId": {
+                                "type": "string"
+                              },
+                              "ownerAccountId": {
+                                "type": "string"
+                              },
+                              "destinationRef": {
+                                "type": "string",
+                                "maxLength": 128,
+                                "description": "Masked/tokenised descriptor only — never a raw account number."
+                              },
+                              "label": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "maxLength": 80
+                              },
+                              "last4": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "pattern": "^[0-9]{2,4}$"
+                              },
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "pending_verification",
+                                  "verified",
+                                  "rejected",
+                                  "disabled"
+                                ],
+                                "description": "Server state only: a body flag claiming verification is ignored; only platform ops can move pending_verification to verified."
+                              },
+                              "verificationRef": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "rejectionReason": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "maxLength": 500
+                              },
+                              "verifiedBy": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "createdAt": {
+                                "type": "string",
+                                "format": "date-time"
+                              },
+                              "updatedAt": {
+                                "type": "string",
+                                "format": "date-time"
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
           },
@@ -7927,31 +9729,168 @@
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
           }
         }
       },
       "post": {
         "operationId": "wallet_post_api_v1_wallet_payout_destinations",
-        "summary": "POST /api/v1/wallet/payout-destinations",
+        "summary": "Register a payout destination for ops verification (fresh step-up required)",
         "description": "Verified session plus the RBAC grant `tenant.wallet.write` (deny-by-default; tenant.* codes also need a session-bound tenant).",
         "tags": [
           "wallet"
         ],
         "x-module": "wallet",
         "x-permission": "tenant.wallet.write",
-        "x-schema-status": "envelope-only",
+        "x-schema-status": "documented",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
           }
         ],
         "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
+          "required": true,
+          "description": "Status is server state: any verified flag in the body is ignored.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "destinationRef"
+                ],
+                "properties": {
+                  "destinationRef": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "description": "Masked/tokenised payout descriptor (assertId: non-empty, <= 128 chars)."
+                  },
+                  "label": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 128,
+                    "description": "Optional owner label (input <= 128 chars); stored truncated to 80."
+                  },
+                  "last4": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^[0-9]{2,4}$",
+                    "description": "Optional 2-4 digit tail for display."
+                  }
+                }
+              }
+            }
+          }
         },
         "responses": {
+          "201": {
+            "description": "Destination registered as pending_verification; unusable for payouts until ops verify it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "tenantId",
+                        "ownerAccountId",
+                        "destinationRef",
+                        "label",
+                        "last4",
+                        "status",
+                        "verificationRef",
+                        "rejectionReason",
+                        "verifiedBy",
+                        "createdAt",
+                        "updatedAt"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "tenantId": {
+                          "type": "string"
+                        },
+                        "ownerAccountId": {
+                          "type": "string"
+                        },
+                        "destinationRef": {
+                          "type": "string",
+                          "maxLength": 128,
+                          "description": "Masked/tokenised descriptor only — never a raw account number."
+                        },
+                        "label": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "maxLength": 80
+                        },
+                        "last4": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "pattern": "^[0-9]{2,4}$"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "pending_verification",
+                            "verified",
+                            "rejected",
+                            "disabled"
+                          ],
+                          "description": "Server state only: a body flag claiming verification is ignored; only platform ops can move pending_verification to verified."
+                        },
+                        "verificationRef": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "rejectionReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "maxLength": 500
+                        },
+                        "verifiedBy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
@@ -7959,7 +9898,14 @@
             "$ref": "#/components/responses/Unauthenticated"
           },
           "403": {
-            "$ref": "#/components/responses/Forbidden"
+            "description": "403 STEP_UP_REQUIRED (no fresh step-up stamp on the session) or FORBIDDEN (missing wallet write grant).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -7972,9 +9918,6 @@
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
           }
         }
       }
@@ -7982,14 +9925,14 @@
     "/api/v1/wallet/payout-destinations/{id}/disable": {
       "post": {
         "operationId": "wallet_post_api_v1_wallet_payout_destinations_by_id_disable",
-        "summary": "POST /api/v1/wallet/payout-destinations/:id/disable",
+        "summary": "Disable a payout destination (owner or ops; no body fields read)",
         "description": "Verified session plus the RBAC grant `tenant.wallet.write` (deny-by-default; tenant.* codes also need a session-bound tenant).",
         "tags": [
           "wallet"
         ],
         "x-module": "wallet",
         "x-permission": "tenant.wallet.write",
-        "x-schema-status": "envelope-only",
+        "x-schema-status": "documented",
         "parameters": [
           {
             "name": "id",
@@ -8004,11 +9947,133 @@
           }
         ],
         "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
+          "required": true,
+          "description": "No body fields are read; an empty JSON object (or empty body) is the whole request.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          }
         },
         "responses": {
+          "200": {
+            "description": "Destination disabled; it can no longer satisfy a payout.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "tenantId",
+                        "ownerAccountId",
+                        "destinationRef",
+                        "label",
+                        "last4",
+                        "status",
+                        "verificationRef",
+                        "rejectionReason",
+                        "verifiedBy",
+                        "createdAt",
+                        "updatedAt"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "tenantId": {
+                          "type": "string"
+                        },
+                        "ownerAccountId": {
+                          "type": "string"
+                        },
+                        "destinationRef": {
+                          "type": "string",
+                          "maxLength": 128,
+                          "description": "Masked/tokenised descriptor only — never a raw account number."
+                        },
+                        "label": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "maxLength": 80
+                        },
+                        "last4": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "pattern": "^[0-9]{2,4}$"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "pending_verification",
+                            "verified",
+                            "rejected",
+                            "disabled"
+                          ],
+                          "description": "Server state only: a body flag claiming verification is ignored; only platform ops can move pending_verification to verified."
+                        },
+                        "verificationRef": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "rejectionReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "maxLength": 500
+                        },
+                        "verifiedBy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "description": "400 VALIDATION_FAILED — unknown id, another owner's destination (indistinguishable), or already disabled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
@@ -8027,9 +10092,6 @@
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
           }
         }
       }
@@ -8037,14 +10099,14 @@
     "/api/v1/wallet/payout-destinations/{id}/reject": {
       "post": {
         "operationId": "wallet_post_api_v1_wallet_payout_destinations_by_id_reject",
-        "summary": "POST /api/v1/wallet/payout-destinations/:id/reject",
+        "summary": "Ops: reject a pending payout destination",
         "description": "Verified session plus the RBAC grant `platform.wallet.operate` (deny-by-default; tenant.* codes also need a session-bound tenant).",
         "tags": [
           "wallet"
         ],
         "x-module": "wallet",
         "x-permission": "platform.wallet.operate",
-        "x-schema-status": "envelope-only",
+        "x-schema-status": "documented",
         "parameters": [
           {
             "name": "id",
@@ -8059,17 +10121,154 @@
           }
         ],
         "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "reason"
+                ],
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "description": "Rejection reason (stored truncated to 500; input bound is 128)."
+                  }
+                }
+              }
+            }
+          }
         },
         "responses": {
+          "200": {
+            "description": "Destination rejected.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "tenantId",
+                        "ownerAccountId",
+                        "destinationRef",
+                        "label",
+                        "last4",
+                        "status",
+                        "verificationRef",
+                        "rejectionReason",
+                        "verifiedBy",
+                        "createdAt",
+                        "updatedAt"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "tenantId": {
+                          "type": "string"
+                        },
+                        "ownerAccountId": {
+                          "type": "string"
+                        },
+                        "destinationRef": {
+                          "type": "string",
+                          "maxLength": 128,
+                          "description": "Masked/tokenised descriptor only — never a raw account number."
+                        },
+                        "label": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "maxLength": 80
+                        },
+                        "last4": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "pattern": "^[0-9]{2,4}$"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "pending_verification",
+                            "verified",
+                            "rejected",
+                            "disabled"
+                          ],
+                          "description": "Server state only: a body flag claiming verification is ignored; only platform ops can move pending_verification to verified."
+                        },
+                        "verificationRef": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "rejectionReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "maxLength": 500
+                        },
+                        "verifiedBy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "description": "400 VALIDATION_FAILED — unknown id, wrong tenant, or a status that no longer allows this transition (details carry the field/status).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
           },
           "403": {
-            "$ref": "#/components/responses/Forbidden"
+            "description": "403 FORBIDDEN — missing ops/write grant, or ops acting on their own destination.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -8082,9 +10281,6 @@
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
           }
         }
       }
@@ -8092,14 +10288,14 @@
     "/api/v1/wallet/payout-destinations/{id}/verify": {
       "post": {
         "operationId": "wallet_post_api_v1_wallet_payout_destinations_by_id_verify",
-        "summary": "POST /api/v1/wallet/payout-destinations/:id/verify",
+        "summary": "Ops: verify a payout destination's ownership (never one's own)",
         "description": "Verified session plus the RBAC grant `platform.wallet.operate` (deny-by-default; tenant.* codes also need a session-bound tenant).",
         "tags": [
           "wallet"
         ],
         "x-module": "wallet",
         "x-permission": "platform.wallet.operate",
-        "x-schema-status": "envelope-only",
+        "x-schema-status": "documented",
         "parameters": [
           {
             "name": "id",
@@ -8114,17 +10310,154 @@
           }
         ],
         "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "verificationRef"
+                ],
+                "properties": {
+                  "verificationRef": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "description": "Evidence reference for the out-of-band ownership check (provider name-match / micro-deposit)."
+                  }
+                }
+              }
+            }
+          }
         },
         "responses": {
+          "200": {
+            "description": "Destination verified and usable for payouts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "tenantId",
+                        "ownerAccountId",
+                        "destinationRef",
+                        "label",
+                        "last4",
+                        "status",
+                        "verificationRef",
+                        "rejectionReason",
+                        "verifiedBy",
+                        "createdAt",
+                        "updatedAt"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "tenantId": {
+                          "type": "string"
+                        },
+                        "ownerAccountId": {
+                          "type": "string"
+                        },
+                        "destinationRef": {
+                          "type": "string",
+                          "maxLength": 128,
+                          "description": "Masked/tokenised descriptor only — never a raw account number."
+                        },
+                        "label": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "maxLength": 80
+                        },
+                        "last4": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "pattern": "^[0-9]{2,4}$"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "pending_verification",
+                            "verified",
+                            "rejected",
+                            "disabled"
+                          ],
+                          "description": "Server state only: a body flag claiming verification is ignored; only platform ops can move pending_verification to verified."
+                        },
+                        "verificationRef": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "rejectionReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "maxLength": 500
+                        },
+                        "verifiedBy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "description": "400 VALIDATION_FAILED — unknown id, wrong tenant, or a status that no longer allows this transition (details carry the field/status).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
           },
           "403": {
-            "$ref": "#/components/responses/Forbidden"
+            "description": "403 FORBIDDEN — missing ops/write grant, or ops acting on their own destination.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -8137,9 +10470,6 @@
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
           }
         }
       }

@@ -1,0 +1,293 @@
+/**
+ * Wave 22 Dev1 — pg-proof harness logic over a scripted fake pool.
+ *
+ * This proves orchestration only: scope order (platform last),
+ * counted apply/idempotent/rollback/reapply, step sequencing and
+ * the non-empty-database refusal. It does NOT prove live
+ * PostgreSQL semantics — no server exists in this workspace, and
+ * the report under test carries live:false for exactly that
+ * reason. Live proof = tools/pg-proof.mjs with DATABASE_URL +
+ * PG_PROOF_DISPOSABLE=1 against a disposable database.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
+import { createPostgresAdapter } from "../src/index.js";
+import { discoverMigrationPlan, runPgProof } from "../src/pg-proof.js";
+
+const rootDir = fileURLToPath(new URL("../../..", import.meta.url));
+const execFileAsync = promisify(execFile);
+
+/**
+ * Shared fake server state across adapters (restart = new adapter,
+ * same state). Implements just the statements the harness and the
+ * migration runner issue, with tenant filtering honouring the
+ * SET LOCAL ROLE / app.tenant_id context the harness sets.
+ */
+function fakeServer({ preexisting = [] } = {}) {
+  const state = {
+    tracking: new Map(preexisting), // id -> checksum
+    tenants: new Map(), // id -> slug
+    members: [], // { tenant_id }
+    execSqlCount: 0,
+    statements: [],
+  };
+  function makePool() {
+    async function query(text, params = []) {
+      state.statements.push(text);
+      const sql = text.trim();
+      if (["BEGIN", "COMMIT", "ROLLBACK"].includes(sql)) {
+        return { rows: [], rowCount: 0 };
+      }
+      if (sql.includes("pg_try_advisory_lock")) {
+        return { rows: [{ locked: true }], rowCount: 1 };
+      }
+      if (sql.includes("pg_advisory_unlock")) {
+        return { rows: [{ unlocked: true }], rowCount: 1 };
+      }
+      if (sql.startsWith("SELECT version()")) {
+        return { rows: [{ version: "PostgreSQL 16.0 (fake)", user: "proof" }],
+          rowCount: 1 };
+      }
+      if (sql.includes("to_regclass")) {
+        return { rows: [{ reg: state.tracking.size || state.execSqlCount
+          ? "schema_migrations" : null }], rowCount: 1 };
+      }
+      if (sql.includes("schema_migrations") && sql.startsWith("SELECT")) {
+        if (sql.includes("count(*)")) {
+          return { rows: [{ n: state.tracking.size }], rowCount: 1 };
+        }
+        return { rows: [...state.tracking].map(([id, checksum]) =>
+          ({ id, checksum })), rowCount: state.tracking.size };
+      }
+      if (sql.startsWith("INSERT INTO \"schema_migrations\"") ||
+          sql.startsWith("INSERT INTO schema_migrations")) {
+        state.tracking.set(params[0], params[1]);
+        return { rows: [], rowCount: 1 };
+      }
+      if (sql.startsWith("DELETE FROM \"schema_migrations\"")) {
+        state.tracking.delete(params[0]);
+        return { rows: [], rowCount: 1 };
+      }
+      if (sql.includes("FROM pg_tables")) {
+        const n = sql.includes("<> 'schema_migrations'")
+          ? (state.tracking.size > 0 ? 290 : 0)
+          : (state.tracking.size > 0 || preexisting.length ? 291 : 0);
+        return { rows: [{ n }], rowCount: 1 };
+      }
+      if (sql.includes("FROM pg_roles")) {
+        return { rows: [
+          { rolname: "main_app", rolsuper: false, rolbypassrls: false },
+          { rolname: "main_service", rolsuper: false, rolbypassrls: true },
+        ], rowCount: 2 };
+      }
+      if (sql.includes("has_table_privilege")) {
+        return { rows: [{ tracking: false, audit_update: false }], rowCount: 1 };
+      }
+      // Tenant context is tracked per pool client below via closure
+      // variables on the client object; pool-level query has none.
+      throw new Error(`fake server: unscripted statement: ${sql.slice(0, 120)}`);
+    }
+    return {
+      query,
+      async connect() {
+        let role = null;
+        let tenantId = null;
+        return {
+          async query(text, params = []) {
+            const sql = text.trim();
+            if (sql === "BEGIN") { role = null; tenantId = null; }
+            if (sql.startsWith("SET LOCAL ROLE")) {
+              role = sql.replace("SET LOCAL ROLE ", "");
+              state.statements.push(text);
+              return { rows: [], rowCount: 0 };
+            }
+            if (sql.includes("set_config('app.tenant_id'")) {
+              tenantId = params[0];
+              state.statements.push(text);
+              return { rows: [{ set_config: tenantId }], rowCount: 1 };
+            }
+            if (sql.startsWith("INSERT INTO tenant_tenants")) {
+              state.statements.push(text);
+              if (role === "main_app" && params[0] !== tenantId) {
+                throw Object.assign(new Error("new row violates RLS policy"),
+                  { code: "42501" });
+              }
+              state.tenants.set(params[0], params[1]);
+              return { rows: [], rowCount: 1 };
+            }
+            if (sql.startsWith("INSERT INTO tenant_memberships")) {
+              state.statements.push(text);
+              state.members.push({ tenant_id: params[1] });
+              return { rows: [], rowCount: 1 };
+            }
+            if (sql.includes("FROM tenant_tenants")) {
+              state.statements.push(text);
+              const visible = role === "main_app"
+                ? [...state.tenants.keys()].filter((id) => id === tenantId)
+                : [...state.tenants.keys()];
+              if (sql.includes("count(*)")) {
+                return { rows: [{ n: visible.length }], rowCount: 1 };
+              }
+              return { rows: visible.sort().map((id) => ({ id })),
+                rowCount: visible.length };
+            }
+            if (sql.includes("FROM tenant_memberships")) {
+              state.statements.push(text);
+              const visible = state.members
+                .filter((m) => role !== "main_app" || m.tenant_id === tenantId);
+              return { rows: visible, rowCount: visible.length };
+            }
+            // Migration DDL via execSql arrives as one multi-statement
+            // string; the fake records it without executing.
+            if (!/^(SELECT|INSERT|DELETE|UPDATE)\b/.test(sql) ||
+                sql.includes(";\n") || sql.length > 400) {
+              state.execSqlCount++;
+              state.statements.push("EXECSQL");
+              return { rows: [], rowCount: 0 };
+            }
+            return query(text, params);
+          },
+          release() {},
+        };
+      },
+      async end() {},
+    };
+  }
+  return { state, makePool };
+}
+
+function fakeIdentityFactory() {
+  const accounts = new Map(); // email -> { password, accountId, sessions[] }
+  return () => ({
+    async register({ email, password }) {
+      accounts.set(email, { password, accountId: "acc-proof", sessions: [] });
+      return { accepted: true };
+    },
+    async login(email, password) {
+      const account = accounts.get(email);
+      if (!account || account.password !== password) {
+        throw Object.assign(new Error("invalid"), { code: "AUTH_INVALID" });
+      }
+      account.sessions.push({ revoked: false });
+      // Cap 3 pruning, mirroring the real service contract.
+      const live = account.sessions.filter((s) => !s.revoked);
+      for (const oldest of live.slice(0, Math.max(0, live.length - 3))) {
+        oldest.revoked = true;
+      }
+      return { accountId: account.accountId,
+        sessionToken: `tok-${account.sessions.length}` };
+    },
+    async authenticate(token) {
+      if (!token.startsWith("tok-")) throw new Error("bad token");
+      return { accountId: "acc-proof" };
+    },
+    async listSessions() {
+      return [...accounts.values()][0].sessions;
+    },
+  });
+}
+
+function fakeRateStoreFactory() {
+  const counts = new Map();
+  return () => ({
+    async hit(key, { max, windowMs, now }) {
+      const count = (counts.get(key) ?? 0) + 1;
+      counts.set(key, count);
+      return { allowed: count <= max, remaining: Math.max(0, max - count),
+        resetAt: now + windowMs, retryAfterMs: count <= max ? 0 : windowMs };
+    },
+  });
+}
+
+test("discovery: 39 module scopes + platform last, every migration has a down", async () => {
+  const plan = await discoverMigrationPlan(rootDir);
+  assert.equal(plan.length, 40);
+  assert.equal(plan.at(-1).scope, "platform");
+  assert.deepEqual(plan.slice(0, -1).map((s) => s.scope),
+    [...plan.slice(0, -1).map((s) => s.scope)].sort(),
+    "module scopes alphabetical");
+  const total = plan.reduce((n, s) => n + s.migrations.length, 0);
+  // Counted from disk, never hardcoded: other waves add migrations.
+  assert.ok(total >= 96, `only ${total} migrations discovered`);
+  for (const { scope, migrations } of plan) {
+    for (const m of migrations) {
+      assert.ok(m.downSql, `${scope}/${m.id} has no down SQL`);
+    }
+  }
+});
+
+test("harness logic: counted apply/idempotent/identity/tenant/rate/rollback/reapply", async () => {
+  const { state, makePool } = fakeServer();
+  const report = await runPgProof({
+    rootDir, live: false,
+    createAdapter: () => createPostgresAdapter({ pool: makePool() }),
+    createIdentity: fakeIdentityFactory(),
+    createRateLimitStore: fakeRateStoreFactory(),
+  });
+  assert.equal(report.live, false);
+  assert.match(report.note, /NOT live proof/);
+  assert.equal(report.ok, true, JSON.stringify(report.steps, null, 2));
+  assert.deepEqual(report.steps.map((s) => s.name), [
+    "preflight", "apply", "idempotent-rerun",
+    "identity-register-restart-login", "cross-tenant-main-app",
+    "rate-limit-shared-store", "rollback", "reapply-after-rollback",
+  ]);
+  assert.ok(report.steps.every((s) => s.ok));
+  assert.equal(report.counts.scopes, 40);
+  assert.ok(report.counts.migrations >= 96);
+  assert.equal(report.counts.applied, report.counts.migrations);
+  assert.equal(report.counts.rolledBack, report.counts.migrations);
+  assert.equal(report.counts.reapplied, report.counts.migrations);
+  assert.equal(report.counts.tablesAfterRollback, 0);
+  assert.equal(report.counts.liveSessionsAfter5LoginsAtCap3, 3);
+  assert.equal(state.tracking.size, report.counts.migrations,
+    "reapply leaves the DB migrated");
+});
+
+test("harness refuses a non-empty database before mutating anything", async () => {
+  const { state, makePool } = fakeServer({
+    preexisting: [["identity/0001_identity", "deadbeef"]],
+  });
+  const report = await runPgProof({
+    rootDir, live: false,
+    createAdapter: () => createPostgresAdapter({ pool: makePool() }),
+    createIdentity: fakeIdentityFactory(),
+    createRateLimitStore: fakeRateStoreFactory(),
+  });
+  assert.equal(report.ok, false);
+  assert.equal(report.steps.length, 1);
+  assert.equal(report.steps[0].name, "preflight");
+  assert.match(report.error, /not empty/);
+  assert.equal(state.execSqlCount, 0, "no migration SQL executed");
+  assert.equal(state.tracking.size, 1, "pre-existing row untouched");
+});
+
+test("CLI without DATABASE_URL exits 2 and says proof is pending", async () => {
+  const env = { ...process.env };
+  delete env.DATABASE_URL;
+  delete env.PG_PROOF_DISPOSABLE;
+  await assert.rejects(
+    execFileAsync(process.execPath, ["tools/pg-proof.mjs"],
+      { cwd: rootDir, env }),
+    (err) => {
+      assert.equal(err.code, 2);
+      assert.match(err.stderr, /still PENDING/);
+      return true;
+    });
+  // DATABASE_URL present but disposable not acknowledged: also 2,
+  // and the URL (with its password) never appears in output.
+  await assert.rejects(
+    execFileAsync(process.execPath, ["tools/pg-proof.mjs"], {
+      cwd: rootDir,
+      env: { ...env, DATABASE_URL: "postgres://u:secretpw@localhost:5432/x" },
+    }),
+    (err) => {
+      assert.equal(err.code, 2);
+      assert.match(err.stderr, /refusing to run/);
+      assert.ok(!`${err.stdout}${err.stderr}`.includes("secretpw"));
+      return true;
+    });
+});

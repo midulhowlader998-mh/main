@@ -51,8 +51,17 @@ envelope; the raw document is this directory's `openapi.json`.
   writes to non-public routes, and the pipeline error responses
   (400/401/403/413/415/429/500 as applicable; `GET /health` is
   rate-limit-exempt and claims no 429).
-- **Envelope-only bodies:** the route table carries no body schemas,
-  so none are invented. Operations are marked
+- **Real body schemas on core routes (16 operations):** auth
+  register/login/step-up/MFA (9), tenant create/context (2) and
+  wallet payout-destinations (5) carry request/response schemas read
+  out of the handlers/services/validation code
+  (`apps/api/src/server/openapi-overrides.js`), marked
+  `x-schema-status: "documented"` with exact 2xx statuses and the
+  real error codes. Where the server coerces instead of rejecting
+  (locale, rememberMe) or answers malformed credentials with the
+  generic `AUTH_INVALID`, the schema description says so.
+- **Envelope-only bodies everywhere else:** the route table carries
+  no body schemas, so none are invented. Those operations are marked
   `x-schema-status: "envelope-only"`; success is the proven
   `{ data, requestId }` envelope with free-form `data`, errors are
   `{ error: { code, message: { en, bn }, details? }, requestId }`,
@@ -64,14 +73,22 @@ envelope; the raw document is this directory's `openapi.json`.
 
 ## Adding a real schema for an endpoint
 
-Pass `overrides` to `buildOpenApiDocument(routes, { overrides })`
-keyed by `"METHOD /path"` (router pattern form) with any of
-`summary`, `description`, `requestBody`, `parameters`, `responses`.
-The operation's `x-schema-status` becomes `"documented"`.
-`operationId`, tags and `x-permission` are route-table facts and
-cannot be overridden. An override naming a route that no longer
-exists throws `SPEC_DRIFT` at generation time, so stale schemas
-cannot survive a route removal.
+Add the schema to `CORE_SCHEMA_OVERRIDES` in
+`apps/api/src/server/openapi-overrides.js`, keyed by `"METHOD /path"`
+(router pattern form) with any of `summary`, `description`,
+`requestBody`, `parameters`, `responses` — fields/types/required
+read from the handler and service code, never guessed from the route
+name. The generator passes the overrides to
+`buildOpenApiDocument(routes, { overrides })`; an operation with a
+real `requestBody`/`responses` becomes `x-schema-status:
+"documented"` (a summary alone does not), and an exact 2xx in the
+override replaces the generated `2XX`. `operationId`, tags and
+`x-permission` are route-table facts and cannot be overridden.
+Overrides are validated at generation time: unknown keys, malformed
+schemas (bad type, required field without a property schema,
+uncompilable pattern), non-exact response keys — and an override
+naming a route that no longer exists — all throw `SPEC_DRIFT`, so
+stale or broken schemas cannot survive silently.
 
 Generator: `apps/api/src/server/openapi.js` (pure, deterministic —
 sorted output, no timestamps; duplicate routes / operationId

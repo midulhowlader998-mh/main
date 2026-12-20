@@ -3,7 +3,7 @@
   "info": {
     "title": "MAIN API",
     "version": "1.0.0",
-    "description": "Generated from the live route table (router.list()) by apps/api/src/server/openapi.js — do not hand-edit; regenerate with `npm run openapi:generate` and verify with `npm run openapi:check`. Every response uses the envelope { data, requestId } on success and { error: { code, message: { en, bn }, details? }, requestId } on error. Per-endpoint body schemas are envelope-only today (x-schema-status on each operation): the route table does not carry body schemas, so none are invented. Authentication is the session cookie only (no bearer tokens in the wired app); cookie-authenticated writes must also send the x-csrf-token header. x-permission is the exact gate the server enforces: \"public\" needs no session, \"public:signature-verified\" is a webhook whose handler verifies the provider signature, \"authenticated\" needs any verified session, and a dotted code additionally needs that RBAC grant (deny-by-default)."
+    "description": "Generated from the live route table (router.list()) by apps/api/src/server/openapi.js — do not hand-edit; regenerate with `npm run openapi:generate` and verify with `npm run openapi:check`. Every response uses the envelope { data, requestId } on success and { error: { code, message: { en, bn }, details? }, requestId } on error. Core routes (auth, tenant create/context, wallet payout destinations) carry real body schemas read from the handlers (x-schema-status: documented); every other operation is envelope-only — the route table does not carry body schemas, so none are invented. Authentication is the session cookie only (no bearer tokens in the wired app); cookie-authenticated writes must also send the x-csrf-token header. x-permission is the exact gate the server enforces: \"public\" needs no session, \"public:signature-verified\" is a webhook whose handler verifies the provider signature, \"authenticated\" needs any verified session, and a dotted code additionally needs that RBAC grant (deny-by-default)."
   },
   "servers": [
     {
@@ -27,7 +27,7 @@
     },
     {
       "name": "ai",
-      "description": "5 operation(s) registered by the \"ai\" module."
+      "description": "7 operation(s) registered by the \"ai\" module."
     },
     {
       "name": "analytics",
@@ -63,7 +63,7 @@
     },
     {
       "name": "community",
-      "description": "44 operation(s) registered by the \"community\" module."
+      "description": "46 operation(s) registered by the \"community\" module."
     },
     {
       "name": "courses",
@@ -75,7 +75,7 @@
     },
     {
       "name": "developer",
-      "description": "17 operation(s) registered by the \"developer\" module."
+      "description": "19 operation(s) registered by the \"developer\" module."
     },
     {
       "name": "domains",
@@ -83,7 +83,7 @@
     },
     {
       "name": "earning",
-      "description": "33 operation(s) registered by the \"earning\" module."
+      "description": "35 operation(s) registered by the \"earning\" module."
     },
     {
       "name": "exam",
@@ -171,7 +171,7 @@
     },
     {
       "name": "tenant",
-      "description": "18 operation(s) registered by the \"tenant\" module."
+      "description": "20 operation(s) registered by the \"tenant\" module."
     },
     {
       "name": "wallet",
@@ -3620,6 +3620,81 @@
         }
       }
     },
+    "/api/v1/ai/kill-switch": {
+      "get": {
+        "operationId": "ai_get_api_v1_ai_kill_switch",
+        "summary": "GET /api/v1/ai/kill-switch",
+        "description": "Verified session plus the RBAC grant `platform.audit.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "ai"
+        ],
+        "x-module": "ai",
+        "x-permission": "platform.audit.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      },
+      "post": {
+        "operationId": "ai_post_api_v1_ai_kill_switch",
+        "summary": "POST /api/v1/ai/kill-switch",
+        "description": "Verified session plus the RBAC grant `platform.kill_switch.toggle` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "ai"
+        ],
+        "x-module": "ai",
+        "x-permission": "platform.kill_switch.toggle",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
     "/api/v1/ai/status": {
       "get": {
         "operationId": "ai_get_api_v1_ai_status",
@@ -6173,28 +6248,91 @@
     "/api/v1/auth/backup-codes": {
       "post": {
         "operationId": "identity_post_api_v1_auth_backup_codes",
-        "summary": "POST /api/v1/auth/backup-codes",
+        "summary": "Issue 10 single-use MFA backup codes (shown once, hashes stored)",
         "description": "Any verified session.",
         "tags": [
           "identity"
         ],
         "x-module": "identity",
         "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
+        "x-schema-status": "documented",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
           }
         ],
         "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
+          "required": true,
+          "description": "Replaces any previously issued backup codes.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "password"
+                ],
+                "properties": {
+                  "password": {
+                    "type": "string",
+                    "format": "password",
+                    "description": "Current account password. A wrong or malformed value is the generic AUTH_INVALID."
+                  }
+                }
+              }
+            }
+          }
         },
         "responses": {
+          "201": {
+            "description": "Fresh backup codes; plaintext is shown exactly once.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "codes"
+                      ],
+                      "properties": {
+                        "codes": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          },
+                          "minItems": 10,
+                          "maxItems": 10
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
           "401": {
-            "$ref": "#/components/responses/Unauthenticated"
+            "description": "401 AUTH_INVALID — password re-proof failed; or SESSION_REVOKED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
@@ -6210,9 +6348,6 @@
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
           }
         }
       }
@@ -6250,21 +6385,125 @@
     "/api/v1/auth/login": {
       "post": {
         "operationId": "identity_post_api_v1_auth_login",
-        "summary": "POST /api/v1/auth/login",
+        "summary": "Log in (session cookie issued; token never in the body)",
         "description": "Public: no session required.",
         "tags": [
           "identity"
         ],
         "x-module": "identity",
         "x-permission": "public",
-        "x-schema-status": "envelope-only",
+        "x-schema-status": "documented",
         "security": [],
         "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "email",
+                  "password"
+                ],
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "format": "email",
+                    "maxLength": 254,
+                    "description": "A malformed email takes the same dummy-verify path as an unknown one: the answer is the generic AUTH_INVALID, never a field validation error."
+                  },
+                  "password": {
+                    "type": "string",
+                    "format": "password",
+                    "description": "Empty or over-128-char passwords count as a wrong password (AUTH_INVALID), not a validation error."
+                  },
+                  "deviceLabel": {
+                    "type": "string",
+                    "description": "Optional; non-string values become \"unknown\". Trimmed, control-stripped and bounded server-side before storing."
+                  },
+                  "rememberMe": {
+                    "type": "boolean",
+                    "description": "Only literal true extends the session; every other value means do not remember, never an error."
+                  }
+                }
+              }
+            }
+          }
         },
         "responses": {
+          "200": {
+            "description": "Logged in. The session token travels only in the HttpOnly session cookie (Set-Cookie), never in this body.",
+            "headers": {
+              "Set-Cookie": {
+                "description": "HttpOnly session cookie (and trusted-device cookie when issued).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "accountId",
+                        "emailVerified",
+                        "expiresAt"
+                      ],
+                      "properties": {
+                        "accountId": {
+                          "type": "string"
+                        },
+                        "emailVerified": {
+                          "type": "boolean",
+                          "description": "Explicit: a pending-verification login is never shown as verified."
+                        },
+                        "expiresAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "description": "Stored session expiry; cookie Max-Age states the same lifetime."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "description": "401 AUTH_INVALID — email or password incorrect (malformed email and empty/over-long password answer identically, with no field detail).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403 ACCOUNT_CLOSED — only after the password matched; never an existence oracle.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -6273,13 +6512,17 @@
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "429": {
-            "$ref": "#/components/responses/RateLimited"
+            "description": "429 LOGIN_LOCKED (too many failed attempts; no lockedUntil detail) or RATE_LIMITED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
           }
         }
       }
@@ -6364,15 +6607,62 @@
     "/api/v1/auth/mfa": {
       "get": {
         "operationId": "identity_get_api_v1_auth_mfa",
-        "summary": "GET /api/v1/auth/mfa",
+        "summary": "MFA status for the signed-in account",
         "description": "Any verified session.",
         "tags": [
           "identity"
         ],
         "x-module": "identity",
         "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
+        "x-schema-status": "documented",
         "responses": {
+          "200": {
+            "description": "MFA enrollment state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "enabled",
+                        "pending",
+                        "confirmedAt"
+                      ],
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean",
+                          "description": "An active TOTP credential exists."
+                        },
+                        "pending": {
+                          "type": "boolean",
+                          "description": "Enrollment started but not yet confirmed."
+                        },
+                        "confirmedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
           },
@@ -6384,9 +6674,6 @@
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
           }
         }
       }
@@ -6394,28 +6681,85 @@
     "/api/v1/auth/mfa/confirm": {
       "post": {
         "operationId": "identity_post_api_v1_auth_mfa_confirm",
-        "summary": "POST /api/v1/auth/mfa/confirm",
+        "summary": "Confirm TOTP enrollment (activates MFA, stamps step-up)",
         "description": "Any verified session.",
         "tags": [
           "identity"
         ],
         "x-module": "identity",
         "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
+        "x-schema-status": "documented",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
           }
         ],
         "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "code"
+                ],
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "pattern": "^[0-9]{6}$",
+                    "description": "6-digit TOTP code (whitespace stripped; ±1 step skew, replay refused)."
+                  }
+                }
+              }
+            }
+          }
         },
         "responses": {
+          "200": {
+            "description": "MFA active.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "enabled"
+                      ],
+                      "properties": {
+                        "enabled": {
+                          "const": true
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
           "401": {
-            "$ref": "#/components/responses/Unauthenticated"
+            "description": "401 AUTH_INVALID (wrong TOTP code), MFA_REQUIRED (no pending enrollment), or SESSION_REVOKED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
@@ -6431,9 +6775,6 @@
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
           }
         }
       }
@@ -6441,28 +6782,89 @@
     "/api/v1/auth/mfa/disable": {
       "post": {
         "operationId": "identity_post_api_v1_auth_mfa_disable",
-        "summary": "POST /api/v1/auth/mfa/disable",
+        "summary": "Disable MFA (password plus second factor when active)",
         "description": "Any verified session.",
         "tags": [
           "identity"
         ],
         "x-module": "identity",
         "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
+        "x-schema-status": "documented",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
           }
         ],
         "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "password"
+                ],
+                "properties": {
+                  "password": {
+                    "type": "string",
+                    "format": "password",
+                    "description": "Current account password. A wrong or malformed value is the generic AUTH_INVALID."
+                  },
+                  "code": {
+                    "type": "string",
+                    "description": "Required when MFA is active: a TOTP code or a single-use backup code. A stolen password alone cannot strip MFA."
+                  }
+                }
+              }
+            }
+          }
         },
         "responses": {
+          "200": {
+            "description": "MFA disabled (also the answer when none was enrolled).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "enabled"
+                      ],
+                      "properties": {
+                        "enabled": {
+                          "const": false
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
           "401": {
-            "$ref": "#/components/responses/Unauthenticated"
+            "description": "401 AUTH_INVALID (password re-proof failed) or MFA_REQUIRED (active MFA but no valid second factor).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
@@ -6478,9 +6880,6 @@
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
           }
         }
       }
@@ -6488,28 +6887,102 @@
     "/api/v1/auth/mfa/enroll": {
       "post": {
         "operationId": "identity_post_api_v1_auth_mfa_enroll",
-        "summary": "POST /api/v1/auth/mfa/enroll",
+        "summary": "Begin TOTP MFA enrollment (password re-proof; secret shown once)",
         "description": "Any verified session.",
         "tags": [
           "identity"
         ],
         "x-module": "identity",
         "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
+        "x-schema-status": "documented",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
           }
         ],
         "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "password"
+                ],
+                "properties": {
+                  "password": {
+                    "type": "string",
+                    "format": "password",
+                    "description": "Current account password. A wrong or malformed value is the generic AUTH_INVALID."
+                  }
+                }
+              }
+            }
+          }
         },
         "responses": {
+          "201": {
+            "description": "Pending enrollment created; confirm with a TOTP code to activate.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "secret",
+                        "otpauthUri",
+                        "status"
+                      ],
+                      "properties": {
+                        "secret": {
+                          "type": "string",
+                          "description": "Base32 TOTP secret, returned exactly once; stored encrypted."
+                        },
+                        "otpauthUri": {
+                          "type": "string",
+                          "description": "otpauth://totp URI (SHA1, 6 digits, 30s period) for authenticator apps."
+                        },
+                        "status": {
+                          "const": "pending"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "description": "400 VALIDATION_ERROR — MFA already enabled (field mfa, reason already_enabled).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "401": {
-            "$ref": "#/components/responses/Unauthenticated"
+            "description": "401 AUTH_INVALID — password re-proof failed; or SESSION_REVOKED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
@@ -6525,9 +6998,6 @@
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
           }
         }
       }
@@ -6609,21 +7079,147 @@
     "/api/v1/auth/register": {
       "post": {
         "operationId": "identity_post_api_v1_auth_register",
-        "summary": "POST /api/v1/auth/register",
+        "summary": "Register an account (202 acceptance; email verification follows)",
         "description": "Public: no session required.",
         "tags": [
           "identity"
         ],
         "x-module": "identity",
         "x-permission": "public",
-        "x-schema-status": "envelope-only",
+        "x-schema-status": "documented",
         "security": [],
         "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
+          "required": true,
+          "description": "Unknown fields are ignored. The response is identical for a fresh and a duplicate email/phone, so it cannot reveal existing accounts.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "email",
+                  "handle",
+                  "displayName",
+                  "password",
+                  "dateOfBirth",
+                  "termsAccepted",
+                  "termsVersion"
+                ],
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "format": "email",
+                    "maxLength": 254,
+                    "description": "Trimmed and lowercased server-side; local part <= 64 chars, domain must contain a dot. A duplicate email/phone answers the same 202 acceptance as a fresh registration."
+                  },
+                  "phone": {
+                    "type": "string",
+                    "pattern": "^\\+[1-9]\\d{7,14}$",
+                    "description": "Optional. Spaces, parentheses and hyphens are stripped before the E.164-shape check."
+                  },
+                  "handle": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_]{2,29}$",
+                    "description": "Trimmed and lowercased first; reserved names and look-alikes are refused (HANDLE_RESERVED), a taken handle is HANDLE_TAKEN."
+                  },
+                  "displayName": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80,
+                    "description": "Trimmed; 1-80 chars."
+                  },
+                  "password": {
+                    "type": "string",
+                    "format": "password",
+                    "minLength": 10,
+                    "maxLength": 128,
+                    "description": "10-128 chars; known-weak, single-repeated-char, and passwords containing the email local part or handle are refused."
+                  },
+                  "dateOfBirth": {
+                    "type": "string",
+                    "format": "date",
+                    "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                    "description": "Age must be 18-60 at registration (default config), else AGE_NOT_ELIGIBLE."
+                  },
+                  "locale": {
+                    "type": "string",
+                    "description": "Optional. Only the literal \"en\" selects English; every other value (including absent) is coerced to \"bn\", never an error."
+                  },
+                  "termsAccepted": {
+                    "const": true,
+                    "description": "Must be literal true; anything else is a validation error on this field."
+                  },
+                  "termsVersion": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "description": "Version of the terms accepted; must be a version the server currently accepts (terms registry; today the placeholder \"v1\"), else refused. Stored on the account as the consent record."
+                  }
+                }
+              }
+            }
+          }
         },
         "responses": {
+          "202": {
+            "description": "Registration accepted; account is pending email verification.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "accepted",
+                        "emailVerified",
+                        "verificationDelivery"
+                      ],
+                      "properties": {
+                        "accepted": {
+                          "const": true
+                        },
+                        "emailVerified": {
+                          "const": false
+                        },
+                        "verificationDelivery": {
+                          "type": "string",
+                          "enum": [
+                            "queued",
+                            "not_configured",
+                            "failed",
+                            "accepted"
+                          ],
+                          "description": "Honest mail state: \"queued\" only when a real mailer accepted the verification mail; never a fabricated success."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/BadRequest"
+          },
+          "409": {
+            "description": "409 HANDLE_TAKEN — the handle is already taken (a duplicate email/phone is never a 409; it gets the same 202).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -6631,14 +7227,21 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "422": {
+            "description": "422 AGE_NOT_ELIGIBLE (outside 18-60) or HANDLE_RESERVED (reserved/look-alike handle).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "429": {
             "$ref": "#/components/responses/RateLimited"
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
           }
         }
       }
@@ -6731,28 +7334,161 @@
     "/api/v1/auth/step-up": {
       "post": {
         "operationId": "identity_post_api_v1_auth_step_up",
-        "summary": "POST /api/v1/auth/step-up",
+        "summary": "Step-up re-proof for sensitive operations (stamps this session)",
         "description": "Any verified session.",
         "tags": [
           "identity"
         ],
         "x-module": "identity",
         "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
+        "x-schema-status": "documented",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
           }
         ],
         "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "Exactly one proof field; zero or more than one is a validation error on `proof`.",
+                "properties": {
+                  "password": {
+                    "type": "string",
+                    "format": "password",
+                    "description": "Current account password. A wrong or malformed value is the generic AUTH_INVALID."
+                  },
+                  "totpCode": {
+                    "type": "string",
+                    "pattern": "^[0-9]{6}$",
+                    "description": "6-digit TOTP code (whitespace stripped; ±1 step skew, replay refused)."
+                  },
+                  "backupCode": {
+                    "type": "string",
+                    "description": "Single-use backup code (case/separator-insensitive; consumed on use)."
+                  }
+                },
+                "oneOf": [
+                  {
+                    "required": [
+                      "password"
+                    ],
+                    "not": {
+                      "anyOf": [
+                        {
+                          "required": [
+                            "totpCode"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "backupCode"
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "required": [
+                      "totpCode"
+                    ],
+                    "not": {
+                      "anyOf": [
+                        {
+                          "required": [
+                            "password"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "backupCode"
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "required": [
+                      "backupCode"
+                    ],
+                    "not": {
+                      "anyOf": [
+                        {
+                          "required": [
+                            "password"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "totpCode"
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
         },
         "responses": {
+          "200": {
+            "description": "Session stamped step-up-verified; money routes read the stamp server-side.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "stepUpVerifiedAt",
+                        "method"
+                      ],
+                      "properties": {
+                        "stepUpVerifiedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "method": {
+                          "type": "string",
+                          "enum": [
+                            "password",
+                            "totp",
+                            "backup_code"
+                          ]
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
           "401": {
-            "$ref": "#/components/responses/Unauthenticated"
+            "description": "401 AUTH_INVALID (wrong password/TOTP), MFA_REQUIRED (TOTP proof but MFA not active), BACKUP_CODE_USED (invalid/spent backup code), or SESSION_REVOKED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
@@ -6768,9 +7504,6 @@
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
           }
         }
       }
@@ -11070,873 +11803,3 @@
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
           },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/chat/conversations/group": {
-      "post": {
-        "operationId": "chat_post_api_v1_chat_conversations_group",
-        "summary": "POST /api/v1/chat/conversations/group",
-        "description": "Verified session plus the RBAC grant `tenant.resource.create` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "chat"
-        ],
-        "x-module": "chat",
-        "x-permission": "tenant.resource.create",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/chat/conversations/{id}": {
-      "get": {
-        "operationId": "chat_get_api_v1_chat_conversations_by_id",
-        "summary": "GET /api/v1/chat/conversations/:id",
-        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "chat"
-        ],
-        "x-module": "chat",
-        "x-permission": "tenant.resource.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      },
-      "patch": {
-        "operationId": "chat_patch_api_v1_chat_conversations_by_id",
-        "summary": "PATCH /api/v1/chat/conversations/:id",
-        "description": "Verified session plus the RBAC grant `tenant.resource.create` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "chat"
-        ],
-        "x-module": "chat",
-        "x-permission": "tenant.resource.create",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/chat/conversations/{id}/archive": {
-      "post": {
-        "operationId": "chat_post_api_v1_chat_conversations_by_id_archive",
-        "summary": "POST /api/v1/chat/conversations/:id/archive",
-        "description": "Verified session plus the RBAC grant `tenant.resource.create` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "chat"
-        ],
-        "x-module": "chat",
-        "x-permission": "tenant.resource.create",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/chat/conversations/{id}/leave": {
-      "post": {
-        "operationId": "chat_post_api_v1_chat_conversations_by_id_leave",
-        "summary": "POST /api/v1/chat/conversations/:id/leave",
-        "description": "Verified session plus the RBAC grant `tenant.resource.create` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "chat"
-        ],
-        "x-module": "chat",
-        "x-permission": "tenant.resource.create",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/chat/conversations/{id}/members": {
-      "post": {
-        "operationId": "chat_post_api_v1_chat_conversations_by_id_members",
-        "summary": "POST /api/v1/chat/conversations/:id/members",
-        "description": "Verified session plus the RBAC grant `tenant.resource.create` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "chat"
-        ],
-        "x-module": "chat",
-        "x-permission": "tenant.resource.create",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/chat/conversations/{id}/members/{userId}": {
-      "delete": {
-        "operationId": "chat_delete_api_v1_chat_conversations_by_id_members_by_userId",
-        "summary": "DELETE /api/v1/chat/conversations/:id/members/:userId",
-        "description": "Verified session plus the RBAC grant `tenant.resource.create` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "chat"
-        ],
-        "x-module": "chat",
-        "x-permission": "tenant.resource.create",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "userId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/chat/conversations/{id}/members/{userId}/role": {
-      "post": {
-        "operationId": "chat_post_api_v1_chat_conversations_by_id_members_by_userId_role",
-        "summary": "POST /api/v1/chat/conversations/:id/members/:userId/role",
-        "description": "Verified session plus the RBAC grant `tenant.resource.create` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "chat"
-        ],
-        "x-module": "chat",
-        "x-permission": "tenant.resource.create",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "userId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/chat/conversations/{id}/messages": {
-      "get": {
-        "operationId": "chat_get_api_v1_chat_conversations_by_id_messages",
-        "summary": "GET /api/v1/chat/conversations/:id/messages",
-        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "chat"
-        ],
-        "x-module": "chat",
-        "x-permission": "tenant.resource.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      },
-      "post": {
-        "operationId": "chat_post_api_v1_chat_conversations_by_id_messages",
-        "summary": "POST /api/v1/chat/conversations/:id/messages",
-        "description": "Verified session plus the RBAC grant `tenant.resource.create` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "chat"
-        ],
-        "x-module": "chat",
-        "x-permission": "tenant.resource.create",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/chat/conversations/{id}/mute": {
-      "post": {
-        "operationId": "chat_post_api_v1_chat_conversations_by_id_mute",
-        "summary": "POST /api/v1/chat/conversations/:id/mute",
-        "description": "Verified session plus the RBAC grant `tenant.resource.create` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "chat"
-        ],
-        "x-module": "chat",
-        "x-permission": "tenant.resource.create",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/chat/conversations/{id}/read": {
-      "post": {
-        "operationId": "chat_post_api_v1_chat_conversations_by_id_read",
-        "summary": "POST /api/v1/chat/conversations/:id/read",
-        "description": "Verified session plus the RBAC grant `tenant.resource.create` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "chat"
-        ],
-        "x-module": "chat",
-        "x-permission": "tenant.resource.create",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/chat/conversations/{id}/transfer-ownership": {
-      "post": {
-        "operationId": "chat_post_api_v1_chat_conversations_by_id_transfer_ownership",
-        "summary": "POST /api/v1/chat/conversations/:id/transfer-ownership",
-        "description": "Verified session plus the RBAC grant `tenant.resource.create` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "chat"
-        ],
-        "x-module": "chat",
-        "x-permission": "tenant.resource.create",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/chat/messages/{id}": {
-      "patch": {
-        "operationId": "chat_patch_api_v1_chat_messages_by_id",
-        "summary": "PATCH /api/v1/chat/messages/:id",
-        "description": "Verified session plus the RBAC grant `tenant.resource.create` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "chat"
-        ],
-        "x-module": "chat",
-        "x-permission": "tenant.resource.create",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      },
-      "delete": {
-        "operationId": "chat_delete_api_v1_chat_messages_by_id",
-        "summary": "DELETE /api/v1/chat/messages/:id",
-        "description": "Verified session plus the RBAC grant `tenant.resource.create` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "chat"
-        ],
-        "x-module": "chat",
-        "x-permission": "tenant.resource.create",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/chat/messages/{id}/reactions": {
-      "post": {
-        "operationId": "chat_post_api_v1_chat_messages_by_id_reactions",
-        "summary": "POST /api/v1/chat/messages/:id/reactions",
-        "description": "Verified session plus the RBAC grant `tenant.resource.create` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "chat"
-        ],
-        "x-module": "chat",
-        "x-permission": "tenant.resource.create",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
