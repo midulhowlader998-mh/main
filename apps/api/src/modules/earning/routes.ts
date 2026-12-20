@@ -25,7 +25,7 @@ export interface Route {
   method: "GET" | "POST" | "PATCH";
   pattern: string; // /api/v1/earning/listings/:slug
   permission: string; // declared permission, checked by integrator + handler
-  handler: (ctx: RouteContext) => RouteResult;
+  handler: (ctx: RouteContext) => Promise<RouteResult>;
 }
 
 function actor(ctx: RouteContext): string {
@@ -41,8 +41,12 @@ function platformActor(ctx: RouteContext): string {
   return id;
 }
 
-const ok = (body: unknown): RouteResult => ({ status: 200, body });
-const created = (body: unknown): RouteResult => ({ status: 201, body });
+// Async: in write-through mode mutating service methods resolve only
+// after PostgreSQL accepted the write (Wave 18); reads resolve at once.
+const ok = async (body: unknown): Promise<RouteResult> =>
+  ({ status: 200, body: await body });
+const created = async (body: unknown): Promise<RouteResult> =>
+  ({ status: 201, body: await body });
 const num = (v: string | undefined): number | undefined => (v === undefined ? undefined : Number(v));
 
 export function earningRoutes(svc: EarningService): Route[] {
@@ -231,17 +235,17 @@ export function earningRoutes(svc: EarningService): Route[] {
 }
 
 /** Match + dispatch helper so the integrator (and tests) need no framework. */
-export function dispatchEarning(
+export async function dispatchEarning(
   svc: EarningService,
   method: string,
   path: string,
   ctx: Omit<RouteContext, "params">,
-): RouteResult {
+): Promise<RouteResult> {
   try {
     for (const route of earningRoutes(svc)) {
       if (route.method !== method) continue;
       const params = matchPattern(route.pattern, path);
-      if (params) return route.handler({ ...ctx, params });
+      if (params) return await route.handler({ ...ctx, params });
     }
     return { status: 404, body: { error: { code: "NOT_FOUND", message: "route not found", messageBn: "পথ পাওয়া যায়নি" } } };
   } catch (err) {

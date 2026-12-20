@@ -100,3 +100,15 @@ real DNS resolver, a real ACME/SSL provider, routing observation, wildcard
 TLS/DNS for platform subdomains, and periodic re-verification scheduling.
 Nothing here claims a live domain, a real certificate, or working routing
 until those providers are wired and proven.
+
+## PostgreSQL adapter (Wave 16)
+
+`postgres-store.js` exports `PostgresDomainsStore` over the `packages/db` adapter port,
+persisting slug tombstones, custom domains (TXT token hash only), dynamic reserved names, audit and current kill-switch flags (history is not stored in the existing schema). `hydrate()` loads a snapshot at boot into the existing
+synchronous service; the write methods persist each record in the exact
+shapes the service produces. Honest scope: this is the durable layer
+beside the in-memory service, not yet a drop-in database-backed service —
+wiring every mutation through to these writes (and the service/BYPASSRLS
+connection for hydrate) is host/coordinator work. Tests
+(`tests/postgres-store.test.js`) run the real `packages/db` adapter over a
+recording fake pool; no live PostgreSQL has been exercised.

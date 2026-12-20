@@ -119,10 +119,17 @@ switch itself, so an operator can always recover.
   schema with CHECKs and RLS — it has **not** been applied to a live
   database here. Note the schema deliberately has **no stored result
   total column**; totals are computed from answers + marks.
-- The parent app must wire HTTP routes and authentication/authorization
-  (who may author, mark, or read as author/student, and for which
-  tenant), persist kill-switch state/history, and set `app.tenant_id`
-  per transaction.
+  `postgres-store.js` (`PostgresExamStore`, Wave 15, migration 0003 for
+  question position) persists exams/attempts with conditional submit
+  and version-checked CQ marking, and per-tenant `hydrate(tenantId)`
+  rebuilds an `ExamStore`; tested over a recording fake pool
+  (`tests/postgres-store.test.js`, 7 tests), NOT a live PostgreSQL.
+- HTTP is wired (Wave 12, `routes.js` + `server/education-wiring.js`,
+  13 routes under `/api/v1/exams`): `tenant.exam.read` student view
+  (drafts hidden), `tenant.exam.attempt` own attempts,
+  `tenant.exam.manage` author/mark/results (delegatable teacher
+  role). The host must still persist kill-switch state/history and
+  set `app.tenant_id` per transaction.
 - No proctoring/anti-cheating, no question bank/randomisation, no
   auto-submit of expired attempts (a parent-app job must decide that
   policy), no file/image answers (CQ responses are text ≤50,000 chars),

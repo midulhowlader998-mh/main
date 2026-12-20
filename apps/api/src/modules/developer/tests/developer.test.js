@@ -63,11 +63,11 @@ test("api keys: only hash stored, scope/expiry/revoke enforced", () => {
   assert.equal(verifyApiKey(key, record).reason, "revoked");
 });
 test("webhook signature, tamper and replay window", () => {
-  const { header, body } = signWebhook("s3cret", { event: "published" }, 1000);
-  assert.equal(verifyWebhook("s3cret", body, header, { nowSec: 1100 }).ok, true);
-  assert.equal(verifyWebhook("s3cret", body + " ", header, { nowSec: 1100 }).ok, false);
-  assert.equal(verifyWebhook("s3cret", body, header, { nowSec: 2000 }).reason, "stale");
-  assert.equal(verifyWebhook("wrong", body, header, { nowSec: 1100 }).ok, false);
+  const { header, body } = signWebhook("test-only-webhook-secret-0123456789abcdef", { event: "published" }, 1000);
+  assert.equal(verifyWebhook("test-only-webhook-secret-0123456789abcdef", body, header, { nowSec: 1100 }).ok, true);
+  assert.equal(verifyWebhook("test-only-webhook-secret-0123456789abcdef", body + " ", header, { nowSec: 1100 }).ok, false);
+  assert.equal(verifyWebhook("test-only-webhook-secret-0123456789abcdef", body, header, { nowSec: 2000 }).reason, "stale");
+  assert.equal(verifyWebhook("test-only-wrong-secret-0123456789abcdef", body, header, { nowSec: 1100 }).ok, false);
 });
 test("sandbox capability gate, timeout, quota", async () => {
   const api = createHostApi({ permissions: ["content.read"], handlers: {
@@ -78,4 +78,45 @@ test("sandbox capability gate, timeout, quota", async () => {
   let t = 0; const q = new WindowQuota({ limit: 2, windowMs: 1000, now: () => t });
   assert.ok(q.tryConsume("a") && q.tryConsume("a") && !q.tryConsume("a"));
   t = 1001; assert.ok(q.tryConsume("a"));
+});
+
+test("SEC-26: empty/short webhook secret never signs or verifies", () => {
+  for (const weak of ["", "x", "x".repeat(31)]) {
+    assert.throws(() => signWebhook(weak, { a: 1 }, 1000), (e) => e.code === "WEAK_WEBHOOK_SECRET");
+    assert.equal(verifyWebhook(weak, "{}", "t=1000,v1=" + "0".repeat(64), { nowSec: 1000 }).reason, "weak_secret");
+  }
+  const secret = "test-only-webhook-secret-0123456789abcdef";
+  const { header, body } = signWebhook(secret, { a: 1 }, 1000);
+  assert.equal(verifyWebhook(secret, body, header.replace(/^t=\d+,/, ""), { nowSec: 1000 }).reason, "malformed");
+});
+test("SEC-26: api-key wildcard scopes rejected at create and never honored at verify", () => {
+  for (const scopes of [["*"], ["listings.*"], ["listings"], ["Listings.Read"], ["listings.read", "listings.read"], "listings.read"])
+    assert.throws(() => createApiKey({ scopes }), (e) => e.code === "INVALID_SCOPE", JSON.stringify(scopes));
+  assert.throws(() => createApiKey({ scopes: ["unknown.read"], allowedScopes: ["listings.read"] }),
+    (e) => e.code === "INVALID_SCOPE");
+  const { key, record } = createApiKey({ scopes: ["listings.read"] });
+  // Legacy/imported record carrying "*": grants nothing beyond exact match.
+  const legacy = { ...record, scopes: ["*"] };
+  assert.equal(verifyApiKey(key, legacy, { scope: "listings.write" }).reason, "scope");
+  // Prefix must not expose secret material.
+  assert.equal(record.prefix.length, 17);
+  assert.ok(!key.startsWith(record.prefix));
+  assert.ok(!record.prefix.slice(9).split("").every((c, i) => key[9 + i] === c) || record.prefix !== key.slice(0, 17));
+  assert.throws(() => createApiKey({ scopes: [], expiresAt: "not-a-date" }), (e) => e.code === "INVALID_EXPIRY");
+  assert.equal(verifyApiKey(key, { ...record, expiresAt: "not-a-date" }).reason, "expired");
+});
+test("SEC-27: host-api permissions frozen at creation; quota map bounded", async () => {
+  const perms = ["content.read"];
+  const api = createHostApi({ permissions: perms, handlers: {
+    "content.read": async () => "ok", "mail.send": async () => "sent" } });
+  perms.push("mail.send"); // mutation after creation must not grant
+  assert.equal(await api["content.read"](), "ok");
+  await assert.rejects(() => api["mail.send"](), /missing permission/);
+  let t = 0;
+  const q = new WindowQuota({ limit: 5, windowMs: 1000, maxKeys: 3, now: () => t });
+  for (const k of ["a", "b", "c", "d", "e"]) assert.ok(q.tryConsume(k));
+  assert.ok(q.hits.size <= 3, `hits bounded, got ${q.hits.size}`);
+  t = 2000;
+  assert.ok(q.tryConsume("z"));
+  assert.ok(q.hits.size <= 3);
 });
