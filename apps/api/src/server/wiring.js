@@ -594,6 +594,8 @@ export async function createWiredApp({
     return {
       accountId: verified.accountId, sessionId: verified.sessionId, tenantId,
       sessionExpiresAt: verified.expiresAt ?? null,
+      // SEC-03: session-bound step-up stamp from identity, never body.
+      stepUpVerifiedAt: verified.stepUpVerifiedAt ?? null,
     };
   };
 
@@ -650,8 +652,11 @@ export async function createWiredApp({
   const declaredLimiter = new RateLimiter({
     now: declaredLimitConfig.now ?? (now ? () => now().getTime() : Date.now),
     maxKeys: declaredLimitConfig.maxKeys,
+    // Wave 21: identity declared buckets share the same store as the
+    // server buckets when one is injected; failure fails closed.
+    store: declaredLimitConfig.store,
   });
-  const enforceDeclaredRateLimit = (route, ctx) => {
+  const enforceDeclaredRateLimit = async (route, ctx) => {
     if (!declaredLimitConfig.enabled || !route.rateLimit?.buckets) return;
     for (const bucket of route.rateLimit.buckets) {
       let value = null;
@@ -663,10 +668,17 @@ export async function createWiredApp({
         value = createHash("sha256").update(ctx.body.token).digest("hex");
       }
       if (!value) continue;
-      const result = declaredLimiter.check(
-        `${route.method} ${route.path}:${bucket.key}:${value}`,
-        { max: bucket.limit, windowMs: bucket.windowMs },
-      );
+      let result;
+      try {
+        result = await declaredLimiter.checkAsync(
+          `${route.method} ${route.path}:${bucket.key}:${value}`,
+          { max: bucket.limit, windowMs: bucket.windowMs },
+        );
+      } catch {
+        throw new HttpError(503, "RATE_LIMIT_UNAVAILABLE",
+          "rate limiting is temporarily unavailable; try again later",
+          "হার-সীমা যাচাই সাময়িকভাবে অনুপলব্ধ; কিছুক্ষণ পরে আবার চেষ্টা করুন");
+      }
       if (!result.allowed) {
         const retryAfterSeconds = Math.max(1, Math.ceil(result.retryAfterMs / 1000));
         const err = new HttpError(429, "RATE_LIMITED",
@@ -719,7 +731,7 @@ export async function createWiredApp({
       return {
         ...route,
         handler: async (ctx) => {
-          enforceDeclaredRateLimit(route, ctx);
+          await enforceDeclaredRateLimit(route, ctx);
           // Read the presented cookie here, in the server layer:
           // public-route ctx.sessionToken is deliberately null so
           // handlers never act on an unverified cookie.

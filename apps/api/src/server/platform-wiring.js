@@ -42,6 +42,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { HttpError } from "./errors.js";
+import { isStrongSecret } from "../shared/secret-policy.js";
 import {
   SiteBuilderStore, SITE_TEMPLATES, renderPage,
 } from "../modules/site-builder/index.js";
@@ -1034,7 +1035,7 @@ export function registerPlatformModules(app, {
     reputation.credentialSecret ?? reputationDeps.credentialSecret ?? null;
   const requireCredentialSecret = () => {
     const secret = credentialSecret();
-    if (typeof secret !== "string" || secret.length < 16) {
+    if (!isStrongSecret(secret)) { // SEC-08: >=32 via secret-policy
       throw new HttpError(503, "CREDENTIAL_NOT_CONFIGURED",
         "no reputation credential secret is configured on this server",
         "এই সেবা এখনো চালু হয়নি");

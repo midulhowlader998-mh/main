@@ -410,9 +410,9 @@ test("full money flow: wallet, billing webhook+refund, payments webhook+refund",
   });
 });
 
-test("route tables: 20+12+9 routes, every dotted gate exists in the catalog", () => {
+test("route tables: 25+12+9 routes, every dotted gate exists in the catalog", () => {
   const maps = [WALLET_ROUTE_PERMISSIONS, BILLING_ROUTE_PERMISSIONS, PAYMENTS_ROUTE_PERMISSIONS];
-  assert.deepEqual(maps.map((m) => Object.keys(m).length), [20, 12, 9]);
+  assert.deepEqual(maps.map((m) => Object.keys(m).length), [25, 12, 9]);
   for (const map of maps) {
     for (const [route, permission] of Object.entries(map)) {
       if (permission === "public:signature-verified") continue;
@@ -420,4 +420,79 @@ test("route tables: 20+12+9 routes, every dotted gate exists in the catalog", ()
         `${route} -> ${permission} must be catalog-backed, not unknown_permission`);
     }
   }
+});
+
+test("SEC-03 default flow: step-up + destination verification, no host hook", async () => {
+  // Provider double only — NO walletDeps.actorContext. Step-up comes
+  // from the identity session stamp, destinations from the wallet
+  // register -> ops-verify flow. This is the default-wiring path the
+  // Wave 20 recheck found missing (payout fail-closed but unusable).
+  const deps = doubles();
+  delete deps.walletDeps.actorContext;
+  await withWired(deps, async (app, base) => {
+    const owner = await makeUser(base, "sec03_owner");
+    const member = await makeUser(base, "sec03_member");
+    await makeTenantWith(owner.client, "sec03-school", [[member, "member"]]);
+    app.services.rbac.bootstrapPlatformSuperAdmin(owner.accountId,
+      { by: "host", reason: "sec03 test operator" });
+
+    const wallet = (await member.client.post("/api/v1/wallet/account",
+      { currency: "BDT" })).data;
+    const topup = await member.client.post("/api/v1/wallet/topups",
+      { walletId: wallet.id, amountMinor: 50000 },
+      { headers: { "idempotency-key": "sec03-topup-01" } });
+    await owner.client.post(`/api/v1/wallet/topups/${topup.data.id}/confirm`,
+      { confirmationRef: "sec03-ref" },
+      { headers: { "idempotency-key": "sec03-confirm-1" } });
+
+    // Body self-certification does nothing without a verified destination.
+    const spoof = await member.client.post("/api/v1/wallet/payouts", {
+      walletId: wallet.id, amountMinor: 10000, destinationRef: "bank:****7777",
+      stepUpVerified: true, destinationOwnershipVerified: true,
+    }, { headers: { "idempotency-key": "sec03-spoof-01" } });
+    assert.equal(spoof.status, 403);
+    assert.equal(spoof.error.code, "DESTINATION_NOT_VERIFIED");
+
+    // Step-up: wrong password refused, correct password stamps session.
+    assert.equal((await member.client.post("/api/v1/auth/step-up",
+      { password: "wrong password!" })).status, 401);
+    const stepped = await member.client.post("/api/v1/auth/step-up",
+      { password: PASSWORD });
+    assert.equal(stepped.status, 200, JSON.stringify(stepped.json));
+    assert.equal(stepped.data.method, "password");
+
+    // Register destination -> pending; payout still refused; member
+    // cannot verify (platform gate); ops verifies with evidence.
+    const dest = await member.client.post("/api/v1/wallet/payout-destinations",
+      { destinationRef: "bank:****7777", label: "Main", last4: "7777" });
+    assert.equal(dest.status, 201, JSON.stringify(dest.json));
+    assert.equal(dest.data.status, "pending_verification");
+    const early = await member.client.post("/api/v1/wallet/payouts", {
+      walletId: wallet.id, amountMinor: 10000, destinationRef: "bank:****7777",
+    }, { headers: { "idempotency-key": "sec03-early-01" } });
+    assert.equal(early.status, 403);
+    assert.equal(early.error.code, "DESTINATION_NOT_VERIFIED");
+    assert.equal((await member.client.post(
+      `/api/v1/wallet/payout-destinations/${dest.data.id}/verify`,
+      { verificationRef: "self" })).status, 403);
+    const verified = await owner.client.post(
+      `/api/v1/wallet/payout-destinations/${dest.data.id}/verify`,
+      { verificationRef: "name-match-42" });
+    assert.equal(verified.status, 200, JSON.stringify(verified.json));
+    assert.equal(verified.data.status, "verified");
+
+    // Now the payout requests and settles end to end.
+    const payout = await member.client.post("/api/v1/wallet/payouts", {
+      walletId: wallet.id, amountMinor: 10000, destinationRef: "bank:****7777",
+    }, { headers: { "idempotency-key": "sec03-payout-01" } });
+    assert.equal(payout.status, 201, JSON.stringify(payout.json));
+    const executed = await owner.client.post(
+      `/api/v1/wallet/payouts/${payout.data.id}/execute`, {},
+      { headers: { "idempotency-key": "sec03-exec-01" } });
+    assert.equal(executed.status, 200, JSON.stringify(executed.json));
+    assert.equal(executed.data.status, "settled");
+    const balance = (await member.client.get(
+      `/api/v1/wallet/balance?walletId=${wallet.id}`)).data;
+    assert.equal(balance.availableMinor, 40000);
+  });
 });

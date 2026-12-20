@@ -6,6 +6,7 @@ import type {
   LedgerEntry,
   LedgerTransaction,
   Payout,
+  PayoutDestination,
   Topup,
   WalletAccount,
 } from "./types.ts";
@@ -19,6 +20,7 @@ import type {
  *   const store = await pg.hydrate(tenantId);   // WalletStore for WalletService
  *   const service = new WalletService(config, store);
  * Requires migrations 0001 + 0002 (FORCE RLS) + 0003 (SEC-17 scope)
+ * + 0004 (SEC-03 payout destinations)
  * applied. The app role is NON-OWNER without BYPASSRLS (0002 contract).
  *
  * Honest scope: WalletService is synchronous over the in-memory
@@ -79,6 +81,9 @@ const ESCROW_COLS =
 const PAYOUT_COLS =
   "id, tenant_id, wallet_id, amount_minor, currency, status, destination_ref, " +
   "provider_ref, failure_reason, created_at, updated_at";
+const DESTINATION_COLS =
+  "id, tenant_id, owner_account_id, destination_ref, label, last4, status, " +
+  "verification_ref, rejection_reason, verified_by, created_at, updated_at";
 
 function iso(value: unknown): string {
   if (value instanceof Date) return value.toISOString();
@@ -151,6 +156,23 @@ function toPayout(r: any): Payout {
     providerRef: r.provider_ref ?? null, failureReason: r.failure_reason ?? null,
     createdAt: iso(r.created_at), updatedAt: iso(r.updated_at),
   };
+}
+
+function toDestination(r: any): PayoutDestination {
+  return {
+    id: r.id, tenantId: r.tenant_id, ownerAccountId: r.owner_account_id,
+    destinationRef: r.destination_ref, label: r.label ?? null,
+    last4: r.last4 ?? null, status: r.status,
+    verificationRef: r.verification_ref ?? null,
+    rejectionReason: r.rejection_reason ?? null,
+    verifiedBy: r.verified_by ?? null,
+    createdAt: iso(r.created_at), updatedAt: iso(r.updated_at),
+  };
+}
+function destinationParams(d: PayoutDestination): unknown[] {
+  return [d.id, d.tenantId, d.ownerAccountId, d.destinationRef, d.label,
+    d.last4, d.status, d.verificationRef, d.rejectionReason, d.verifiedBy,
+    d.createdAt, d.updatedAt];
 }
 
 /** SEC-17 scope key, byte-identical to WalletService.operationScopeKey. */
@@ -371,6 +393,26 @@ export class PostgresWalletStore {
     return rows.length > 0;
   }
 
+  // ---------- payout destinations (SEC-03, migration 0004) ----------
+
+  async insertPayoutDestination(d: PayoutDestination): Promise<PayoutDestination> {
+    const { rows } = await this.scoped(d.tenantId, (q) => q.query(
+      `INSERT INTO wallet_payout_destinations (${DESTINATION_COLS}) ` +
+        "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) " +
+        `RETURNING ${DESTINATION_COLS}`, destinationParams(d)));
+    return toDestination(rows[0]);
+  }
+
+  async updatePayoutDestination(d: PayoutDestination): Promise<boolean> {
+    const { rows } = await this.scoped(d.tenantId, (q) => q.query(
+      "UPDATE wallet_payout_destinations SET owner_account_id = $3, " +
+        "destination_ref = $4, label = $5, last4 = $6, status = $7, " +
+        "verification_ref = $8, rejection_reason = $9, verified_by = $10, " +
+        "updated_at = $12 WHERE id = $1 AND tenant_id = $2 RETURNING id",
+      destinationParams(d)));
+    return rows.length > 0;
+  }
+
   // ---------- SEC-17 operation index ----------
 
   /** Claim one operation key; duplicate scope -> IDEMPOTENCY_CONFLICT. */
@@ -395,6 +437,7 @@ export class PostgresWalletStore {
   async loadSnapshot(tenantId: string): Promise<{
     wallets: WalletAccount[]; transactions: LedgerTransaction[];
     topups: Topup[]; escrows: EscrowHold[]; payouts: Payout[];
+    payoutDestinations: PayoutDestination[];
     idempotencyIndex: Map<string, string>;
     operationIndex: Map<string, { payloadHash: string; recordId: string }>;
   }> {
@@ -417,6 +460,9 @@ export class PostgresWalletStore {
       const payouts = await q.query(
         `SELECT ${PAYOUT_COLS} FROM wallet_payouts WHERE tenant_id = $1 ` +
           "ORDER BY created_at, id", [tenantId]);
+      const destinations = await q.query(
+        `SELECT ${DESTINATION_COLS} FROM wallet_payout_destinations ` +
+          "WHERE tenant_id = $1 ORDER BY created_at, id", [tenantId]);
       const ops = await q.query(
         "SELECT tenant_id, principal, operation, idempotency_key, payload_hash, " +
           "record_id FROM wallet_idempotency_keys WHERE tenant_id = $1 " +
@@ -450,7 +496,9 @@ export class PostgresWalletStore {
       return {
         wallets: wallets.rows.map(toWallet), transactions,
         topups: topups.rows.map(toTopup), escrows: escrows.rows.map(toEscrow),
-        payouts: payouts.rows.map(toPayout), idempotencyIndex, operationIndex,
+        payouts: payouts.rows.map(toPayout),
+        payoutDestinations: destinations.rows.map(toDestination),
+        idempotencyIndex, operationIndex,
       };
     });
   }
@@ -463,6 +511,7 @@ export class PostgresWalletStore {
     for (const t of snapshot.topups) store.topups.set(t.id, t);
     for (const e of snapshot.escrows) store.escrows.set(e.id, e);
     for (const p of snapshot.payouts) store.payouts.set(p.id, p);
+    for (const d of snapshot.payoutDestinations) store.payoutDestinations.set(d.id, d);
     for (const [k, v] of snapshot.idempotencyIndex) store.idempotencyIndex.set(k, v);
     for (const [k, v] of snapshot.operationIndex) store.operationIndex.set(k, v);
     return store;

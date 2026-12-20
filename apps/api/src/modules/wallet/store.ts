@@ -13,6 +13,7 @@ import type {
   LedgerEntry,
   LedgerTransaction,
   Payout,
+  PayoutDestination,
   Topup,
   WalletAccount,
 } from "./types.ts";
@@ -23,6 +24,7 @@ export interface WalletStore {
   topups: Map<string, Topup>;
   escrows: Map<string, EscrowHold>;
   payouts: Map<string, Payout>;
+  payoutDestinations: Map<string, PayoutDestination>;
   /** SEC-17 scope JSON [tenant, principal, op, key] -> transaction id */
   idempotencyIndex: Map<string, string>;
   /** Non-ledger operations (topup/escrow/payout creation): tenant-scoped key -> record. */
@@ -35,6 +37,7 @@ export class InMemoryWalletStore implements WalletStore {
   topups = new Map<string, Topup>();
   escrows = new Map<string, EscrowHold>();
   payouts = new Map<string, Payout>();
+  payoutDestinations = new Map<string, PayoutDestination>();
   idempotencyIndex = new Map<string, string>();
   operationIndex = new Map<string, { payloadHash: string; recordId: string }>();
 }

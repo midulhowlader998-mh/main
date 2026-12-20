@@ -2,6 +2,12 @@
 
 `openapi.json` in this directory is an **OpenAPI 3.1** document
 **generated from the live wired route table** — never hand-edit it.
+The full file exceeds the auto-push per-file limit (450 KiB), so it is
+gitignored and the committed copy is its exact byte partition under
+[`parts/`](parts/) (`openapi-part-01.txt` …, each ≤ 360,000 bytes, line
+boundaries — the same pattern as the master plan and developer docs).
+Reassemble with `cat docs/api/parts/openapi-part-*.txt > docs/api/openapi.json`;
+generation always rewrites both, and the drift test reads the parts.
 The generator boots the real app (`createWiredApp()`, in-memory, no
 database/mail env) and documents `router.list()`: the routes actually
 mounted, with the permission each was registered under. Static parsing
@@ -12,7 +18,7 @@ routes.
 ## Commands
 
 ```sh
-npm run openapi:generate   # rewrite docs/api/openapi.json
+npm run openapi:generate   # rewrite docs/api/openapi.json + docs/api/parts/
 npm run openapi:check      # exit 1 with SPEC_DRIFT + added/removed operations
 node tools/generate-openapi.mjs --stdout   # print, write nothing
 ```

@@ -702,7 +702,7 @@ test("reputation: peer/system events, privacy, dispute, credential honesty", asy
 
   // With a secret injected: opt-in export + public verify + tamper fails.
   await withWired({
-    reputationDeps: { credentialSecret: "test-secret-0123456789" },
+    reputationDeps: { credentialSecret: "test-secret-0123456789abcdef0123456789" },
   }, async (_app, base) => {
     const anon = new Client(base);
     const subject = await makeUser(base, "cred_subject");

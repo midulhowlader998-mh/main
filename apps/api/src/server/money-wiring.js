@@ -35,9 +35,12 @@
  * adapters via walletDeps.provider / billingDeps.gateways /
  * paymentsDeps.providers (registration is never routed — secrets must
  * not travel over HTTP), durable stores via walletDeps.store /
- * billingDeps.store / paymentsDeps.service, and host-bound step-up +
- * verified payout destinations via walletDeps.actorContext(ctx)
- * (body fields claiming either are ignored by the module routes).
+ * billingDeps.store / paymentsDeps.service. Step-up is the identity
+ * session stamp (POST /api/v1/auth/step-up, SEC-03) carried on ctx;
+ * payout destinations are registered + ops-verified through the
+ * wallet routes themselves. walletDeps.actorContext(ctx) remains as
+ * an additional host assertion (provider-side verification), and
+ * body fields claiming either are ignored by the module routes.
  */
 import { HttpError } from "./errors.js";
 import { WalletService, walletRoutes } from "../modules/wallet/index.ts";
@@ -64,6 +67,11 @@ export const WALLET_ROUTE_PERMISSIONS = Object.freeze({
   "POST /api/v1/wallet/escrow/:id/refund": "tenant.wallet.write",
   "POST /api/v1/wallet/escrow/:id/dispute": "tenant.wallet.write",
   "POST /api/v1/wallet/escrow/:id/resolve": "platform.wallet.operate",
+  "POST /api/v1/wallet/payout-destinations": "tenant.wallet.write",
+  "GET /api/v1/wallet/payout-destinations": "tenant.wallet.read",
+  "POST /api/v1/wallet/payout-destinations/:id/verify": "platform.wallet.operate",
+  "POST /api/v1/wallet/payout-destinations/:id/reject": "platform.wallet.operate",
+  "POST /api/v1/wallet/payout-destinations/:id/disable": "tenant.wallet.write",
   "POST /api/v1/wallet/payouts": "tenant.wallet.write",
   "POST /api/v1/wallet/payouts/:id/execute": "platform.wallet.operate",
   "POST /api/v1/wallet/payouts/:id/reject": "platform.wallet.operate",
@@ -198,7 +206,11 @@ export function registerMoneyModules(app, {
     actorFor: (ctx) => {
       const actor = moneyActor(ctx, WALLET_COLON);
       actor.tenantId = ctx.tenantId;
-      // Host-bound step-up / verified payout destinations only.
+      // Session-bound step-up stamp (identity) by default; host hook
+      // may assert its own stamp/destinations in addition.
+      if (typeof ctx.stepUpVerifiedAt === "string") {
+        actor.stepUpVerifiedAt = ctx.stepUpVerifiedAt;
+      }
       const extra = typeof walletActorContext === "function" ? walletActorContext(ctx) : null;
       if (extra && typeof extra === "object") {
         if (typeof extra.stepUpVerifiedAt === "string") actor.stepUpVerifiedAt = extra.stepUpVerifiedAt;

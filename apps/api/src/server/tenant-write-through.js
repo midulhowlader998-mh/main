@@ -140,6 +140,8 @@ export function attachWalletWriteThrough(service, pg) {
       "setLimits", "createTopup", "confirmTopup", "transfer",
       "createEscrow", "releaseEscrow", "refundEscrow", "disputeEscrow",
       "resolveEscrow", "requestPayout", "executePayout", "rejectPayout",
+      "addPayoutDestination", "verifyPayoutDestination",
+      "rejectPayoutDestination", "disablePayoutDestination",
       "earnPoints", "spendPoints",
     ],
     collections: [
@@ -164,6 +166,9 @@ export function attachWalletWriteThrough(service, pg) {
         (r, k) => pg.insertEscrow(r, k), (r) => pg.updateEscrow(r), "escrow")),
       storeMap("payouts", keyed(
         (r, k) => pg.insertPayout(r, k), (r) => pg.updatePayout(r), "payout")),
+      storeMap("payoutDestinations", insertUpdate(
+        (r) => pg.insertPayoutDestination(r),
+        (r) => pg.updatePayoutDestination(r), "payout destination")),
       // Ledger scopes ride on the transaction row itself (above);
       // this index is rebuilt from it on hydrate.
       derivedStoreMap("idempotencyIndex"),

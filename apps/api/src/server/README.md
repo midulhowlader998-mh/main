@@ -13,6 +13,10 @@ dev-only plain-http opt-out), `SESSION_COOKIE_SAMESITE` (`Lax`),
 (300/60s), `RATE_LIMIT_AUTH_MAX`/`_AUTH_WINDOW_MS` (30/15min),
 `RATE_LIMIT_ACCOUNT_MAX`/`_ACCOUNT_WINDOW_MS` (600/60s per
 authenticated account, Wave 14),
+`RATE_LIMIT_SSO_MAX`/`_SSO_WINDOW_MS` (60/15min),
+`RATE_LIMIT_WEBHOOK_MAX`/`_WEBHOOK_WINDOW_MS` (300/60s per
+provider), `RATE_LIMIT_SLUG_MAX`/`_SLUG_WINDOW_MS` (30/15min,
+Wave 21),
 `TRUST_PROXY` (`false`; only behind a proxy you control that
 overwrites `X-Forwarded-For`), `TENANT_ROOT_DOMAIN` (`localhost`),
 mail: `MAIL_PROVIDER` (`none` default | `smtp` | `resend`),
@@ -132,11 +136,20 @@ CSRF/Origin → body guards → handler**.
    (`POST /api/v1/auth/*`, `POST /api/v1/identity/accounts`), and a
    per-account 600/min bucket checked after session verification
    (Wave 14, SEC-15 residual) so one account cannot rotate IPs for
-   unbounded throughput; public/webhook routes stay on the IP buckets.
-   429
+   unbounded throughput, plus strict named buckets (Wave 21):
+   SSO token/introspect/revoke 60/15min, signed webhooks 300/min
+   per module+provider, slug/domain claims + availability checks
+   30/15min. 429
    `RATE_LIMITED` with `Retry-After` + `RateLimit-*` headers.
-   In-memory per process: exact for one instance, multiplies across
-   instances — use a shared store before scaling out. Identity routes
+   Counters are in-memory per process by default (exact for one
+   instance, multiplying across instances); inject
+   `rateLimit.store` (`createPostgresRateLimitStore(adapter)`,
+   table in `packages/db/migrations/0001_db_roles_grants.sql`) and
+   every bucket — global, strict, account, identity declared —
+   counts in the shared store. Store failure fails closed with
+   503 `RATE_LIMIT_UNAVAILABLE`, never a silent per-process
+   fallback. Not auto-wired from `DATABASE_URL`: the operator
+   injects the store once the platform migration is applied. Identity routes
    also declare per-route buckets (ip/email/account/token, e.g.
    register 10/hour/IP + 5/hour/email); `wiring.js` enforces them on
    top, with a generic 429 that does not say which bucket tripped and
@@ -459,5 +472,5 @@ batches (`persistent: true` still requires injected
 stores/services for every wired module, or the operator's
 declaration after a real DB run), mail provider, a
 configured courses payment verifier or books
-payment flow, shared-store rate limiting/session contexts, TLS,
+payment flow, shared session contexts, TLS,
 graceful drain beyond `close()`.

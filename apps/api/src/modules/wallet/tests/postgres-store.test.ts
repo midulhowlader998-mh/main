@@ -211,6 +211,13 @@ test("hydrate rebuilds the store + SEC-17 indexes; service sees the balance", as
     { match: "FROM wallet_topups", rows: [topupRow] },
     { match: "FROM wallet_escrow_holds", rows: [escrowRow] },
     { match: "FROM wallet_payouts", rows: [payoutRow] },
+    { match: "FROM wallet_payout_destinations", rows: [{
+      id: "dst_1", tenant_id: "ten_1", owner_account_id: "acc_1",
+      destination_ref: "bank:****1234", label: "Main", last4: "1234",
+      status: "verified", verification_ref: "name-match-1",
+      rejection_reason: null, verified_by: "ops_1",
+      created_at: NOW, updated_at: NOW,
+    }] },
     { match: "FROM wallet_idempotency_keys", rows: [{
       tenant_id: "ten_1", principal: "account:acc_1", operation: "payout.request",
       idempotency_key: "key-payout-1", payload_hash: "hash-payout", record_id: "pay_1",
@@ -223,6 +230,7 @@ test("hydrate rebuilds the store + SEC-17 indexes; service sees the balance", as
   assert.deepEqual(hydrated.topups.get("top_1"), topup);
   assert.deepEqual(hydrated.escrows.get("esc_1"), escrow);
   assert.deepEqual(hydrated.payouts.get("pay_1"), payout);
+  assert.equal(hydrated.payoutDestinations.get("dst_1")?.status, "verified");
   assert.equal(
     hydrated.idempotencyIndex.get(
       walletScopeKey("ten_1", "resource:topup:top_1", "topup.confirm", "key-topup-1")),

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import {
   createApp,
   buildOpenApiDocument,
@@ -198,7 +198,7 @@ test("GET /api/v1/openapi.json is ops-gated (SEC-19) and serves the live table",
   }
 });
 
-test("drift: committed docs/api/openapi.json matches the wired route table", async () => {
+test("drift: committed docs/api/parts match the wired route table", async () => {
   const app = await createWiredApp({ rateLimit: { enabled: false } });
   let doc;
   try {
@@ -207,17 +207,25 @@ test("drift: committed docs/api/openapi.json matches the wired route table", asy
     await app.close();
   }
   assert.deepEqual(validateOpenApiDocument(doc), []);
-  const committed = await readFile(
-    new URL("../../../../../docs/api/openapi.json", import.meta.url),
-    "utf8",
-  );
+  // The full openapi.json exceeds the auto-push per-file limit and is
+  // gitignored; the committed copy is its exact byte partition under
+  // docs/api/parts/ (see tools/generate-openapi.mjs).
+  const partsDir = new URL("../../../../../docs/api/parts/", import.meta.url);
+  const names = (await readdir(partsDir))
+    .filter((n) => /^openapi-part-\d+\.txt$/.test(n))
+    .sort();
+  assert.ok(names.length > 0, "docs/api/parts/openapi-part-*.txt missing — run npm run openapi:generate");
+  let committed = "";
+  for (const name of names) {
+    committed += await readFile(new URL(name, partsDir), "utf8");
+  }
   if (committed !== serializeOpenApiDocument(doc)) {
     const live = operationKeys(doc);
     const old = operationKeys(JSON.parse(committed));
     const added = live.filter((k) => !old.includes(k));
     const removed = old.filter((k) => !live.includes(k));
     assert.fail(
-      `SPEC_DRIFT: docs/api/openapi.json is stale — run npm run openapi:generate. ` +
+      `SPEC_DRIFT: docs/api/parts (openapi.json) is stale — run npm run openapi:generate. ` +
       `Undocumented: [${added.join(", ")}]; documented but not mounted: [${removed.join(", ")}]`,
     );
   }

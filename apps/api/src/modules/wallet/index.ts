@@ -19,6 +19,8 @@ export type {
   LedgerTransaction,
   LicensedProviderPort,
   Payout,
+  PayoutDestination,
+  PayoutDestinationStatus,
   PayoutStatus,
   Topup,
   TopupStatus,

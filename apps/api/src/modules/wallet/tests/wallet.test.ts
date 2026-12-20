@@ -760,3 +760,63 @@ test("SEC-17: transfer idempotency is actor-scoped, no cross-actor replay/oracle
   assert.notEqual(topB.id, topA.id);
   assert.equal(topB.walletId, bWallet);
 });
+
+test("SEC-03 destination flow: register needs step-up, ops verifies, payout uses it", async () => {
+  const service = new WalletService({ provider: new TestProvider() });
+  const walletId = await fundedWallet(service, "dest-owner", 50_000, "dst-a");
+  const owner: ActorContext = { ...user("dest-owner"), verifiedPayoutDestinationRefs: [] };
+
+  // No step-up: cannot register a destination at all.
+  await expectCode(
+    service.addPayoutDestination({ ...owner, stepUpVerifiedAt: null },
+      { destinationRef: "bank:****7777", last4: "7777" }),
+    "STEP_UP_REQUIRED",
+  );
+  const dest = await service.addPayoutDestination(owner,
+    { destinationRef: "bank:****7777", label: "Main bank", last4: "7777" });
+  assert.equal(dest.status, "pending_verification");
+
+  // Pending is not verified: payout still refused; duplicate refused.
+  await expectCode(
+    service.requestPayout(owner, { walletId, amountMinor: 1_000,
+      destinationRef: "bank:****7777", idempotencyKey: "dst-pay-0" }),
+    "DESTINATION_NOT_VERIFIED",
+  );
+  await expectCode(
+    service.addPayoutDestination(owner, { destinationRef: "bank:****7777" }),
+    "VALIDATION_FAILED",
+  );
+  // Owner cannot self-verify; another tenant's ops cannot see it.
+  await expectCode(
+    service.verifyPayoutDestination(
+      { ...owner, permissions: [WALLET_PERMISSIONS.ops] }, dest.id, "self-check"),
+    "FORBIDDEN",
+  );
+  await expectCode(
+    service.verifyPayoutDestination(
+      actor("ops-2", [WALLET_PERMISSIONS.ops], "tenant-2"), dest.id, "name-match-1"),
+    "VALIDATION_FAILED",
+  );
+  // Ops verifies with evidence; now payout to it succeeds end to end.
+  const verified = await service.verifyPayoutDestination(ops, dest.id, "name-match-1");
+  assert.equal(verified.status, "verified");
+  assert.equal(verified.verifiedBy, "ops-1");
+  const payout = await service.requestPayout(owner, { walletId, amountMinor: 20_000,
+    destinationRef: "bank:****7777", idempotencyKey: "dst-pay-1" });
+  assert.equal(payout.status, "requested");
+  assert.equal((await service.executePayout(ops, payout.id, "dst-exec-1")).status, "settled");
+
+  // Disable revokes usability; rejected destinations never verify.
+  await service.disablePayoutDestination(owner, dest.id);
+  await expectCode(
+    service.requestPayout(owner, { walletId, amountMinor: 1_000,
+      destinationRef: "bank:****7777", idempotencyKey: "dst-pay-2" }),
+    "DESTINATION_NOT_VERIFIED",
+  );
+  const bad = await service.addPayoutDestination(owner, { destinationRef: "bank:****8888" });
+  await service.rejectPayoutDestination(ops, bad.id, "name mismatch");
+  await expectCode(service.verifyPayoutDestination(ops, bad.id, "late"), "VALIDATION_FAILED");
+  // Listing is owner-scoped.
+  assert.equal((await service.listPayoutDestinations(owner)).length, 2);
+  assert.equal((await service.listPayoutDestinations(user("someone-else"))).length, 0);
+});

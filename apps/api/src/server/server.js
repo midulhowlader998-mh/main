@@ -46,6 +46,12 @@ if (isMain) {
     tenantDeps: { config: { rootDomain: config.tenant.rootDomain } },
     database: { env: process.env },
     mail: { env: process.env },
+    // MFA secret encryption key (SEC-30): stable host secret outside
+    // the DB; unset = ephemeral per-process key (enrollments then die
+    // with the process, never stored in plaintext).
+    ...(process.env.MFA_ENCRYPTION_KEY
+      ? { identityDeps: { mfaEncryptionKey: process.env.MFA_ENCRYPTION_KEY } }
+      : {}),
     logger: console,
   });
   const address = await app.start(config.port, config.host);

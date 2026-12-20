@@ -39,4 +39,5 @@ export {
 } from "./session.js";
 export {
   RateLimiter, normalizeRateLimitConfig, clientIp, isAuthSensitive, DEFAULT_RATE_LIMIT,
+  strictRateLimitBucket, strictBucketLimits, createPostgresRateLimitStore,
 } from "./rate-limit.js";

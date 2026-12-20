@@ -55,6 +55,7 @@ export function createAuth({ verifier = null, session = undefined } = {}) {
     const base = {
       authenticated: false, accountId: null, tenantId: null, permissions: undefined,
       sessionId: null, authMethod, sessionToken, sessionExpiresAt: null,
+      stepUpVerifiedAt: null,
     };
     if (!configured) {
       return { ...base, reason: authMethod ? "auth_not_configured" : "no_credentials" };
@@ -76,6 +77,12 @@ export function createAuth({ verifier = null, session = undefined } = {}) {
           typeof result.sessionExpiresAt === "string" &&
           !Number.isNaN(Date.parse(result.sessionExpiresAt))
             ? result.sessionExpiresAt
+            : null,
+        // Session-bound step-up stamp (SEC-03), verifier-asserted only.
+        stepUpVerifiedAt:
+          typeof result.stepUpVerifiedAt === "string" &&
+          !Number.isNaN(Date.parse(result.stepUpVerifiedAt))
+            ? result.stepUpVerifiedAt
             : null,
         authMethod,
         sessionToken,

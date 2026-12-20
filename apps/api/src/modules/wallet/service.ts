@@ -46,6 +46,7 @@ import type {
   LedgerTransaction,
   LedgerTransactionKind,
   Payout,
+  PayoutDestination,
   Topup,
   WalletAccount,
   WalletBalance,
@@ -233,7 +234,7 @@ export class WalletService {
     tenantId: string,
     principal: string,
     idempotencyKey: string,
-    payload: { op: string },
+    payload: { op: string; [key: string]: unknown },
   ): string {
     return JSON.stringify([tenantId, principal, payload.op, idempotencyKey]);
   }
@@ -244,7 +245,7 @@ export class WalletService {
     principal: string;
     kind: LedgerTransactionKind;
     idempotencyKey: string;
-    payload: { op: string };
+    payload: { op: string; [key: string]: unknown };
     entries: EntryDraft[];
     externalRef?: string | null;
     metadata?: Record<string, unknown>;
@@ -321,7 +322,7 @@ export class WalletService {
     actor: ActorContext,
     principal: string,
     idempotencyKey: string,
-    payload: { op: string },
+    payload: { op: string; [key: string]: unknown },
     lookup: (recordId: string) => T | undefined,
   ): T | null {
     const indexKey = this.operationScopeKey(actor.tenantId, principal, idempotencyKey, payload);
@@ -337,7 +338,7 @@ export class WalletService {
     actor: ActorContext,
     principal: string,
     idempotencyKey: string,
-    payload: { op: string },
+    payload: { op: string; [key: string]: unknown },
     recordId: string,
   ): void {
     this.store.operationIndex.set(this.operationScopeKey(actor.tenantId, principal, idempotencyKey, payload), {
@@ -694,13 +695,13 @@ export class WalletService {
         throw new WalletError("TOPUP_FAILED", { reason: "no_licensed_provider" });
       }
       this.inFlight.add(`topup:${topup.id}`);
-      return { topup, wallet };
+      return { topup, wallet, provider: this.config.provider };
     });
     if (claimed.done) return claimed.done;
-    const { topup, wallet } = claimed;
+    const { topup, wallet, provider } = claimed;
     let result;
     try {
-      result = await this.config.provider.confirmTopup({
+      result = await provider.confirmTopup({
         providerRef: wallet.providerRef as string,
         amountMinor: topup.amountMinor,
         currency: topup.currency,
@@ -991,7 +992,9 @@ export class WalletService {
    * no boolean input — a client-sent `stepUpVerified: true` in a request
    * body must never satisfy this (body-trust flaw, Wave9).
    */
-  private assertPayoutVerification(actor: ActorContext, destinationRef: string): void {
+  /** Fresh step-up (password/TOTP/backup-code re-proof, bound to the
+   * session by the identity layer) — never a client-sent boolean. */
+  private assertStepUp(actor: ActorContext): void {
     const maxAgeMs = (this.config.stepUpMaxAgeMinutes ?? 5) * 60_000;
     const verifiedAt = actor.stepUpVerifiedAt ? Date.parse(actor.stepUpVerifiedAt) : Number.NaN;
     const ageMs = (this.config.now ? this.config.now() : new Date()).getTime() - verifiedAt;
@@ -999,9 +1002,140 @@ export class WalletService {
     if (!Number.isFinite(ageMs) || ageMs > maxAgeMs || ageMs < -60_000) {
       throw new WalletError("STEP_UP_REQUIRED");
     }
-    if (!(actor.verifiedPayoutDestinationRefs ?? []).includes(destinationRef)) {
+  }
+
+  private assertPayoutVerification(actor: ActorContext, destinationRef: string): void {
+    this.assertStepUp(actor);
+    // SEC-03: a destination is verified only when (a) this module holds
+    // an ops-verified PayoutDestination for THIS tenant+account+ref, or
+    // (b) the host asserted it in the actor context (provider-side
+    // verification done outside this module). Body claims never count.
+    const inStore = [...this.store.payoutDestinations.values()].some((d) =>
+      d.tenantId === actor.tenantId && d.ownerAccountId === actor.accountId &&
+      d.destinationRef === destinationRef && d.status === "verified");
+    if (!inStore && !(actor.verifiedPayoutDestinationRefs ?? []).includes(destinationRef)) {
       throw new WalletError("DESTINATION_NOT_VERIFIED", { destinationRef });
     }
+  }
+
+  // -- payout destinations (SEC-03 verification flow) --------------------
+  // Owner registers (fresh step-up required: a hijacked session must not
+  // silently add an attacker's destination) -> pending_verification.
+  // Platform ops verify/reject with an evidence reference; ops can never
+  // verify their OWN destination. Owner (or ops) may disable. Only a
+  // verified record satisfies requestPayout (above).
+
+  async addPayoutDestination(
+    actor: ActorContext,
+    input: { destinationRef: string; label?: string | null; last4?: string | null },
+  ): Promise<PayoutDestination> {
+    this.assertEnabled();
+    if (!this.has(actor, WALLET_PERMISSIONS.write)) throw new WalletError("FORBIDDEN");
+    this.assertStepUp(actor);
+    const destinationRef = assertId(input.destinationRef, "destinationRef");
+    const label = input.label == null ? null : assertId(input.label, "label").slice(0, 80);
+    let last4: string | null = null;
+    if (input.last4 != null) {
+      if (!/^[0-9]{2,4}$/.test(input.last4)) {
+        throw new WalletError("VALIDATION_FAILED", { field: "last4" });
+      }
+      last4 = input.last4;
+    }
+    return this.withLock(async () => {
+      for (const d of this.store.payoutDestinations.values()) {
+        if (d.tenantId === actor.tenantId && d.ownerAccountId === actor.accountId &&
+            d.destinationRef === destinationRef && d.status !== "disabled" &&
+            d.status !== "rejected") {
+          throw new WalletError("VALIDATION_FAILED",
+            { field: "destinationRef", reason: "already_registered" });
+        }
+      }
+      const destination: PayoutDestination = {
+        id: this.newId("dst"), tenantId: actor.tenantId,
+        ownerAccountId: actor.accountId, destinationRef, label, last4,
+        status: "pending_verification", verificationRef: null,
+        rejectionReason: null, verifiedBy: null,
+        createdAt: this.nowIso(), updatedAt: this.nowIso(),
+      };
+      this.store.payoutDestinations.set(destination.id, destination);
+      return { ...destination };
+    });
+  }
+
+  async listPayoutDestinations(actor: ActorContext): Promise<PayoutDestination[]> {
+    this.assertEnabled();
+    if (!this.has(actor, WALLET_PERMISSIONS.read) &&
+        !this.has(actor, WALLET_PERMISSIONS.ops)) throw new WalletError("FORBIDDEN");
+    const ops = this.has(actor, WALLET_PERMISSIONS.ops);
+    return [...this.store.payoutDestinations.values()]
+      .filter((d) => d.tenantId === actor.tenantId &&
+        (ops || d.ownerAccountId === actor.accountId))
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .map((d) => ({ ...d }));
+  }
+
+  private destinationForOps(actor: ActorContext, id: string): PayoutDestination {
+    if (!this.has(actor, WALLET_PERMISSIONS.ops)) throw new WalletError("FORBIDDEN");
+    const d = this.store.payoutDestinations.get(id);
+    if (!d || d.tenantId !== actor.tenantId) {
+      throw new WalletError("VALIDATION_FAILED", { field: "destinationId", reason: "not_found" });
+    }
+    if (d.ownerAccountId === actor.accountId) {
+      throw new WalletError("FORBIDDEN", { reason: "cannot_verify_own_destination" });
+    }
+    return d;
+  }
+
+  async verifyPayoutDestination(
+    actor: ActorContext, id: string, verificationRef: string,
+  ): Promise<PayoutDestination> {
+    this.assertEnabled();
+    const ref = assertId(verificationRef, "verificationRef");
+    return this.withLock(async () => {
+      const d = this.destinationForOps(actor, id);
+      if (d.status !== "pending_verification") {
+        throw new WalletError("VALIDATION_FAILED", { status: d.status });
+      }
+      d.status = "verified"; d.verificationRef = ref;
+      d.verifiedBy = actor.accountId; d.updatedAt = this.nowIso();
+      return { ...d };
+    });
+  }
+
+  async rejectPayoutDestination(
+    actor: ActorContext, id: string, reason: string,
+  ): Promise<PayoutDestination> {
+    this.assertEnabled();
+    const rejectionReason = assertId(reason, "reason").slice(0, 500);
+    return this.withLock(async () => {
+      const d = this.destinationForOps(actor, id);
+      if (d.status !== "pending_verification") {
+        throw new WalletError("VALIDATION_FAILED", { status: d.status });
+      }
+      d.status = "rejected"; d.rejectionReason = rejectionReason;
+      d.updatedAt = this.nowIso();
+      return { ...d };
+    });
+  }
+
+  async disablePayoutDestination(
+    actor: ActorContext, id: string,
+  ): Promise<PayoutDestination> {
+    this.assertEnabled();
+    return this.withLock(async () => {
+      const d = this.store.payoutDestinations.get(id);
+      if (!d || d.tenantId !== actor.tenantId ||
+          (d.ownerAccountId !== actor.accountId &&
+           !this.has(actor, WALLET_PERMISSIONS.ops))) {
+        throw new WalletError("VALIDATION_FAILED",
+          { field: "destinationId", reason: "not_found" });
+      }
+      if (d.status === "disabled") {
+        throw new WalletError("VALIDATION_FAILED", { status: d.status });
+      }
+      d.status = "disabled"; d.updatedAt = this.nowIso();
+      return { ...d };
+    });
   }
 
   /**
@@ -1092,14 +1226,14 @@ export class WalletService {
         throw new WalletError("PAYOUT_REJECTED", { reason: "no_licensed_provider" });
       }
       this.inFlight.add(`payout:${payout.id}`);
-      return { payout, wallet };
+      return { payout, wallet, provider: this.config.provider };
     });
     if (claimed.done) return claimed.done;
-    const { payout, wallet } = claimed;
+    const { payout, wallet, provider } = claimed;
     let result = null;
     let failure = null;
     try {
-      result = await this.config.provider.payout({
+      result = await provider.payout({
         providerRef: wallet.providerRef as string,
         amountMinor: payout.amountMinor,
         currency: payout.currency,

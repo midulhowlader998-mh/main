@@ -35,14 +35,15 @@ import { ModuleRegistry, discoverModules, loadModules, DEFAULT_MODULES_DIR } fro
 import { createAuth, authRoutes, sessionRoutes } from "./auth.js";
 import { healthRoutes } from "./health.js";
 import { buildOpenApiDocument } from "./openapi.js";
-import { errorBody, httpError, okBody, toHttpError } from "./errors.js";
+import { HttpError, errorBody, httpError, okBody, toHttpError } from "./errors.js";
 import { enforcePermission, isPublicPermission, SIGNATURE_VERIFIED_PERMISSION } from "./permissions.js";
 import {
   CSRF_HEADER, clearedSessionCookies, csrfCookie, sessionCookies, trustedDeviceCookie,
   trustedDeviceTokenFromHeaders, verifyCsrfToken,
 } from "./session.js";
 import {
-  RateLimiter, clientIp, isAuthSensitive, normalizeRateLimitConfig, rateLimitHeaders,
+  RateLimiter, clientIp, normalizeRateLimitConfig, rateLimitHeaders,
+  strictRateLimitBucket, strictBucketLimits,
 } from "./rate-limit.js";
 
 export const SERVICE_NAME = "main-api";
@@ -169,7 +170,11 @@ export async function createApp({
   const auth = createAuth({ verifier: authVerifier, session });
   const sessionConfig = auth.sessionConfig;
   const rateLimitConfig = normalizeRateLimitConfig(rateLimit);
-  const limiter = new RateLimiter({ now: rateLimitConfig.now ?? Date.now, maxKeys: rateLimitConfig.maxKeys });
+  const limiter = new RateLimiter({
+    now: rateLimitConfig.now ?? Date.now,
+    maxKeys: rateLimitConfig.maxKeys,
+    store: rateLimitConfig.store,
+  });
 
   const discovered = await discoverModules(modulesDir);
   if (loadModuleCode) await loadModules(discovered, modulesDir);
@@ -239,14 +244,32 @@ export async function createApp({
 
   const corsAllow = new Set(corsOrigins);
 
-  function checkRateLimit(req, pathname) {
+  // Shared-store failure fails CLOSED (503): silently degrading to
+  // per-process counters would multiply every limit by instance
+  // count exactly when the deployment is under stress (Wave 21).
+  async function limitCheck(key, limits) {
+    try {
+      return await limiter.checkAsync(key, limits);
+    } catch {
+      throw new HttpError(503, "RATE_LIMIT_UNAVAILABLE",
+        "rate limiting is temporarily unavailable; try again later",
+        "হার-সীমা যাচাই সাময়িকভাবে অনুপলব্ধ; কিছুক্ষণ পরে আবার চেষ্টা করুন");
+    }
+  }
+
+  async function checkRateLimit(req, pathname) {
     if (!rateLimitConfig.enabled) return {};
     if (req.method === "GET" && pathname === "/health") return {}; // liveness probe
     const ip = clientIp(req, rateLimitConfig);
     const now = (rateLimitConfig.now ?? Date.now)();
-    let result = limiter.check(`global:${ip}`, { max: rateLimitConfig.max, windowMs: rateLimitConfig.windowMs });
-    if (result.allowed && isAuthSensitive(req.method, pathname)) {
-      result = limiter.check(`auth:${ip}`, { max: rateLimitConfig.authMax, windowMs: rateLimitConfig.authWindowMs });
+    let result = await limitCheck(`global:${ip}`, { max: rateLimitConfig.max, windowMs: rateLimitConfig.windowMs });
+    // Strict named buckets (auth/sso/webhook/slug, Wave 21 SEC-15
+    // tail) count on top of global, per IP (+ webhook provider).
+    const strict = result.allowed ? strictRateLimitBucket(req.method, pathname) : null;
+    if (strict) {
+      result = await limitCheck(
+        `${strict.bucket}${strict.keySuffix}:${ip}`,
+        strictBucketLimits(rateLimitConfig, strict.bucket));
     }
     const headers = rateLimitHeaders(result, now);
     if (!result.allowed) {
@@ -264,11 +287,11 @@ export async function createApp({
    * a permission-denied flood still counts against the account.
    * Returns headers for the tighter of the IP/account buckets.
    */
-  function checkAccountRateLimit(accountId, ipHeaders) {
+  async function checkAccountRateLimit(accountId, ipHeaders) {
     if (!rateLimitConfig.enabled) return ipHeaders;
     if (typeof accountId !== "string" || accountId === "") return ipHeaders;
     const now = (rateLimitConfig.now ?? Date.now)();
-    const result = limiter.check(`account:${accountId}`, {
+    const result = await limitCheck(`account:${accountId}`, {
       max: rateLimitConfig.accountMax,
       windowMs: rateLimitConfig.accountWindowMs,
     });
@@ -345,7 +368,7 @@ export async function createApp({
         return;
       }
 
-      limitHeaders = checkRateLimit(req, pathname);
+      limitHeaders = await checkRateLimit(req, pathname);
 
       const match = router.match(req.method, pathname);
       if (!match) throw httpError.notFound(pathname);
@@ -367,7 +390,7 @@ export async function createApp({
       let authResult = null;
       if (!isPublicPermission(route.permission)) {
         authResult = await auth.requireAuth(req.headers);
-        limitHeaders = checkAccountRateLimit(authResult?.accountId, limitHeaders);
+        limitHeaders = await checkAccountRateLimit(authResult?.accountId, limitHeaders);
         await enforcePermission({
           permission: route.permission,
           auth: authResult,
@@ -438,6 +461,7 @@ export async function createApp({
         authMethod: authResult?.authMethod ?? credential.authMethod,
         sessionId: authResult?.sessionId ?? null,
         sessionExpiresAt: authResult?.sessionExpiresAt ?? null,
+        stepUpVerifiedAt: authResult?.stepUpVerifiedAt ?? null,
         // Raw token only for verified-auth handlers (e.g. CSRF re-issue);
         // public handlers must never act on an unverified cookie.
         sessionToken: authResult ? credential.sessionToken : null,
@@ -557,6 +581,12 @@ export function configFromEnv(env = process.env) {
       authWindowMs: envInt(env, "RATE_LIMIT_AUTH_WINDOW_MS", 15 * 60_000),
       accountMax: envInt(env, "RATE_LIMIT_ACCOUNT_MAX", 600),
       accountWindowMs: envInt(env, "RATE_LIMIT_ACCOUNT_WINDOW_MS", 60_000),
+      ssoMax: envInt(env, "RATE_LIMIT_SSO_MAX", 60),
+      ssoWindowMs: envInt(env, "RATE_LIMIT_SSO_WINDOW_MS", 15 * 60_000),
+      webhookMax: envInt(env, "RATE_LIMIT_WEBHOOK_MAX", 300),
+      webhookWindowMs: envInt(env, "RATE_LIMIT_WEBHOOK_WINDOW_MS", 60_000),
+      slugMax: envInt(env, "RATE_LIMIT_SLUG_MAX", 30),
+      slugWindowMs: envInt(env, "RATE_LIMIT_SLUG_WINDOW_MS", 15 * 60_000),
       // Only behind a proxy you control that overwrites X-Forwarded-For.
       trustProxy: envBool(env, "TRUST_PROXY", false),
     },

@@ -14,6 +14,13 @@
  *    and punishes everyone behind one NAT for one abuser; the account
  *    bucket bounds the account wherever it connects from. Public
  *    routes have no account yet and stay on the IP buckets.
+ *  - strict named buckets (Wave 21, SEC-15 tail), per client IP, on top
+ *    of global: sso (POST token/introspect/revoke — credential guessing
+ *    against client secrets / token probing), webhook (POST
+ *    /api/v1/<module>/webhooks/<provider> — signature-verification CPU
+ *    flood; keyed per provider so one gateway cannot exhaust another's
+ *    bucket), slug (tenant create + slug/domain claim/rename/release
+ *    and slug check/suggestions enumeration).
  * Exceeding either answers 429 RATE_LIMITED with Retry-After and
  * RateLimit-Limit / -Remaining / -Reset headers.
  *
@@ -22,13 +29,23 @@
  * overwrites the header) — otherwise any client could mint a fresh
  * bucket per request by spoofing it.
  *
- * Honest limits: counters live in this process's memory. That is exact
- * for the single-instance deployment this server is today; behind
- * multiple instances each process counts separately, so the effective
- * limit multiplies — swap in a shared store before scaling out. The
- * key map is size-capped (expired windows pruned, then oldest evicted)
- * so rotating source IPs cannot grow it without bound.
+ * Shared store (Wave 21): inject `rateLimit.store` — any object with
+ * `async hit(key, { max, windowMs, now })` returning the same result
+ * shape as RateLimiter.check — and every bucket (global, strict,
+ * account, identity declared) counts in that store, so instances
+ * share one limit. createPostgresRateLimitStore() below is the
+ * PostgreSQL implementation (atomic upsert, keys SHA-256-hashed
+ * before they reach the DB; table from packages/db/migrations
+ * 0001_db_roles_grants.sql). A store failure FAILS CLOSED: the
+ * request is refused 503 RATE_LIMIT_UNAVAILABLE rather than silently
+ * falling back to per-process counters that would multiply limits.
+ * Without a store, counters live in this process's memory: exact for
+ * the single-instance deployment, multiplying across instances. The
+ * in-memory key map is size-capped (expired windows pruned, then
+ * oldest evicted) so rotating source IPs cannot grow it unbounded.
  */
+import { createHash } from "node:crypto";
+
 
 export const DEFAULT_RATE_LIMIT = Object.freeze({
   enabled: true,
@@ -38,6 +55,12 @@ export const DEFAULT_RATE_LIMIT = Object.freeze({
   authMax: 30,
   accountWindowMs: 60_000,
   accountMax: 600,
+  ssoWindowMs: 15 * 60_000,
+  ssoMax: 60,
+  webhookWindowMs: 60_000,
+  webhookMax: 300,
+  slugWindowMs: 15 * 60_000,
+  slugMax: 30,
   trustProxy: false,
   maxKeys: 10_000,
 });
@@ -45,7 +68,7 @@ export const DEFAULT_RATE_LIMIT = Object.freeze({
 export function normalizeRateLimitConfig(input) {
   if (input === false) return Object.freeze({ ...DEFAULT_RATE_LIMIT, enabled: false });
   const config = { ...DEFAULT_RATE_LIMIT, ...(input ?? {}) };
-  for (const key of ["windowMs", "max", "authWindowMs", "authMax", "accountWindowMs", "accountMax", "maxKeys"]) {
+  for (const key of ["windowMs", "max", "authWindowMs", "authMax", "accountWindowMs", "accountMax", "ssoWindowMs", "ssoMax", "webhookWindowMs", "webhookMax", "slugWindowMs", "slugMax", "maxKeys"]) {
     if (!Number.isInteger(config[key]) || config[key] <= 0) {
       throw new TypeError(`rateLimit.${key} must be a positive integer: ${config[key]}`);
     }
@@ -55,6 +78,13 @@ export function normalizeRateLimitConfig(input) {
   if (config.now !== undefined && typeof config.now !== "function") {
     throw new TypeError("rateLimit.now must be a function");
   }
+  if (config.store !== undefined && config.store !== null &&
+      typeof config.store?.hit !== "function") {
+    throw new TypeError(
+      "rateLimit.store must provide async hit(key, { max, windowMs, now }) " +
+      "(see createPostgresRateLimitStore)");
+  }
+  config.store = config.store ?? null;
   return Object.freeze(config);
 }
 
@@ -62,13 +92,41 @@ export class RateLimiter {
   #windows = new Map(); // key -> { count, resetAt }
   #now;
   #maxKeys;
+  #store;
 
-  constructor({ now = Date.now, maxKeys = DEFAULT_RATE_LIMIT.maxKeys } = {}) {
+  constructor({ now = Date.now, maxKeys = DEFAULT_RATE_LIMIT.maxKeys, store = null } = {}) {
+    if (store !== null && typeof store?.hit !== "function") {
+      throw new TypeError("RateLimiter store must provide async hit(key, { max, windowMs, now })");
+    }
     this.#now = now;
     this.#maxKeys = maxKeys;
+    this.#store = store;
   }
 
   get size() { return this.#windows.size; }
+  get shared() { return this.#store !== null; }
+
+  /**
+   * Async check: shared store when injected, else the in-memory
+   * window. Store errors propagate — callers fail closed (503),
+   * never silently degrade to per-process counting.
+   */
+  async checkAsync(key, { max, windowMs }) {
+    if (!this.#store) return this.check(key, { max, windowMs });
+    const result = await this.#store.hit(key, { max, windowMs, now: this.#now() });
+    if (!result || typeof result.allowed !== "boolean" ||
+        !Number.isFinite(result.resetAt)) {
+      throw new TypeError("rate-limit store returned a malformed result");
+    }
+    return {
+      allowed: result.allowed,
+      limit: max,
+      remaining: Math.max(0, Math.min(max, result.remaining ?? 0)),
+      resetAt: result.resetAt,
+      retryAfterMs: result.allowed ? 0
+        : Math.max(0, result.retryAfterMs ?? (result.resetAt - this.#now())),
+    };
+  }
 
   /**
    * Count one hit against `key`. Returns
@@ -129,6 +187,114 @@ export function isAuthSensitive(method, pathname) {
     pathname === "/api/v1/identity/accounts" ||
     // SEC-25: community invite-code guessing gets the strict bucket.
     /^\/api\/v1\/community\/groups\/[^/]+\/join$/.test(pathname);
+}
+
+/**
+ * Strict named bucket for a request, or null (global/account only).
+ * Returns { bucket, keySuffix } — keySuffix separates sub-buckets
+ * (webhook provider) inside the bucket. Wave 21 (SEC-15 tail):
+ * SSO credential endpoints, signed-webhook receivers and slug/domain
+ * claims were global-only, so one IP could spend its whole global
+ * budget guessing client secrets, flooding signature checks, or
+ * enumerating/claiming slugs.
+ */
+export function strictRateLimitBucket(method, pathname) {
+  if (method === "POST") {
+    if (isAuthSensitive(method, pathname)) return { bucket: "auth", keySuffix: "" };
+    if (/^\/api\/v1\/sso\/(token|introspect|revoke)$/.test(pathname)) {
+      return { bucket: "sso", keySuffix: "" };
+    }
+    const webhook = /^\/api\/v1\/([a-z][a-z0-9-]*)\/webhooks\/([^/]+)$/.exec(pathname);
+    if (webhook) {
+      // Per module+provider: a flooding gateway cannot starve another.
+      return { bucket: "webhook", keySuffix: `:${webhook[1]}/${webhook[2]}` };
+    }
+    if (pathname === "/api/v1/tenants" || // slug claim at tenant create
+        pathname === "/api/v1/domains/slug" ||
+        pathname === "/api/v1/domains/custom") {
+      return { bucket: "slug", keySuffix: "" };
+    }
+  }
+  if (method === "PATCH" || method === "DELETE") {
+    if (pathname === "/api/v1/domains/slug") return { bucket: "slug", keySuffix: "" };
+  }
+  if (method === "GET" &&
+      (pathname === "/api/v1/domains/slug/check" ||
+       pathname === "/api/v1/domains/slug/suggestions")) {
+    return { bucket: "slug", keySuffix: "" }; // availability enumeration
+  }
+  return null;
+}
+
+/** Config limits for a strict bucket name. */
+export function strictBucketLimits(config, bucket) {
+  const limits = {
+    auth: { max: config.authMax, windowMs: config.authWindowMs },
+    sso: { max: config.ssoMax, windowMs: config.ssoWindowMs },
+    webhook: { max: config.webhookMax, windowMs: config.webhookWindowMs },
+    slug: { max: config.slugMax, windowMs: config.slugWindowMs },
+  }[bucket];
+  if (!limits) throw new TypeError(`unknown strict rate-limit bucket: ${bucket}`);
+  return limits;
+}
+
+/**
+ * PostgreSQL shared counter store (Wave 21). Duck-typed adapter:
+ * anything with `query(sql, params) -> { rows }` (packages/db
+ * adapter). One atomic upsert per hit against rate_limit_buckets
+ * (packages/db/migrations/0001_db_roles_grants.sql); the window is
+ * aligned to the epoch so every instance computes the same
+ * window_start without coordination. Keys are SHA-256-hashed: the
+ * table never holds raw IPs, account ids, emails or token digests
+ * in a form an operator dump would expose. Denied hits cap the
+ * counter at max+1 instead of growing it without bound. Expired
+ * rows are pruned opportunistically by prune() (call from a cron /
+ * readiness job); correctness never depends on pruning because the
+ * primary key includes window_start.
+ */
+export function createPostgresRateLimitStore(adapter, { table = "rate_limit_buckets" } = {}) {
+  if (typeof adapter?.query !== "function") {
+    throw new TypeError("createPostgresRateLimitStore needs an adapter with query(sql, params)");
+  }
+  if (!/^[a-z_][a-z0-9_]*$/.test(table)) {
+    throw new TypeError(`invalid rate-limit table name: ${table}`);
+  }
+  const hashKey = (key) => createHash("sha256").update(String(key)).digest("hex");
+  return Object.freeze({
+    shared: true,
+    async hit(key, { max, windowMs, now = Date.now() }) {
+      const windowStart = Math.floor(now / windowMs) * windowMs;
+      const resetAt = windowStart + windowMs;
+      const { rows } = await adapter.query(
+        `INSERT INTO ${table} (bucket_key, window_start, hit_count, reset_at)
+         VALUES ($1, $2, 1, $3)
+         ON CONFLICT (bucket_key, window_start)
+         DO UPDATE SET hit_count = LEAST(${table}.hit_count + 1, $4)
+         RETURNING hit_count`,
+        [hashKey(key), new Date(windowStart).toISOString(),
+         new Date(resetAt).toISOString(), max + 1],
+      );
+      const count = Number(rows?.[0]?.hit_count);
+      if (!Number.isInteger(count) || count < 1) {
+        throw new TypeError("rate-limit store query returned no hit_count");
+      }
+      const allowed = count <= max;
+      return {
+        allowed,
+        limit: max,
+        remaining: allowed ? max - count : 0,
+        resetAt,
+        retryAfterMs: allowed ? 0 : Math.max(0, resetAt - now),
+      };
+    },
+    async prune(now = Date.now()) {
+      const { rows } = await adapter.query(
+        `DELETE FROM ${table} WHERE reset_at <= $1 RETURNING bucket_key`,
+        [new Date(now).toISOString()],
+      );
+      return rows?.length ?? 0;
+    },
+  });
 }
 
 export function rateLimitHeaders(result, now = Date.now()) {

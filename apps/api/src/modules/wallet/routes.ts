@@ -204,6 +204,60 @@ export const walletRoutes: WalletRoute[] = [
     },
   },
   {
+    // SEC-03 destination flow: owner registers (service requires fresh
+    // step-up), platform ops verify/reject, owner/ops disable. Any
+    // `verified: true` in a body is ignored — status is server state.
+    method: "POST",
+    pattern: "/api/v1/wallet/payout-destinations",
+    permission: WALLET_PERMISSIONS.write,
+    handler: async (s, req) => ({
+      status: 201,
+      data: await s.addPayoutDestination(req.actor, {
+        destinationRef: str(req.body, "destinationRef"),
+        label: typeof req.body?.["label"] === "string" ? req.body["label"] : null,
+        last4: typeof req.body?.["last4"] === "string" ? req.body["last4"] : null,
+      }),
+    }),
+  },
+  {
+    method: "GET",
+    pattern: "/api/v1/wallet/payout-destinations",
+    permission: WALLET_PERMISSIONS.read,
+    handler: async (s, req) => ({
+      status: 200,
+      data: { destinations: await s.listPayoutDestinations(req.actor) },
+    }),
+  },
+  {
+    method: "POST",
+    pattern: "/api/v1/wallet/payout-destinations/:id/verify",
+    permission: WALLET_PERMISSIONS.ops,
+    handler: async (s, req, params) => ({
+      status: 200,
+      data: await s.verifyPayoutDestination(
+        req.actor, params["id"] ?? "", str(req.body, "verificationRef")),
+    }),
+  },
+  {
+    method: "POST",
+    pattern: "/api/v1/wallet/payout-destinations/:id/reject",
+    permission: WALLET_PERMISSIONS.ops,
+    handler: async (s, req, params) => ({
+      status: 200,
+      data: await s.rejectPayoutDestination(
+        req.actor, params["id"] ?? "", str(req.body, "reason")),
+    }),
+  },
+  {
+    method: "POST",
+    pattern: "/api/v1/wallet/payout-destinations/:id/disable",
+    permission: WALLET_PERMISSIONS.write,
+    handler: async (s, req, params) => ({
+      status: 200,
+      data: await s.disablePayoutDestination(req.actor, params["id"] ?? ""),
+    }),
+  },
+  {
     method: "POST",
     pattern: "/api/v1/wallet/payouts",
     permission: WALLET_PERMISSIONS.write,

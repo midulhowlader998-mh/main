@@ -493,7 +493,7 @@ test("reputation: event/dispute/privacy/badges/enabled persist", async () => {
   const { pg, methods } = stubPg();
   let n = 0;
   const svc = attachReputationWriteThrough(new ReputationService({
-    credentialSecret: "test-secret-0123456789",
+    credentialSecret: "test-secret-0123456789abcdef0123456789",
     now: () => Date.parse("2026-12-20T00:00:00Z"),
   }), pg);
   const { entry } = await svc.recordEvent({

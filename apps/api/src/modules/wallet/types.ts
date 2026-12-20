@@ -162,6 +162,32 @@ export type PayoutStatus =
   | "failed"
   | "rejected";
 
+export type PayoutDestinationStatus =
+  | "pending_verification" | "verified" | "rejected" | "disabled";
+
+/**
+ * A payout destination the owner registered for verification (SEC-03).
+ * destinationRef is a masked/tokenised descriptor only — never a raw
+ * account number. It becomes usable for payouts ONLY after platform
+ * ops verify ownership out of band (provider name-match / micro-
+ * deposit evidence named by verificationRef); the owner can never
+ * verify their own, and a body flag claiming verification is ignored.
+ */
+export interface PayoutDestination {
+  id: string;
+  tenantId: string;
+  ownerAccountId: string;
+  destinationRef: string;
+  label: string | null;
+  last4: string | null;
+  status: PayoutDestinationStatus;
+  verificationRef: string | null;
+  rejectionReason: string | null;
+  verifiedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Payout {
   id: string;
   tenantId: string;
