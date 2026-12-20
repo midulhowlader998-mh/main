@@ -4,6 +4,7 @@
  */
 export type TenantErrorCode =
   | "VALIDATION_ERROR"
+  | "MODULE_DISABLED"
   | "TENANT_NOT_FOUND"
   | "TENANT_ACCESS_DENIED"
   | "SETTINGS_INVALID"
@@ -26,6 +27,7 @@ export type TenantErrorCode =
 
 const CATALOG: Record<TenantErrorCode, { status: number; en: string; bn: string }> = {
   VALIDATION_ERROR: { status: 400, en: "The request data is invalid.", bn: "অনুরোধের তথ্য সঠিক নয়।" },
+  MODULE_DISABLED: { status: 503, en: "This service is temporarily disabled.", bn: "এই সেবা সাময়িকভাবে বন্ধ আছে।" },
   TENANT_NOT_FOUND: { status: 404, en: "Tenant not found.", bn: "প্রতিষ্ঠান পাওয়া যায়নি।" },
   TENANT_ACCESS_DENIED: { status: 403, en: "Access to this tenant is denied.", bn: "এই প্রতিষ্ঠানে প্রবেশের অনুমতি নেই।" },
   SETTINGS_INVALID: { status: 422, en: "These settings are invalid.", bn: "এই সেটিংস সঠিক নয়।" },

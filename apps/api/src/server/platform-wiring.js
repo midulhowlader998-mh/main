@@ -852,6 +852,8 @@ export function registerPlatformModules(app, {
     }),
     route("POST", `${DEV}/api-keys`, AUTH, 201, (ctx) => {
       requireDeveloper(ctx);
+      // Kill switch: new keys stop; revoking (DELETE) stays available.
+      developer.killSwitch.assertEnabled("apiKeys");
       const scopes = stringArray(ctx.body?.scopes, "scopes", { max: 20 }) ?? [];
       for (const s of scopes) {
         if (!API_KEY_SCOPES.includes(s)) {
@@ -917,6 +919,20 @@ export function registerPlatformModules(app, {
     }),
     route("POST", `${DEV}/revenue-split`, AUTH, 200, (ctx) =>
       revenueSplit(ctx.body?.amountMinor, ctx.body?.platformBps)),
+    // Kill switch (Wave 22): platform toggle, same gates as every
+    // other module. Write-through-wrapped registries persist the
+    // flip via developer_kill_switch_history before resolving.
+    route("GET", `${DEV}/kill-switch`, AUDIT, 200,
+      () => developer.killSwitch.snapshot()),
+    route("POST", `${DEV}/kill-switch`, KILL, 200, async (ctx) => {
+      if (typeof ctx.body?.enabled !== "boolean") {
+        throw bad("VALIDATION", "enabled must be a boolean");
+      }
+      return developer.killSwitch.set(ctx.body.flag, ctx.body.enabled, {
+        by: ctx.accountId,
+        reason: typeof ctx.body.reason === "string" ? ctx.body.reason : null,
+      });
+    }),
   ];
   app.registry.registerModule({ name: "developer", routes: developerRoutes });
 

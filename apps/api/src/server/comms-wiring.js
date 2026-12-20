@@ -255,9 +255,52 @@ export function registerCommsModules(app, {
   };
 
   // ---- community -------------------------------------------------------
+  // Kill switch (Wave 22): platform toggle routes are added here, not
+  // in the module table, because COMMUNITY_ROUTE_PERMISSIONS maps
+  // every non-public module route to "authenticated" — a module-table
+  // toggle would silently lose its platform gate.
+  const communityKillSwitchRoutes = [
+    {
+      method: "GET", path: "/api/v1/community/kill-switch",
+      permission: "platform.audit.read",
+      handler: async () => ({
+        status: 200, body: community.killSwitch.snapshot(),
+      }),
+    },
+    {
+      method: "POST", path: "/api/v1/community/kill-switch",
+      permission: "platform.kill_switch.toggle",
+      handler: async (ctx) => {
+        if (typeof ctx.body?.enabled !== "boolean") {
+          throw new HttpError(400, "VALIDATION",
+            "enabled must be a boolean", bn(400));
+        }
+        try {
+          // Write-through-wrapped services persist the flip before
+          // this resolves; the await covers both shapes.
+          const record = await community.killSwitch.set(
+            ctx.body.flag, ctx.body.enabled, {
+              by: ctx.accountId,
+              reason: typeof ctx.body.reason === "string"
+                ? ctx.body.reason : null,
+            });
+          return { status: 200, body: record };
+        } catch (err) {
+          if (err && typeof err.code === "string" &&
+              Number.isInteger(err.httpStatus)) {
+            throw new HttpError(err.httpStatus, err.code,
+              String(err.message ?? err.code),
+              err.messageBn ?? bn(err.httpStatus));
+          }
+          throw err;
+        }
+      },
+    },
+  ];
   app.registry.registerModule({
     name: "community",
-    routes: communityRoutes(community).map((route) => {
+    routes: [...communityKillSwitchRoutes,
+      ...communityRoutes(community).map((route) => {
       const key = `${route.method} ${route.pattern}`;
       const permission = COMMUNITY_ROUTE_PERMISSIONS[key];
       if (!permission) throw new Error(`community route has no permission mapping: ${key}`);
@@ -295,7 +338,7 @@ export function registerCommsModules(app, {
           }
         },
       };
-    }),
+      })],
   });
 
   // ---- chat ------------------------------------------------------------

@@ -37,3 +37,4 @@ export type {
   TenantSettings,
   TenantStatus,
 } from "./types.ts";
+export { KillSwitch, KILL_SWITCH_FLAGS, type KillSwitchFlag, type KillSwitchRecord } from "./kill-switch.ts";

@@ -144,6 +144,11 @@ export async function createApp({
   corsOrigins = [],
   bodyLimitBytes = DEFAULT_BODY_LIMIT_BYTES,
   logger = null,
+  // Real body schemas for core routes (openapi-overrides.js). The
+  // wired app passes CORE_SCHEMA_OVERRIDES so the live document
+  // matches docs/api; a bare createApp() passes none and honestly
+  // documents only its stub routes, envelope-only.
+  openApiOverrides = {},
 } = {}) {
   if (permissionChecker !== null && typeof permissionChecker !== "function") {
     throw new TypeError("permissionChecker must be a function (see rbacPermissionChecker)");
@@ -221,7 +226,7 @@ export async function createApp({
         // Router only grows (no unregister), so size is a sound
         // cache key; a later registerModule changes it.
         if (openApiCache.size !== router.size) {
-          openApiCache = { size: router.size, doc: buildOpenApiDocument(router.list()) };
+          openApiCache = { size: router.size, doc: buildOpenApiDocument(router.list(), { overrides: openApiOverrides }) };
         }
         return { status: 200, body: openApiCache.doc };
       },

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { TenantError } from "./errors.ts";
+import { KillSwitch, type KillSwitchFlag } from "./kill-switch.ts";
 import { SYSTEM_SUBDOMAINS, normalizeSlug, parseHostLabel } from "./slug.ts";
 import {
   DEFAULT_TENANT_CONFIG,
@@ -75,6 +76,8 @@ export class TenantService {
   private readonly accountExists: TenantDeps["accountExists"];
   private readonly now: () => Date;
   private readonly newId: () => string;
+  readonly killSwitch: KillSwitch;
+  readonly onKillSwitchChange: TenantDeps["onKillSwitchChange"];
 
   constructor(deps: TenantDeps) {
     this.repo = deps.repo;
@@ -90,6 +93,10 @@ export class TenantService {
     this.accountExists = deps.accountExists;
     this.now = deps.now ?? (() => new Date());
     this.newId = deps.newId ?? (() => randomUUID());
+    this.killSwitch = deps.killSwitch ?? new KillSwitch({
+      now: () => this.iso(this.now()),
+    });
+    this.onKillSwitchChange = deps.onKillSwitchChange;
   }
 
   /** Plan/config limit, validated; an invalid plan answer fails closed. */
@@ -175,6 +182,7 @@ export class TenantService {
 
   /** Creates a draft tenant; the creator becomes its owner. */
   async createTenant(ownerAccountId: string, input: CreateTenantInput): Promise<TenantView> {
+    this.killSwitch.assertEnabled("creation");
     if (typeof ownerAccountId !== "string" || ownerAccountId.trim().length === 0) {
       throw new TenantError("VALIDATION_ERROR", { field: "accountId" });
     }
@@ -303,6 +311,7 @@ export class TenantService {
   }
 
   submitForReview(tenantId: string, accountId: string): Promise<TenantView> {
+    this.killSwitch.assertEnabled("module");
     return this.transition(tenantId, accountId, "pending_review", "tenant:settings");
   }
 
@@ -346,20 +355,24 @@ export class TenantService {
 
   /** Review approval is a platform decision, never the tenant's own. */
   activate(tenantId: string, actor: PlatformActor): Promise<TenantView> {
+    this.killSwitch.assertEnabled("module");
     return this.platformTransition(tenantId, actor, "active", PLATFORM_TENANT_REVIEW);
   }
 
   /** Suspension preserves all data and memberships; nothing is deleted. */
   suspend(tenantId: string, actor: PlatformActor): Promise<TenantView> {
+    this.killSwitch.assertEnabled("module");
     return this.platformTransition(tenantId, actor, "suspended", PLATFORM_TENANT_SUSPEND);
   }
 
   /** Only platform ops lifts a suspension — not the suspended owner. */
   reactivate(tenantId: string, actor: PlatformActor): Promise<TenantView> {
+    this.killSwitch.assertEnabled("module");
     return this.platformTransition(tenantId, actor, "restore", PLATFORM_TENANT_SUSPEND);
   }
 
   close(tenantId: string, accountId: string): Promise<TenantView> {
+    this.killSwitch.assertEnabled("module");
     return this.transition(tenantId, accountId, "closed", "tenant:close");
   }
 
@@ -368,6 +381,7 @@ export class TenantService {
     accountId: string,
     patch: Partial<Record<keyof TenantSettings, unknown>>,
   ): Promise<TenantView> {
+    this.killSwitch.assertEnabled("module");
     const { tenant, membership } = await this.requireMembership(tenantId, accountId);
     this.requirePermission(membership, "tenant:settings");
     this.requireNotSuspended(tenant);
@@ -451,6 +465,7 @@ export class TenantService {
     targetAccountId: string,
     roleRaw: unknown,
   ): Promise<TenantInviteView> {
+    this.killSwitch.assertEnabled("membership");
     if (typeof targetAccountId !== "string" || targetAccountId.trim().length === 0) {
       throw new TenantError("VALIDATION_ERROR", { field: "accountId" });
     }
@@ -525,6 +540,7 @@ export class TenantService {
   ): Promise<{ accountId: string; role: TenantRole; tenantId: string }> {
     const invite = await this.repo.findInviteById(inviteId);
     if (!invite || invite.accountId !== accountId) {
+    this.killSwitch.assertEnabled("membership");
       throw new TenantError("INVITE_NOT_FOUND");
     }
     const now = this.now();
@@ -571,6 +587,7 @@ export class TenantService {
   async declineInvite(inviteId: string, accountId: string): Promise<{ declined: true }> {
     const invite = await this.repo.findInviteById(inviteId);
     if (!invite || invite.accountId !== accountId) {
+    this.killSwitch.assertEnabled("membership");
       throw new TenantError("INVITE_NOT_FOUND");
     }
     if (invite.status !== "pending") throw new TenantError("INVITE_INVALID");
@@ -590,6 +607,7 @@ export class TenantService {
     this.requirePermission(actor, "tenant:members:manage");
     const invite = await this.repo.findInviteById(inviteId);
     if (!invite || invite.tenantId !== tenantId) {
+    this.killSwitch.assertEnabled("membership");
       throw new TenantError("INVITE_NOT_FOUND");
     }
     if (invite.status !== "pending") throw new TenantError("INVITE_INVALID");
@@ -611,6 +629,7 @@ export class TenantService {
     const role = this.assertRole(roleRaw);
     // Nobody raises their own access, and nobody grants above their own rank.
     if (actorAccountId === targetAccountId) {
+    this.killSwitch.assertEnabled("membership");
       throw new TenantError("ESCALATION_BLOCKED", { reason: "self" });
     }
     if (ROLE_RANK[role] > ROLE_RANK[actor.role]) {
@@ -641,6 +660,7 @@ export class TenantService {
     const { tenant, membership: actor } = await this.requireMembership(tenantId, actorAccountId);
     const isSelf = actorAccountId === targetAccountId;
     if (!isSelf) {
+    this.killSwitch.assertEnabled("membership");
       this.requirePermission(actor, "tenant:members:manage");
       this.requireNotSuspended(tenant);
     }

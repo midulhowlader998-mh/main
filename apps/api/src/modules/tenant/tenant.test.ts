@@ -279,7 +279,10 @@ test("routes declare auth and create a tenant end to end", async () => {
     assert.ok(route.path.startsWith("/api/v1/tenants"), route.path);
     assert.ok(
       route.permission === "authenticated" ||
-        route.permission.startsWith("platform.tenant."),
+        route.permission.startsWith("platform.tenant.") ||
+        // Wave 22 kill-switch toggle: same platform gates as every module.
+        route.permission === "platform.audit.read" ||
+        route.permission === "platform.kill_switch.toggle",
       `${route.method} ${route.path}: ${route.permission}`,
     );
   }

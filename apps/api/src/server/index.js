@@ -18,7 +18,13 @@ export { healthRoutes, readiness, readinessAsync } from "./health.js";
 export {
   buildOpenApiDocument, serializeOpenApiDocument, validateOpenApiDocument,
   operationKeys, operationIdFor, toOpenApiPath, OPENAPI_VERSION, OPENAPI_INFO,
+  validateSchemaOverride,
 } from "./openapi.js";
+export { CORE_SCHEMA_OVERRIDES } from "./openapi-overrides.js";
+export {
+  TermsRegistry, TermsRegistryError, createDefaultTermsRegistry,
+  TERMS_STATUSES, TERMS_REGISTRY_SQL,
+} from "./terms-registry.js";
 export {
   createPostgresWiring,
   POSTGRES_DURABLE_MODULES, POSTGRES_SNAPSHOT_MODULES, POSTGRES_IN_MEMORY_MODULES,

@@ -130,9 +130,14 @@ test("hydrate: catalog, entitlement and balance derive from restored rows", asyn
     { match: "FROM earning_ledger_entries ORDER BY", rows: [ledgerRow] },
     { match: "FROM earning_refunds ORDER BY", rows: [] },
     { match: "FROM earning_reviews ORDER BY", rows: [] },
+    { match: "FROM earning_kill_switch_history ORDER BY", rows: [
+      { flag: "orders", value: false, actor_id: "ops-1",
+        reason: "gateway incident", created_at: new Date(NOW) }] },
   ]);
   const service = await store.hydrate({ now: () => NOW });
   assert.equal(queue.length, 0);
+  assert.equal(service.killSwitch.flags.orders, false,
+    "kill-switch history replayed on hydrate");
   assert.equal(service.getListingBySlug("bangla-course").priceMinor, 10000);
   assert.equal(service.hasEntitlement("buyer_1", "listing_1"), true);
   // Balance derives from the ledger row (hold already elapsed).

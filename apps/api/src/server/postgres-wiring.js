@@ -47,6 +47,14 @@
  * named. Silently serving in-memory state after the operator asked
  * for Postgres would lose data while looking configured.
  *
+ * Wave 22: rate limiting auto-wires to the shared PostgreSQL store
+ * (rateLimitStore() below) when database mode is on, rate limiting
+ * is enabled and the caller injected no store of their own. The
+ * platform migration (scope "platform", applied last) must have
+ * created rate_limit_buckets with grants for the connecting login;
+ * missing table/privileges abort boot instead of silently
+ * multiplying limits per process.
+ *
  * Caller-injected deps win per module: if the caller already
  * supplied e.g. coursesDeps.service, that module is not hydrated
  * over and is reported under callerInjected, not snapshotHydrated.
@@ -110,6 +118,7 @@ import { RbacService } from "../modules/rbac/service.js";
 import {
   hydrateTenantModules, listTenantIds,
 } from "./tenant-persistence.js";
+import { createPostgresRateLimitStore } from "./rate-limit.js";
 import { TENANT_WRITE_THROUGH_MODULES } from "./tenant-write-through.js";
 
 /** Async repository port: every mutation is SQL. Durable today. */
@@ -235,7 +244,16 @@ export async function createPostgresWiring({
     if (deps.identityDeps?.repo) callerInjected.push("identity");
     else out.identityDeps = { repo: new PostgresIdentityRepository(db) };
     if (deps.tenantDeps?.repo) callerInjected.push("tenant");
-    else out.tenantDeps = { repo: new PostgresTenantRepository(db) };
+    else {
+      const repo = new PostgresTenantRepository(db);
+      out.tenantDeps = {
+        repo,
+        // Kill switch (Wave 22): replay persisted flags at boot and
+        // append every flip to tenant_kill_switch_history.
+        killSwitch: await repo.hydrateKillSwitch(),
+        onKillSwitchChange: (record) => repo.setKillSwitchFlag(record),
+      };
+    }
 
     await hydrate("rbac", "rbacDeps",
       deps.rbacDeps?.service ?? deps.rbacDeps?.store, async () => {
@@ -281,6 +299,8 @@ export async function createPostgresWiring({
       return {
         service: attachCommunityWriteThrough(new CommunityService({
           ...withNow(omit(deps.communityDeps, ["service"]), msNow), store,
+          killSwitch: deps.communityDeps?.killSwitch ??
+            await pg.hydrateKillSwitch(),
         }), pg),
       };
     });
@@ -412,6 +432,11 @@ export async function createPostgresWiring({
         return {
           ledger: attachAiLedgerWriteThrough(ledger, pg),
           ...(router ? { router } : {}),
+          // Kill switch (Wave 22): replay persisted flags; the toggle
+          // route appends flips via onKillSwitchChange.
+          killSwitch: deps.aiDeps?.killSwitch ??
+            await pg.hydrateKillSwitch(),
+          onKillSwitchChange: (record) => pg.setKillSwitchFlag(record),
         };
       });
     await hydrate("earning", "earningDeps", deps.earningDeps?.service, async () => {
@@ -482,7 +507,50 @@ export async function createPostgresWiring({
   }
 
   const describe = typeof db.describe === "function" ? db.describe() : null;
+  let rateLimitStorePromise = null;
   return {
+    /**
+     * Wave 22: shared rate-limit store over this same adapter, so
+     * DATABASE_URL mode counts limits across instances instead of
+     * per process. Fail-closed honest: the platform migration
+     * (packages/db/migrations, scope "platform") creates
+     * rate_limit_buckets + grants; if the table is missing or this
+     * connection cannot SELECT/INSERT/UPDATE it, this rejects and
+     * boot aborts naming the migration — never a silent fall back
+     * to per-process counters that would multiply every limit.
+     * Probed once, then cached; per-hit failures still fail
+     * closed at request time (503 RATE_LIMIT_UNAVAILABLE).
+     */
+    rateLimitStore() {
+      rateLimitStorePromise ??= (async () => {
+        const { rows } = await db.query(
+          "SELECT to_regclass($1) AS reg", ["public.rate_limit_buckets"]);
+        if (!rows[0]?.reg) {
+          throw new Error(
+            "postgres wiring: rate_limit_buckets table is missing. " +
+            "Apply the platform migration last (packages/db/migrations, " +
+            "scope \"platform\") after all module migrations, or disable " +
+            "rate limiting explicitly. Refusing to fall back to " +
+            "per-process rate-limit counters in database mode.");
+        }
+        const priv = await db.query(
+          "SELECT has_table_privilege(current_user, $1, 'SELECT') AS can_select, " +
+            "has_table_privilege(current_user, $1, 'INSERT') AS can_insert, " +
+            "has_table_privilege(current_user, $1, 'UPDATE') AS can_update",
+          ["public.rate_limit_buckets"]);
+        const p = priv.rows[0] ?? {};
+        if (p.can_select !== true || p.can_insert !== true || p.can_update !== true) {
+          throw new Error(
+            "postgres wiring: this database connection lacks " +
+            "SELECT/INSERT/UPDATE on rate_limit_buckets (platform " +
+            "migration grants main_app/main_service; the connecting " +
+            "login must be a member). Refusing to boot with rate " +
+            "limiting that would fail every request.");
+        }
+        return createPostgresRateLimitStore(db);
+      })();
+      return rateLimitStorePromise;
+    },
     adapter: db,
     /** Redacted config summary (host/db/ssl), null for injected pool. */
     describe,

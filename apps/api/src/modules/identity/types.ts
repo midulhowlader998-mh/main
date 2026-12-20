@@ -394,13 +394,94 @@ export interface IdentityRepository {
   ): Promise<void>;
 
   /**
-   * Insert a session. The in-memory adapter also accepts optional
-   * cap-pruning/cleanup parameters and returns what it pruned; the
-   * PostgreSQL adapter does no pruning yet and returns void. The
-   * union keeps that divergence visible instead of faking a result.
+   * Insert a session, atomically pruning + cleaning up (session
+   * design 2.4; Wave 22 parity — both adapters, same contract).
+   * Insert is never an upsert: a duplicate id or tokenHash throws
+   * IDENTITY_DUPLICATE (field "session") and stores/prunes/deletes
+   * nothing, so a stale copy can never revive a dead session.
+   * Live means not revoked and unexpired at `nowIso`. When
+   * `maxLivePerAccount` is given, the oldest OTHER live sessions
+   * beyond the cap are revoked in the same step (the new session
+   * never prunes itself; expired records never consume the cap;
+   * a non-finite cap fails closed to 1, trusted-device meaning) and
+   * their ids return oldest first for the audit hook. When
+   * `endedBeforeIso` is given, ended rows (revoked, or expired at
+   * nowIso) whose end moment — the earlier of revocation and
+   * expiry — is before it are deleted, oldest first, at most 100
+   * per call; live sessions are never deleted here and rows pruned
+   * by this same call survive this cleanup. Omitted parameters mean
+   * plain insert, no pruning/cleanup. PostgreSQL honours this in
+   * one transaction serialised on the account row lock.
    */
-  insertSession(session: Session): Promise<InsertSessionResult | void>;
+  insertSession(
+    session: Session,
+    nowIso?: string,
+    maxLivePerAccount?: number,
+    endedBeforeIso?: string,
+  ): Promise<InsertSessionResult>;
+  /**
+   * Persist a session copy the service mutated (activity/step-up
+   * stamps). Reconciled in both adapters so a stale copy can never
+   * revive a dead session: an already-revoked row keeps its
+   * original revokedAt, tenant binding/rotation survive a copy
+   * that predates them, activity/step-up stamps only move
+   * forward, and a tokenHash held by another session is
+   * IDENTITY_DUPLICATE storing nothing. Revocation itself goes
+   * through the atomic methods below, not this copy path.
+   */
   updateSession(session: Session): Promise<void>;
+  /**
+   * Atomic token rotation (session design 2.2): only a live
+   * session whose stored hash still equals `oldTokenHash`
+   * rotates; parallel refreshes yield exactly one true. id,
+   * createdAt, deviceLabel, expiresAt and tenantId are untouched;
+   * lastRotatedAt clamps into [createdAt, expiresAt]. A
+   * `newTokenHash` held by another session is IDENTITY_DUPLICATE.
+   */
+  rotateSessionToken(
+    sessionId: string,
+    oldTokenHash: string,
+    newTokenHash: string,
+    nowIso: string,
+  ): Promise<boolean>;
+  /**
+   * Atomic single-session revoke (session design 2.5): "revoked"
+   * only when this call killed a not-yet-revoked own session (an
+   * expired-but-unrevoked row still counts), "already_revoked"
+   * for an own row already dead, "not_found" for a missing or
+   * another account's id — the two are indistinguishable. The
+   * original revokedAt is never rewritten.
+   */
+  revokeSessionById(
+    accountId: string,
+    sessionId: string,
+    nowIso: string,
+  ): Promise<"revoked" | "already_revoked" | "not_found">;
+  /**
+   * Revoke every not-yet-revoked session of the account in one
+   * step (expired-but-unrevoked rows included), optionally
+   * sparing `exceptSessionId`; returns how many this call
+   * revoked. No partial state.
+   */
+  revokeAllSessions(
+    accountId: string,
+    nowIso: string,
+    exceptSessionId?: string | null,
+  ): Promise<number>;
+  /**
+   * Bind (or clear, with null) the tenant context on the
+   * account's own live session only (session design 2.7);
+   * revoked, expired, missing or another account's session
+   * returns false and changes nothing. A non-null tenant id must
+   * be 1-128 chars; anything else throws TypeError, storing
+   * nothing.
+   */
+  setSessionTenant(
+    accountId: string,
+    sessionId: string,
+    tenantId: string | null,
+    nowIso: string,
+  ): Promise<boolean>;
   findSessionByTokenHash(tokenHash: string): Promise<Session | undefined>;
   listSessions(accountId: string): Promise<Session[]>;
 
@@ -590,6 +671,18 @@ export interface IdentityConfig {
    */
   maxTrustedDevicesPerAccount: number;
   /**
+   * Live sessions kept per account (session design 2.4); a login
+   * beyond this revokes the oldest live session first — the cap
+   * never blocks the owner from signing in. Integer 1-100.
+   */
+  maxSessionsPerAccount: number;
+  /**
+   * Ended (revoked/expired) session rows are deleted on login
+   * once their end moment is older than this (session design
+   * 2.4), at most 100 per login. 0 to 365 days.
+   */
+  sessionEndedRetentionMs: number;
+  /**
    * Server-side terms versions (design 7.6 P2-2): the version clients
    * are currently shown, and every version the server accepts consent
    * for (current plus still-acceptable previous ones). A registration
@@ -618,6 +711,8 @@ export const DEFAULT_IDENTITY_CONFIG: IdentityConfig = {
   mfaMaxFailedAttempts: 5,
   mfaLockoutMs: 15 * 60 * 1000,
   maxTrustedDevicesPerAccount: 10,
+  maxSessionsPerAccount: 10,
+  sessionEndedRetentionMs: 30 * 24 * 60 * 60 * 1000,
   // Matches the version the web registration screen sends ("v1" in
   // apps/web/src/register.js); bump both together when terms change.
   currentTermsVersion: "v1",

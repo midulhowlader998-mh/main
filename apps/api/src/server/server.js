@@ -74,7 +74,7 @@ if (isMain) {
       ? `mail: not_configured — verification/recovery mail cannot be sent (set MAIL_PROVIDER=smtp|resend + MAIL_FROM; ignored vars: [${m.ignoredVars.join(", ")}])`
       : `mail: ${m.provider} configured_unverified (from ${m.from}) — readiness mail stays failing until a provider acceptance or SMTP verify probe proves it; APP_BASE_URL ${m.appBaseUrlConfigured ? "set" : "unset (token-only mail)"}`);
   }
-  console.log(`rate limit: ${app.rateLimitConfig.enabled ? `${app.rateLimitConfig.max}/${app.rateLimitConfig.windowMs}ms global, ${app.rateLimitConfig.authMax}/${app.rateLimitConfig.authWindowMs}ms auth, trustProxy=${app.rateLimitConfig.trustProxy}` : "disabled"}`);
+  console.log(`rate limit: ${app.rateLimitConfig.enabled ? `${app.rateLimitConfig.max}/${app.rateLimitConfig.windowMs}ms global, ${app.rateLimitConfig.authMax}/${app.rateLimitConfig.authWindowMs}ms auth, trustProxy=${app.rateLimitConfig.trustProxy}, store=${app.limiter.shared ? "shared (database)" : "in-process"}` : "disabled"}`);
   for (const signal of ["SIGINT", "SIGTERM"]) {
     process.on(signal, async () => { await app.close(); process.exit(0); });
   }

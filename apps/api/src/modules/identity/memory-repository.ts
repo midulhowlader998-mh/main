@@ -261,11 +261,10 @@ export class InMemoryIdentityRepository implements IdentityRepository {
 
   /**
    * Session insert with cap pruning and ended-row cleanup in one
-   * synchronous step (session design 2.4/2.5). The pruning parameters
-   * are optional extensions beyond the IdentityRepository port
-   * (insertSession(session)): omitted, this is a plain insert with
-   * no pruning/cleanup, matching the PostgreSQL adapter today,
-   * which has no pruning yet — port unification waits on parity:
+   * synchronous step (session design 2.4/2.5; Wave 22: the port
+   * carries these parameters and the PostgreSQL adapter honours
+   * the identical contract in one account-locked transaction).
+   * Omitted parameters: plain insert, no pruning/cleanup:
    * - A duplicate id or tokenHash throws IDENTITY_DUPLICATE and
    *   stores/prunes/deletes nothing; insert is never an upsert, so a
    *   stale copy can never revive a dead session.

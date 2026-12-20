@@ -171,6 +171,20 @@ export class IdentityService {
   constructor(deps: IdentityDeps) {
     this.repo = deps.repo;
     this.config = { ...DEFAULT_IDENTITY_CONFIG, ...deps.config };
+    // Session cap/retention validated at construction (session
+    // design 2.4): a broken value must fail here, never mid-login.
+    if (!Number.isInteger(this.config.maxSessionsPerAccount) ||
+        this.config.maxSessionsPerAccount < 1 ||
+        this.config.maxSessionsPerAccount > 100) {
+      throw new TypeError(
+        `maxSessionsPerAccount must be an integer 1-100, got ${this.config.maxSessionsPerAccount}`);
+    }
+    if (!Number.isFinite(this.config.sessionEndedRetentionMs) ||
+        this.config.sessionEndedRetentionMs < 0 ||
+        this.config.sessionEndedRetentionMs > 365 * 24 * 60 * 60 * 1000) {
+      throw new TypeError(
+        `sessionEndedRetentionMs must be 0 to 365 days, got ${this.config.sessionEndedRetentionMs}`);
+    }
     this.mailer = deps.mailer;
     // In-process queue unless the coordinator injects the durable one.
     // Either way nothing sends until a worker drains it (design 7.4).
@@ -811,7 +825,17 @@ export class IdentityService {
       lastActivityAt: this.iso(now),
       stepUpVerifiedAt: this.iso(now),
     };
-    await this.repo.insertSession(session);
+    // Cap pruning + ended-row cleanup ride the same atomic insert
+    // (session design 2.4) in BOTH adapters: beyond
+    // maxSessionsPerAccount the oldest live sessions are revoked
+    // (login itself is never blocked by the cap), and ended rows
+    // older than the retention window are deleted, bounded.
+    await this.repo.insertSession(
+      session,
+      this.iso(now),
+      this.config.maxSessionsPerAccount,
+      this.iso(new Date(now.getTime() - this.config.sessionEndedRetentionMs)),
+    );
 
     // A fresh trusted-device token is issued on every success (login
     // design 7.1); the presented record was already claimed above
@@ -880,8 +904,7 @@ export class IdentityService {
     const lastActivity = Date.parse(session.lastActivityAt ?? session.createdAt);
     if (Number.isFinite(lastActivity) &&
         now.getTime() - lastActivity > this.config.sessionIdleTimeoutMs) {
-      session.revokedAt = this.iso(now);
-      await this.repo.updateSession(session);
+      await this.repo.revokeSessionById(session.accountId, session.id, this.iso(now));
       throw new IdentityError("SESSION_REVOKED");
     }
     // Stamp activity at most once a minute (one write per minute per
@@ -911,27 +934,22 @@ export class IdentityService {
   }
 
   async revokeSession(accountId: string, sessionId: string): Promise<void> {
-    const sessions = await this.repo.listSessions(accountId);
-    const session = sessions.find((s) => s.id === sessionId);
-    // Another account's session id looks exactly like a missing one.
-    if (!session) throw new IdentityError("SESSION_REVOKED");
-    if (session.revokedAt === undefined) {
-      session.revokedAt = this.iso(this.now());
-      await this.repo.updateSession(session);
-    }
+    // Atomic revoke (session design 2.5). Another account's
+    // session id looks exactly like a missing one; an own session
+    // already revoked is a successful no-op (idempotent revoke).
+    const outcome = await this.repo.revokeSessionById(
+      accountId, sessionId, this.iso(this.now()));
+    if (outcome === "not_found") throw new IdentityError("SESSION_REVOKED");
   }
 
-  async revokeAllSessions(accountId: string): Promise<number> {
-    const sessions = await this.repo.listSessions(accountId);
-    let revoked = 0;
-    for (const session of sessions) {
-      if (session.revokedAt === undefined) {
-        session.revokedAt = this.iso(this.now());
-        await this.repo.updateSession(session);
-        revoked++;
-      }
-    }
-    return revoked;
+  async revokeAllSessions(
+    accountId: string,
+    exceptSessionId?: string | null,
+  ): Promise<number> {
+    // One atomic step in the repository (session design 2.5):
+    // recovery/closure can never leave a partial revoke behind.
+    return this.repo.revokeAllSessions(
+      accountId, this.iso(this.now()), exceptSessionId ?? null);
   }
 
   /**

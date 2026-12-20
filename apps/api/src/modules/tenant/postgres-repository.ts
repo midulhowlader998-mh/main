@@ -1,4 +1,5 @@
 import { TenantError } from "./errors.ts";
+import { KillSwitch, type KillSwitchRecord } from "./kill-switch.ts";
 import type {
   Membership,
   Tenant,
@@ -244,6 +245,37 @@ export class PostgresTenantRepository implements TenantRepository {
         "ORDER BY created_at, id",
       [tenantId]));
     return rows.map(toInvite);
+  }
+  // ---- kill switch (0004; deny-all RLS, service connection only) ----
+  // Platform-global: deliberately NOT scoped() — there is no tenant
+  // context for a platform toggle, and the table has no tenant_id.
+
+  async setKillSwitchFlag(record: KillSwitchRecord): Promise<KillSwitchRecord> {
+    await this.plain((q) => q.query(
+      "INSERT INTO tenant_kill_switch_history " +
+        "(flag, value, actor_id, reason, created_at) VALUES ($1,$2,$3,$4,$5)",
+      [record.flag, Boolean(record.value), record.by,
+        record.reason ?? null, record.at]));
+    return { ...record };
+  }
+
+  async loadKillSwitchHistory(): Promise<KillSwitchRecord[]> {
+    const { rows } = await this.plain((q) => q.query(
+      "SELECT flag, value, actor_id, reason, created_at " +
+        "FROM tenant_kill_switch_history ORDER BY id"));
+    return rows.map((r: any) => ({
+      flag: r.flag, value: r.value, by: r.actor_id,
+      reason: r.reason ?? null,
+      at: r.created_at instanceof Date
+        ? r.created_at.toISOString() : String(r.created_at),
+    }));
+  }
+
+  /** KillSwitch with persisted flags replayed (latest per flag wins). */
+  async hydrateKillSwitch(): Promise<KillSwitch> {
+    const killSwitch = new KillSwitch();
+    killSwitch.restoreHistory(await this.loadKillSwitchHistory());
+    return killSwitch;
   }
 }
 

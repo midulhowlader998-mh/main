@@ -297,6 +297,7 @@ export function attachEarningWriteThrough(service, pg) {
       },
       derivedMap("orderIdempotency", store("orderIdempotency")),
       derivedMap("refundIdempotency", store("refundIdempotency")),
+      killSwitchCollection((record) => pg.setKillSwitchFlag(record)),
     ],
   });
 }

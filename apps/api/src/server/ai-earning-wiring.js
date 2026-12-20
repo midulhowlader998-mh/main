@@ -62,6 +62,8 @@ export const AI_ROUTE_PERMISSIONS = Object.freeze({
   "POST /api/v1/ai/tutor": "authenticated",
   "GET /api/v1/ai/usage": "authenticated",
   "POST /api/v1/ai/admin/budgets/:userId": "platform.system.configure",
+  "GET /api/v1/ai/kill-switch": "platform.audit.read",
+  "POST /api/v1/ai/kill-switch": "platform.kill_switch.toggle",
 });
 
 /** Dotted/authenticated gates for the mounted earning routes. */
@@ -141,6 +143,7 @@ const BN_BY_STATUS = {
 };
 
 const AI_ERROR_HTTP = {
+  MODULE_DISABLED: [503, "ai is disabled by kill switch"],
   AI_PROVIDER_NOT_CONFIGURED: [503, "no AI provider is configured; refusing to fabricate a response"],
   NO_MODELS: [503, "no AI model catalogue is configured"],
   NO_MODEL: [503, "no configured AI model can serve this task"],
@@ -234,6 +237,7 @@ export function registerAiEarningModules(app, {
       ...(aiDeps.timeoutMs !== undefined ? { timeoutMs: aiDeps.timeoutMs } : {}),
       ...(aiDeps.blockOnInjection !== undefined
         ? { blockOnInjection: aiDeps.blockOnInjection } : {}),
+      ...(aiDeps.killSwitch ? { killSwitch: aiDeps.killSwitch } : {}),
     });
   }
   const providerConfigured = typeof ai.provider?.complete === "function";
@@ -297,6 +301,7 @@ export function registerAiEarningModules(app, {
             // grants spend (see /usage), so this never claims a
             // free/unlimited service.
             configured: providerConfigured && modelsConfigured,
+            killSwitch: { ...ai.killSwitch.flags },
           },
         }),
       },
@@ -401,6 +406,40 @@ export function registerAiEarningModules(app, {
             status: 200,
             body: { userId: ctx.params.userId, ...aiLedger.usage(ctx.params.userId) },
           };
+        },
+      },
+      {
+        // Kill switch (Wave 22): platform toggle. In PG mode the host
+        // injects aiDeps.onKillSwitchChange (history append); a
+        // persistence failure rolls the flag back, never a fake flip.
+        method: "GET", path: "/api/v1/ai/kill-switch",
+        permission: AI_ROUTE_PERMISSIONS["GET /api/v1/ai/kill-switch"],
+        handler: async () => ({
+          status: 200, body: ai.killSwitch.snapshot(),
+        }),
+      },
+      {
+        method: "POST", path: "/api/v1/ai/kill-switch",
+        permission: AI_ROUTE_PERMISSIONS["POST /api/v1/ai/kill-switch"],
+        handler: async (ctx) => {
+          if (typeof ctx.body?.enabled !== "boolean") {
+            throw badRequest("enabled must be a boolean");
+          }
+          const before = ai.killSwitch.snapshot();
+          let record;
+          try {
+            record = ai.killSwitch.set(ctx.body.flag, ctx.body.enabled, {
+              by: ctx.accountId,
+              reason: typeof ctx.body.reason === "string"
+                ? ctx.body.reason : null,
+            });
+            await aiDeps.onKillSwitchChange?.(record);
+          } catch (err) {
+            ai.killSwitch.flags = { ...before.flags };
+            ai.killSwitch.history = before.history;
+            throw aiHttpError(err);
+          }
+          return { status: 200, body: record };
         },
       },
     ],
@@ -577,6 +616,44 @@ export function registerAiEarningModules(app, {
       throw new Error(`ai-earning-wiring: gate mapped for unknown earning route: ${key}`);
     }
   }
+  // Kill switch (Wave 22): platform toggle, added here rather than
+  // the module table (whose gate map is validated against module
+  // routes). Write-through services persist before resolving.
+  mounted.push(
+    {
+      method: "GET", path: "/api/v1/earning/kill-switch",
+      permission: "platform.audit.read",
+      handler: async () => ({
+        status: 200, body: earning.killSwitch.snapshot(),
+      }),
+    },
+    {
+      method: "POST", path: "/api/v1/earning/kill-switch",
+      permission: "platform.kill_switch.toggle",
+      handler: async (ctx) => {
+        if (typeof ctx.body?.enabled !== "boolean") {
+          throw badRequest("enabled must be a boolean");
+        }
+        try {
+          const record = await earning.killSwitch.set(
+            ctx.body.flag, ctx.body.enabled, {
+              by: ctx.accountId,
+              reason: typeof ctx.body.reason === "string"
+                ? ctx.body.reason : null,
+            });
+          return { status: 200, body: record };
+        } catch (err) {
+          if (err && typeof err.code === "string" &&
+              Number.isInteger(err.httpStatus)) {
+            throw new HttpError(err.httpStatus, err.code,
+              String(err.message ?? err.code),
+              err.messageBn ?? BN_BY_STATUS[err.httpStatus] ?? BN_BY_STATUS[400]);
+          }
+          throw err;
+        }
+      },
+    },
+  );
   app.registry.registerModule({ name: "earning", routes: mounted });
 
   return { ai, aiLedger, earning };

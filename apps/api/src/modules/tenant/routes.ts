@@ -54,6 +54,56 @@ function platformActor(ctx: TenantRouteContext): {
 export function tenantRoutes(service: TenantService): TenantRoute[] {
   return [
     {
+      // Kill switch (Wave 22), first in the table: the router is
+      // first-match, so this static path must precede GET /tenants/:id.
+      // Platform toggle, same gates as every
+      // other module (GET platform.audit.read, POST
+      // platform.kill_switch.toggle). The dotted gate is enforced by
+      // the host; the handler re-checks ctx.platformPermissions,
+      // which the host derives from RBAC, never from the body.
+      method: "GET",
+      path: "/api/v1/tenants/kill-switch",
+      permission: "platform.audit.read",
+      handler: async (ctx) => {
+        if (!(ctx.platformPermissions ?? []).includes("platform.audit.read")) {
+          throw new TenantError("PERMISSION_DENIED", { permission: "platform.audit.read" });
+        }
+        return { status: 200, body: service.killSwitch.snapshot() };
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/v1/tenants/kill-switch",
+      permission: "platform.kill_switch.toggle",
+      handler: async (ctx) => {
+        if (!(ctx.platformPermissions ?? []).includes("platform.kill_switch.toggle")) {
+          throw new TenantError("PERMISSION_DENIED", { permission: "platform.kill_switch.toggle" });
+        }
+        if (typeof ctx.body.enabled !== "boolean") {
+          throw new TenantError("VALIDATION_ERROR", { field: "enabled" });
+        }
+        const before = service.killSwitch.snapshot();
+        const record = service.killSwitch.set(
+          ctx.body.flag as never,
+          ctx.body.enabled,
+          {
+            by: requireAccount(ctx),
+            reason: typeof ctx.body.reason === "string" ? ctx.body.reason : null,
+          },
+        );
+        try {
+          await service.onKillSwitchChange?.(record);
+        } catch (err) {
+          // Durability failed: roll the flag back rather than report
+          // a toggle a restart would silently undo.
+          service.killSwitch.flags = { ...before.flags };
+          service.killSwitch.history = before.history;
+          throw err;
+        }
+        return { status: 200, body: record };
+      },
+    },
+    {
       method: "POST",
       path: "/api/v1/tenants",
       permission: "authenticated",

@@ -229,4 +229,14 @@ export interface TenantDeps {
   accountExists?: (accountId: string) => Promise<boolean> | boolean;
   now?: () => Date;
   newId?: () => string;
+  /** Kill switch (Wave 22); host may inject a persisted one. */
+  killSwitch?: import("./kill-switch.ts").KillSwitch;
+  /**
+   * Persist a kill-switch flip (host wires the PG history append).
+   * The route rolls the in-memory flag back if this rejects, so a
+   * toggle never reports success without durability in PG mode.
+   */
+  onKillSwitchChange?: (
+    record: import("./kill-switch.ts").KillSwitchRecord,
+  ) => Promise<void> | void;
 }

@@ -6,6 +6,7 @@ import type {
   ContactKind,
   EmailVerification,
   IdentityRepository,
+  InsertSessionResult,
   LoginFailureOutcome,
   LoginFailurePolicy,
   MfaCredential,
@@ -43,12 +44,18 @@ import type {
  *   one transaction serialised on the account row lock; revoking one
  *   device is a conditional UPDATE ... RETURNING whose row decides
  *   the boolean claim, so exactly one concurrent rotation wins.
- * - sessions (session design 2.2/2.4/2.5/2.7): insert + live-cap
- *   pruning + ended-row cleanup in one transaction serialised on the
- *   account row lock; rotation, single/all revoke and tenant binding
- *   are conditional single-statement UPDATEs whose RETURNING decides.
- *   There is deliberately no updateSession: a stale copy must never
- *   revive a dead session.
+ * - sessions (session design 2.2/2.4/2.5/2.7, Wave 22 parity with
+ *   the in-memory reference): insert is a plain INSERT (never an
+ *   upsert — a duplicate id/tokenHash is IDENTITY_DUPLICATE), with
+ *   live-cap pruning + ended-row cleanup in one transaction
+ *   serialised on the account row lock when the caller passes the
+ *   pruning parameters; rotation, all-revoke and tenant binding
+ *   are conditional single-statement UPDATEs whose RETURNING
+ *   decides; single revoke is a conditional UPDATE plus, only
+ *   when it matched nothing, one SELECT to tell already_revoked
+ *   from not_found. updateSession remains for activity/step-up
+ *   stamps, reconciled so a stale copy never revives a dead
+ *   session (original revoked_at kept, stamps only move forward).
  * - insertRegistration: one transaction; advisory locks on each contact
  *   value serialise against verified-contact writes, and the partial
  *   unique indexes are the backstop. Handle is reported only when no
@@ -528,14 +535,124 @@ export class PostgresIdentityRepository implements IdentityRepository {
       [kind, value, keepAccountId, nowIso]);
   }
 
-  async insertSession(session: Session): Promise<void> {
-    // SESSION_COLS has eleven columns; the VALUES list and params must
-    // carry all eleven, tenant binding/rotation (0003) and activity/
-    // step-up stamps (0004) included, or PostgreSQL rejects it outright.
-    // On conflict this is the port's updateSession upsert, reconciled
-    // with the in-memory reference: an already-revoked row keeps its
-    // original revoked_at (a stale copy never revives it), and a copy
-    // predating tenant binding / rotation (null) never clears either.
+  private sessionParams(session: Session): unknown[] {
+    // SESSION_COLS has eleven columns; params carry all eleven,
+    // tenant binding/rotation (0003) and activity/step-up stamps
+    // (0004) included, or PostgreSQL rejects the insert outright.
+    return [session.id, session.accountId, session.tokenHash, session.deviceLabel,
+      session.createdAt, session.expiresAt, session.revokedAt ?? null,
+      session.tenantId ?? null, session.lastRotatedAt ?? null,
+      session.lastActivityAt ?? session.createdAt,
+      session.stepUpVerifiedAt ?? null];
+  }
+
+  /**
+   * Session insert with cap pruning + ended-row cleanup (session
+   * design 2.4), identical contract to the in-memory reference:
+   * plain INSERT (a duplicate id/tokenHash is IDENTITY_DUPLICATE
+   * and nothing is stored/pruned/deleted — the transaction rolls
+   * back), oldest OTHER live sessions beyond the cap revoked,
+   * ended rows older than endedBeforeIso deleted (max 100).
+   * Without pruning parameters this is one plain INSERT.
+   */
+  async insertSession(
+    session: Session,
+    nowIso: string = session.createdAt,
+    maxLivePerAccount?: number,
+    endedBeforeIso?: string,
+  ): Promise<InsertSessionResult> {
+    const insertSql =
+      `INSERT INTO identity_sessions (${SESSION_COLS}) ` +
+      "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)";
+    if (maxLivePerAccount === undefined && endedBeforeIso === undefined) {
+      try {
+        await this.db.query(insertSql, this.sessionParams(session));
+      } catch (err) {
+        throw mapUnique(err) ?? err;
+      }
+      return { prunedSessionIds: [], deletedEndedCount: 0 };
+    }
+    // Fail-closed cap normalisation, identical to the in-memory
+    // reference: omitted = no cap, non-finite = exactly one live.
+    const cap = maxLivePerAccount === undefined
+      ? Number.POSITIVE_INFINITY
+      : Number.isFinite(maxLivePerAccount)
+        ? Math.max(1, Math.floor(maxLivePerAccount))
+        : 1;
+    const now = new Date(nowIso).getTime();
+    const newIsLive = session.revokedAt === undefined &&
+      new Date(session.expiresAt).getTime() > now;
+    const keepOthers = newIsLive ? cap - 1 : cap;
+    try {
+      return await this.db.transaction(async (tx) => {
+        // Serialise concurrent logins of this account (and only
+        // this account), trusted-device pattern, so the live cap
+        // holds across instances. A missing account row fails
+        // honestly on the insert's FK.
+        await tx.query("SELECT id FROM identity_accounts WHERE id = $1 FOR UPDATE",
+          [session.accountId]);
+        await tx.query(insertSql, this.sessionParams(session));
+        let prunedSessionIds: string[] = [];
+        if (Number.isFinite(keepOthers)) {
+          // Select-then-update inside the account lock: the ids
+          // return oldest first (in-memory order) and the update
+          // touches exactly those rows. Expired records never
+          // consume the cap; the new session is excluded by id.
+          const { rows } = await tx.query(
+            "SELECT id FROM identity_sessions " +
+              "WHERE account_id = $1 AND id <> $3 AND revoked_at IS NULL " +
+              "AND expires_at > $2::timestamptz " +
+              "AND id IN (SELECT id FROM identity_sessions " +
+              "WHERE account_id = $1 AND id <> $3 AND revoked_at IS NULL " +
+              "AND expires_at > $2::timestamptz " +
+              "ORDER BY created_at DESC, id DESC OFFSET $4) " +
+              "ORDER BY created_at ASC, id ASC",
+            [session.accountId, nowIso, session.id, keepOthers]);
+          prunedSessionIds = rows.map((r: any) => r.id);
+          if (prunedSessionIds.length > 0) {
+            await tx.query(
+              "UPDATE identity_sessions " +
+                "SET revoked_at = GREATEST($2::timestamptz, created_at) " +
+                "WHERE account_id = $1 AND revoked_at IS NULL " +
+                "AND id = ANY($3::text[])",
+              [session.accountId, nowIso, prunedSessionIds]);
+          }
+        }
+        let deletedEndedCount = 0;
+        if (endedBeforeIso !== undefined) {
+          // Ended = revoked, or expired at nowIso; end moment is
+          // the earlier of revocation and expiry. Live rows and
+          // rows pruned by this same call (revoked_at = nowIso,
+          // after any sane cutoff) survive. Bounded at 100.
+          const { rows } = await tx.query(
+            "DELETE FROM identity_sessions WHERE id IN (" +
+              "SELECT id FROM identity_sessions " +
+              "WHERE account_id = $1 AND id <> $4 " +
+              "AND (revoked_at IS NOT NULL OR expires_at <= $2::timestamptz) " +
+              "AND LEAST(COALESCE(revoked_at, 'infinity'::timestamptz), expires_at) " +
+              "< $3::timestamptz " +
+              "ORDER BY LEAST(COALESCE(revoked_at, 'infinity'::timestamptz), " +
+              "expires_at) ASC, id ASC LIMIT 100) RETURNING id",
+            [session.accountId, nowIso, endedBeforeIso, session.id]);
+          deletedEndedCount = rows.length;
+        }
+        return { prunedSessionIds, deletedEndedCount };
+      });
+    } catch (err) {
+      throw mapUnique(err) ?? err;
+    }
+  }
+
+  /**
+   * Persist a mutated session copy (activity/step-up stamps),
+   * reconciled with the in-memory reference: an already-revoked
+   * row keeps its original revoked_at (a stale copy never revives
+   * it), a copy predating tenant binding / rotation (null) never
+   * clears either, and activity/step-up stamps only move forward
+   * (SEC-30). A tokenHash held by another session surfaces as
+   * IDENTITY_DUPLICATE via the unique index.
+   */
+  async updateSession(session: Session): Promise<void> {
     try {
       await this.db.query(
         `INSERT INTO identity_sessions (${SESSION_COLS}) ` +
@@ -547,24 +664,94 @@ export class PostgresIdentityRepository implements IdentityRepository {
           "tenant_id = COALESCE(EXCLUDED.tenant_id, identity_sessions.tenant_id), " +
           "last_rotated_at = COALESCE(EXCLUDED.last_rotated_at, " +
           "identity_sessions.last_rotated_at), " +
-          // Activity/step-up stamps only move forward (SEC-30): a
-          // stale copy neither revives idle time nor clears a step-up.
           "last_activity_at = GREATEST(identity_sessions.last_activity_at, " +
           "EXCLUDED.last_activity_at), " +
           "step_up_verified_at = GREATEST(" +
           "identity_sessions.step_up_verified_at, EXCLUDED.step_up_verified_at)",
-        [session.id, session.accountId, session.tokenHash, session.deviceLabel,
-          session.createdAt, session.expiresAt, session.revokedAt ?? null,
-          session.tenantId ?? null, session.lastRotatedAt ?? null,
-          session.lastActivityAt ?? session.createdAt,
-          session.stepUpVerifiedAt ?? null]);
+        this.sessionParams(session));
     } catch (err) {
       throw mapUnique(err) ?? err;
     }
   }
-  async updateSession(session: Session): Promise<void> {
-    return this.insertSession(session);
+
+  async rotateSessionToken(
+    sessionId: string,
+    oldTokenHash: string,
+    newTokenHash: string,
+    nowIso: string,
+  ): Promise<boolean> {
+    // One conditional UPDATE (session design 2.2): exactly one
+    // parallel refresh wins. last_rotated_at clamps into
+    // [created_at, expires_at] under clock skew, matching the
+    // in-memory reference and the migration check.
+    try {
+      const { rows } = await this.db.query(
+        "UPDATE identity_sessions SET token_hash = $3, " +
+          "last_rotated_at = LEAST(GREATEST($4::timestamptz, created_at), expires_at) " +
+          "WHERE id = $1 AND token_hash = $2 AND revoked_at IS NULL " +
+          "AND expires_at > $4::timestamptz RETURNING id",
+        [sessionId, oldTokenHash, newTokenHash, nowIso]);
+      return rows.length > 0;
+    } catch (err) {
+      throw mapUnique(err) ?? err;
+    }
   }
+
+  async revokeSessionById(
+    accountId: string,
+    sessionId: string,
+    nowIso: string,
+  ): Promise<"revoked" | "already_revoked" | "not_found"> {
+    // Conditional UPDATE decides "revoked"; only when it matched
+    // nothing does one SELECT tell already_revoked from not_found
+    // (missing and another account's id stay indistinguishable).
+    // The original revoked_at is never rewritten.
+    const { rows } = await this.db.query(
+      "UPDATE identity_sessions " +
+        "SET revoked_at = GREATEST($3::timestamptz, created_at) " +
+        "WHERE account_id = $1 AND id = $2 AND revoked_at IS NULL RETURNING id",
+      [accountId, sessionId, nowIso]);
+    if (rows.length > 0) return "revoked";
+    const found = await this.db.query(
+      "SELECT id FROM identity_sessions WHERE account_id = $1 AND id = $2",
+      [accountId, sessionId]);
+    return found.rows.length > 0 ? "already_revoked" : "not_found";
+  }
+
+  async revokeAllSessions(
+    accountId: string,
+    nowIso: string,
+    exceptSessionId?: string | null,
+  ): Promise<number> {
+    // One statement, expired-but-unrevoked rows included
+    // (in-memory semantics); RETURNING counts this call's kills.
+    const { rows } = await this.db.query(
+      "UPDATE identity_sessions " +
+        "SET revoked_at = GREATEST($2::timestamptz, created_at) " +
+        "WHERE account_id = $1 AND revoked_at IS NULL " +
+        "AND ($3::text IS NULL OR id <> $3) RETURNING id",
+      [accountId, nowIso, exceptSessionId ?? null]);
+    return rows.length;
+  }
+
+  async setSessionTenant(
+    accountId: string,
+    sessionId: string,
+    tenantId: string | null,
+    nowIso: string,
+  ): Promise<boolean> {
+    if (tenantId !== null && (typeof tenantId !== "string" ||
+        tenantId.length < 1 || tenantId.length > 128)) {
+      throw new TypeError("tenantId must be null or a string of 1-128 characters");
+    }
+    const { rows } = await this.db.query(
+      "UPDATE identity_sessions SET tenant_id = $3 " +
+        "WHERE account_id = $1 AND id = $2 AND revoked_at IS NULL " +
+        "AND expires_at > $4::timestamptz RETURNING id",
+      [accountId, sessionId, tenantId, nowIso]);
+    return rows.length > 0;
+  }
+
   async findSessionByTokenHash(tokenHash: string): Promise<Session | undefined> {
     const { rows } = await this.db.query(
       `SELECT ${SESSION_COLS} FROM identity_sessions WHERE token_hash = $1`, [tokenHash]);

@@ -955,6 +955,7 @@ export function attachDeveloperWriteThrough(registry, pg) {
           }
         },
       },
+      ksRecord(pg),
     ],
     captureState: (svc) => ({
       developers: clone(svc.developers), listings: clone(svc.listings),
@@ -1214,6 +1215,7 @@ export function attachCommunityWriteThrough(service, pg) {
         },
       },
       insertArray("audit", (e) => pg.appendAudit(e), store("audit")),
+      ksRecord(pg),
     ],
     captureState: (svc) => clone(svc.deps.store),
     restoreState: (svc, state) => {

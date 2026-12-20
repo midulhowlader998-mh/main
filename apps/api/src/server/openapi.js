@@ -13,14 +13,17 @@
  *
  * Honest limit, stated in the document itself: the route table
  * carries method + path + permission + module only, so per-endpoint
- * request/response body schemas are NOT invented here. Every
- * operation is marked `x-schema-status: "envelope-only"` and bodies
- * are the proven envelope from app.js/errors.js
+ * request/response body schemas are NOT invented here. Operations
+ * without a schema override are marked
+ * `x-schema-status: "envelope-only"` and bodies are the proven
+ * envelope from app.js/errors.js
  * ({ data, requestId } / { error: { code, message: {en,bn},
- * details? }, requestId }) with free-form `data`. A module that
- * knows its real schema passes it via `overrides` (keyed
- * "METHOD /path"); an override naming a route that no longer
- * exists throws, so stale documentation cannot survive silently.
+ * details? }, requestId }) with free-form `data`. Real schemas for
+ * the core routes live in openapi-overrides.js (read out of the
+ * handlers/services, never guessed) and are passed via `overrides`
+ * (keyed "METHOD /path"); an override naming a route that no longer
+ * exists throws, and a malformed override throws too, so stale or
+ * broken documentation cannot survive silently.
  *
  * Output is deterministic (paths, methods, tags and operations
  * sorted; no timestamps) so --check is a byte comparison.
@@ -40,9 +43,11 @@ export const OPENAPI_INFO = Object.freeze({
     "`npm run openapi:check`. Every response uses the envelope " +
     "{ data, requestId } on success and { error: { code, " +
     "message: { en, bn }, details? }, requestId } on error. " +
-    "Per-endpoint body schemas are envelope-only today " +
-    "(x-schema-status on each operation): the route table does not " +
-    "carry body schemas, so none are invented. Authentication is " +
+    "Core routes (auth, tenant create/context, wallet payout " +
+    "destinations) carry real body schemas read from the handlers " +
+    "(x-schema-status: documented); every other operation is " +
+    "envelope-only — the route table does not carry body schemas, " +
+    "so none are invented. Authentication is " +
     "the session cookie only (no bearer tokens in the wired app); " +
     "cookie-authenticated writes must also send the x-csrf-token " +
     "header. x-permission is the exact gate the server enforces: " +
@@ -129,6 +134,153 @@ function permissionDescription(permission) {
   return `Verified session plus the RBAC grant \`${permission}\` (deny-by-default; tenant.* codes also need a session-bound tenant).`;
 }
 
+const OVERRIDE_KEYS = new Set(["summary", "description", "requestBody", "responses", "parameters"]);
+const SCHEMA_TYPES = new Set(["string", "number", "integer", "boolean", "object", "array", "null"]);
+
+/**
+ * Structural validation of one schema override (Wave 22): a broken
+ * override must fail generation loudly, exactly like a stale one —
+ * otherwise a typo'd schema ships as "documented" documentation that
+ * no client can use. This checks shape, not truth: whether the fields
+ * match the handler is the override author's counted review
+ * (openapi-overrides.js header) plus the drift test.
+ */
+function validateSchemaNode(node, where, fail) {
+  if (!node || typeof node !== "object" || Array.isArray(node)) {
+    fail(`${where}: schema must be an object`);
+  }
+  if (node.type !== undefined) {
+    const types = Array.isArray(node.type) ? node.type : [node.type];
+    if (!types.length || types.some((t) => !SCHEMA_TYPES.has(t))) {
+      fail(`${where}: bad schema type ${JSON.stringify(node.type)}`);
+    }
+  }
+  if (node.enum !== undefined && (!Array.isArray(node.enum) || node.enum.length === 0)) {
+    fail(`${where}: enum must be a non-empty array`);
+  }
+  if (node.required !== undefined) {
+    if (!Array.isArray(node.required) ||
+        node.required.some((r) => typeof r !== "string" || !r)) {
+      fail(`${where}: required must be an array of field names`);
+    }
+    if (node.properties !== undefined) {
+      for (const name of node.required) {
+        if (!(name in node.properties)) {
+          fail(`${where}: required field "${name}" has no property schema`);
+        }
+      }
+    }
+  }
+  if (node.properties !== undefined) {
+    if (!node.properties || typeof node.properties !== "object" ||
+        Array.isArray(node.properties)) {
+      fail(`${where}: properties must be an object`);
+    }
+    for (const [name, sub] of Object.entries(node.properties)) {
+      validateSchemaNode(sub, `${where}.properties.${name}`, fail);
+    }
+  }
+  if (node.items !== undefined) validateSchemaNode(node.items, `${where}.items`, fail);
+  for (const key of ["oneOf", "anyOf", "allOf"]) {
+    if (node[key] !== undefined) {
+      if (!Array.isArray(node[key]) || node[key].length === 0) {
+        fail(`${where}: ${key} must be a non-empty array`);
+      }
+      node[key].forEach((sub, i) => validateSchemaNode(sub, `${where}.${key}[${i}]`, fail));
+    }
+  }
+  if (node.not !== undefined) validateSchemaNode(node.not, `${where}.not`, fail);
+  for (const key of ["minLength", "maxLength", "minimum", "maximum", "minItems", "maxItems"]) {
+    if (node[key] !== undefined &&
+        (typeof node[key] !== "number" || !Number.isFinite(node[key]) || node[key] < 0)) {
+      fail(`${where}: ${key} must be a non-negative number`);
+    }
+  }
+  if (node.pattern !== undefined) {
+    if (typeof node.pattern !== "string") fail(`${where}: pattern must be a string`);
+    try { new RegExp(node.pattern); } catch { fail(`${where}: pattern does not compile`); }
+  }
+}
+
+function validateContentSchemas(content, where, fail) {
+  if (content === undefined) return;
+  if (!content || typeof content !== "object" || Array.isArray(content)) {
+    fail(`${where}: content must be an object`);
+  }
+  for (const [media, entry] of Object.entries(content)) {
+    if (!entry || typeof entry !== "object") fail(`${where}.content.${media}: must be an object`);
+    if (entry.schema !== undefined) {
+      validateSchemaNode(entry.schema, `${where}.content.${media}.schema`, fail);
+    }
+  }
+}
+
+export function validateSchemaOverride(key, override) {
+  const fail = (msg) => {
+    throw new TypeError(`invalid OpenAPI override for "${key}": ${msg} (SPEC_DRIFT)`);
+  };
+  if (!override || typeof override !== "object" || Array.isArray(override)) {
+    fail("override must be an object");
+  }
+  for (const name of Object.keys(override)) {
+    if (!OVERRIDE_KEYS.has(name)) {
+      fail(`unknown key "${name}" (allowed: ${[...OVERRIDE_KEYS].join(", ")}); ` +
+        "operationId/tags/x-permission are route facts, never overridable");
+    }
+  }
+  for (const name of ["summary", "description"]) {
+    if (override[name] !== undefined &&
+        (typeof override[name] !== "string" || !override[name].trim())) {
+      fail(`${name} must be a non-empty string`);
+    }
+  }
+  if (override.requestBody !== undefined) {
+    const body = override.requestBody;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      fail("requestBody must be an object");
+    }
+    if (body.$ref === undefined && body.content === undefined) {
+      fail("requestBody needs content (or a $ref); an empty body documents nothing");
+    }
+    validateContentSchemas(body.content, "requestBody", fail);
+  }
+  if (override.responses !== undefined) {
+    if (!override.responses || typeof override.responses !== "object" ||
+        Array.isArray(override.responses) ||
+        Object.keys(override.responses).length === 0) {
+      fail("responses must be a non-empty object keyed by status code");
+    }
+    for (const [status, response] of Object.entries(override.responses)) {
+      if (!/^[1-5][0-9][0-9]$/.test(status) && status !== "default") {
+        fail(`responses key "${status}" is not an exact status code`);
+      }
+      if (!response || typeof response !== "object" || Array.isArray(response)) {
+        fail(`responses.${status} must be an object`);
+      }
+      if (response.$ref === undefined &&
+          (typeof response.description !== "string" || !response.description.trim())) {
+        fail(`responses.${status} needs a description`);
+      }
+      validateContentSchemas(response.content, `responses.${status}`, fail);
+    }
+  }
+  if (override.parameters !== undefined) {
+    if (!Array.isArray(override.parameters)) fail("parameters must be an array");
+    override.parameters.forEach((param, i) => {
+      if (!param || typeof param !== "object") fail(`parameters[${i}] must be an object`);
+      if (param.$ref !== undefined) return;
+      if (typeof param.name !== "string" || !param.name ||
+          !["query", "header", "path", "cookie"].includes(param.in)) {
+        fail(`parameters[${i}] needs a name and in: query|header|path|cookie`);
+      }
+      if (param.schema !== undefined) {
+        validateSchemaNode(param.schema, `parameters[${i}].schema`, fail);
+      }
+    });
+  }
+  return override;
+}
+
 function operationFor(route, override) {
   const method = String(route.method).toUpperCase();
   const { path: pattern, permission } = route;
@@ -182,6 +334,9 @@ function operationFor(route, override) {
     // A real schema replaces the envelope-only marker; anything the
     // override does not name stays generated. operationId, tags and
     // x-permission are facts of the route table, never overridable.
+    // A summary-only override is prose, not schema: it must not claim
+    // "documented" while the body is still free-form.
+    validateSchemaOverride(`${method} ${pattern}`, override);
     const { summary, description, requestBody, responses: extraResponses, parameters: extraParameters } = override;
     if (summary !== undefined) operation.summary = summary;
     if (description !== undefined) operation.description = description;
@@ -189,8 +344,18 @@ function operationFor(route, override) {
     if (extraParameters !== undefined) {
       operation.parameters = [...(operation.parameters ?? []), ...extraParameters];
     }
-    if (extraResponses !== undefined) Object.assign(operation.responses, extraResponses);
-    operation["x-schema-status"] = "documented";
+    if (extraResponses !== undefined) {
+      Object.assign(operation.responses, extraResponses);
+      // An exact 2xx from the handler replaces the generated 2XX
+      // placeholder; keeping both would document a status range the
+      // route never returns alongside the one it does.
+      if (Object.keys(extraResponses).some((s) => /^2[0-9][0-9]$/.test(s))) {
+        delete operation.responses["2XX"];
+      }
+    }
+    if (requestBody !== undefined || extraResponses !== undefined) {
+      operation["x-schema-status"] = "documented";
+    }
   }
   return operation;
 }

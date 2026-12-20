@@ -378,8 +378,9 @@ test("full port contract: every IdentityRepository method exists (guard)", () =>
     "clearLoginFailures", "upsertProfile", "findProfile",
     "insertContact", "updateContact", "findVerifiedContact",
     "listContactsByValue", "listContacts", "invalidateOtherContactClaims",
-    "insertSession", "updateSession", "findSessionByTokenHash",
-    "listSessions", "insertTrustedDevice", "findTrustedDeviceByTokenHash",
+    "insertSession", "updateSession", "rotateSessionToken",
+    "revokeSessionById", "revokeAllSessions", "setSessionTenant",
+    "findSessionByTokenHash", "listSessions", "insertTrustedDevice", "findTrustedDeviceByTokenHash",
     "revokeTrustedDevice", "revokeAllTrustedDevices", "listTrustedDevices",
     "insertRecoveryTokenCandidate", "findRecoveryTokenByHash",
     "consumeRecoveryToken", "promoteRecoveryToken",
@@ -388,9 +389,10 @@ test("full port contract: every IdentityRepository method exists (guard)", () =>
     "consumeEmailVerification", "promoteEmailVerification",
     "cancelEmailVerificationCandidate", "supersedeEmailVerifications",
     "replaceBackupCodes", "consumeBackupCode", "listBackupCodes",
+    "upsertMfaCredential", "findMfaCredential", "deleteMfaCredential",
     "insertVerificationRequest", "listVerificationRequests",
   ];
-  assert.equal(methods.length, 44);
+  assert.equal(methods.length, 51);
   const { repo } = fakeRepo([]);
   for (const name of methods) {
     assert.equal(typeof (repo as any)[name], "function", `missing method: ${name}`);
@@ -544,18 +546,22 @@ test("insertSession/updateSession: 11 columns, 11 placeholders, 11 params in ord
        "2027-01-19T00:00:00.000Z", null, "tenant_1",
        "2026-12-20T01:00:00.000Z", "2026-12-20T02:00:00.000Z",
        "2026-12-20T02:00:00.000Z"]);
-    // Upsert reconciled with the in-memory reference: a stale copy
-    // never revives a revoked row nor clears binding/rotation.
-    assert.match(call.sql,
-      /revoked_at = COALESCE\(identity_sessions\.revoked_at, EXCLUDED\.revoked_at\)/);
-    assert.match(call.sql,
-      /tenant_id = COALESCE\(EXCLUDED\.tenant_id, identity_sessions\.tenant_id\)/);
-    assert.match(call.sql,
-      /last_rotated_at = COALESCE\(EXCLUDED\.last_rotated_at, identity_sessions\.last_rotated_at\)/);
-    // SEC-30 stamps only move forward.
-    assert.match(call.sql, /last_activity_at = GREATEST\(/);
-    assert.match(call.sql, /step_up_verified_at = GREATEST\(/);
   }
+  // Wave 22 parity: insertSession is a plain INSERT, never an
+  // upsert (duplicate id/tokenHash = IDENTITY_DUPLICATE, matching
+  // the in-memory reference); only updateSession upserts, reconciled
+  // so a stale copy never revives a revoked row nor clears
+  // binding/rotation, and SEC-30 stamps only move forward.
+  assert.ok(!calls[0].sql.includes("ON CONFLICT"), calls[0].sql);
+  assert.match(calls[1].sql, /ON CONFLICT \(id\) DO UPDATE/);
+  assert.match(calls[1].sql,
+    /revoked_at = COALESCE\(identity_sessions\.revoked_at, EXCLUDED\.revoked_at\)/);
+  assert.match(calls[1].sql,
+    /tenant_id = COALESCE\(EXCLUDED\.tenant_id, identity_sessions\.tenant_id\)/);
+  assert.match(calls[1].sql,
+    /last_rotated_at = COALESCE\(EXCLUDED\.last_rotated_at, identity_sessions\.last_rotated_at\)/);
+  assert.match(calls[1].sql, /last_activity_at = GREATEST\(/);
+  assert.match(calls[1].sql, /step_up_verified_at = GREATEST\(/);
 });
 
 test("insertSession: pre-binding session shape stores NULL tenant/rotation", async () => {
