@@ -29,8 +29,9 @@ const p = (code, description, opts = {}) => Object.freeze({
 });
 
 export const PERMISSIONS = Object.freeze([
-  // ---- platform scope (18) ----
+  // ---- platform scope (24) ----
   p("platform.tenant.read", "View tenants on the platform"),
+  p("platform.tenant.review", "Review and activate tenants submitted for review"),
   p("platform.tenant.create", "Create / provision a tenant"),
   p("platform.tenant.suspend", "Suspend or reactivate a tenant"),
   p("platform.tenant.delete", "Delete a tenant and its data", { sensitive: true, delegatable: false }),
@@ -43,12 +44,22 @@ export const PERMISSIONS = Object.freeze([
   p("platform.audit.export", "Export the platform audit log", { sensitive: true }),
   p("platform.billing.read", "View platform billing"),
   p("platform.billing.refund", "Issue refunds", { sensitive: true, delegatable: false }),
+  // Money operations (Wave 11): wallet/payment ops are platform-only so a
+  // tenant admin can never execute their own payout, confirm their own
+  // top-up, mint points, or refund a payment to themselves. The services
+  // still scope records to the bound tenant; these codes only say who
+  // may operate, never which tenant's records are reachable.
+  p("platform.wallet.read", "View wallet operations state"),
+  p("platform.wallet.operate", "Freeze/unfreeze wallets, resolve escrow, execute/reject payouts, confirm top-ups", { sensitive: true, delegatable: false }),
+  p("platform.wallet.points", "Grant wallet points", { sensitive: true, delegatable: false }),
+  p("platform.payment.read", "View payments, settlements and provider state"),
+  p("platform.payment.operate", "Reconcile payments and issue payment refunds", { sensitive: true, delegatable: false }),
   p("platform.content.moderate", "Moderate content platform-wide"),
   p("platform.support.read", "View support tickets"),
   p("platform.support.reply", "Reply to support tickets"),
   p("platform.system.configure", "Change platform system configuration", { sensitive: true, delegatable: false }),
   p("platform.kill_switch.toggle", "Toggle module kill-switches", { sensitive: true, delegatable: false }),
-  // ---- tenant scope (25) ----
+  // ---- tenant scope (46) ----
   p("tenant.profile.read", "View the tenant profile / public site identity"),
   p("tenant.profile.update", "Update the tenant profile"),
   p("tenant.member.read", "View tenant members"),
@@ -60,8 +71,14 @@ export const PERMISSIONS = Object.freeze([
   p("tenant.rbac.custom.create", "Create tenant custom roles"),
   p("tenant.rbac.custom.update", "Update tenant custom roles"),
   p("tenant.rbac.custom.delete", "Delete tenant custom roles"),
-  p("tenant.billing.read", "View tenant billing"),
+  p("tenant.billing.read", "View own invoices and tenant prices"),
+  p("tenant.billing.write", "Buy: checkout, payment intents, subscriptions"),
+  p("tenant.billing.sell", "Sell: create prices and record revenue splits"),
   p("tenant.billing.manage", "Manage tenant billing / payment methods", { sensitive: true, delegatable: false }),
+  p("tenant.wallet.read", "View own wallet balance, statement, limits and points"),
+  p("tenant.wallet.write", "Use own wallet: open, top up, transfer, escrow, request payout, spend points"),
+  p("tenant.payment.read", "View own payments and configured providers"),
+  p("tenant.payment.write", "Start a payment as the payer"),
   p("tenant.resource.read", "View tenant resources (content, courses, products, pages)"),
   p("tenant.resource.create", "Create tenant resources"),
   p("tenant.resource.update", "Update tenant resources"),
@@ -74,6 +91,30 @@ export const PERMISSIONS = Object.freeze([
   p("tenant.integration.manage", "Manage tenant integrations / API keys", { sensitive: true, delegatable: false }),
   p("tenant.data.export", "Export tenant data", { sensitive: true }),
   p("tenant.data.delete", "Delete tenant data", { sensitive: true, delegatable: false }),
+  // Education operations (Wave 12): institution structure, exams,
+  // attendance, fees and admission inside one tenant. The *.manage
+  // codes are owner/admin powers (onboarding/structure, fee plans +
+  // waivers + reversals, admission cycles, leave decisions + roster)
+  // and are never custom-role delegatable; the staff codes
+  // (exam.manage, attendance.write, fees.collect, admission.review)
+  // ARE delegatable so a tenant can build teacher / accountant /
+  // reviewer custom roles. Reads are own-record scoped in the module
+  // routes for member/viewer; staff reads are tenant-wide.
+  p("tenant.institution.read", "View institution structure (classes, sections, subjects, terms)"),
+  p("tenant.institution.manage", "Onboard the institution and change its structure", { sensitive: true, delegatable: false }),
+  p("tenant.exam.read", "View published exams (student view, no answer keys) and own results"),
+  p("tenant.exam.attempt", "Sit exams: start/submit own attempts"),
+  p("tenant.exam.manage", "Author/publish/close exams, mark CQ, publish and view all results"),
+  p("tenant.attendance.read", "View routines/sessions and own attendance and leave records"),
+  p("tenant.attendance.self", "Self check-in and own leave requests"),
+  p("tenant.attendance.write", "Manage routines/sessions and mark attendance for others"),
+  p("tenant.attendance.manage", "Roster changes, reopen sessions, decide leave", { sensitive: true, delegatable: false }),
+  p("tenant.fees.read", "View fee plans and own fee invoices, collections and receipts"),
+  p("tenant.fees.collect", "Issue fee invoices and record/verify collections (accountant work)"),
+  p("tenant.fees.manage", "Fee plans, waivers, voids, collection reversals, fee audit", { sensitive: true, delegatable: false }),
+  p("tenant.admission.read", "View admission cycles of the tenant (staff view)"),
+  p("tenant.admission.review", "Review admission applications, verify documents, make offers"),
+  p("tenant.admission.manage", "Create/open/close admission cycles and set seat capacity", { sensitive: true, delegatable: false }),
 ]);
 
 export const PERMISSION_BY_CODE = new Map(PERMISSIONS.map((x) => [x.code, x]));
@@ -93,9 +134,10 @@ const without = (all, ...drop) => all.filter((x) => !drop.includes(x));
 export const ROLE_DEFINITIONS = Object.freeze([
   role("platform_super_admin", "platform", "Full platform operator", PLATFORM_PERMISSIONS),
   role("platform_ops", "platform", "Day-to-day platform operations (no role assignment, config or kill-switch)", [
-    "platform.tenant.read", "platform.tenant.suspend",
+    "platform.tenant.read", "platform.tenant.review", "platform.tenant.suspend",
     "platform.user.read", "platform.user.suspend",
     "platform.rbac.read", "platform.audit.read", "platform.billing.read",
+    "platform.wallet.read", "platform.payment.read",
     "platform.content.moderate", "platform.support.read", "platform.support.reply",
   ]),
   role("platform_support", "platform", "Support desk only", [
@@ -105,22 +147,43 @@ export const ROLE_DEFINITIONS = Object.freeze([
   role("platform_auditor", "platform", "Read-only platform auditor", [
     "platform.tenant.read", "platform.user.read", "platform.rbac.read",
     "platform.audit.read", "platform.audit.export", "platform.billing.read",
+    "platform.wallet.read", "platform.payment.read",
   ]),
   role("tenant_owner", "tenant", "Tenant owner — every tenant permission", TENANT_PERMISSIONS),
   role("tenant_admin", "tenant", "Tenant administrator (no billing management, no data deletion)",
     without(TENANT_PERMISSIONS, "tenant.billing.manage", "tenant.data.delete")),
-  role("tenant_manager", "tenant", "Manages members and resources, cannot assign roles", [
+  role("tenant_manager", "tenant", "Manages members and resources, sells, education staff (teacher/accountant/reviewer), cannot assign roles", [
     "tenant.profile.read", "tenant.member.read", "tenant.member.invite",
     "tenant.rbac.read", "tenant.resource.read", "tenant.resource.create",
     "tenant.resource.update", "tenant.resource.publish",
     "tenant.content.moderate", "tenant.audit.read",
+    "tenant.wallet.read", "tenant.wallet.write",
+    "tenant.billing.read", "tenant.billing.write", "tenant.billing.sell",
+    "tenant.payment.read", "tenant.payment.write",
+    // Wave 12 education staff: author/mark exams, mark attendance,
+    // collect fees, review admissions — but no *.manage powers.
+    "tenant.institution.read",
+    "tenant.exam.read", "tenant.exam.attempt", "tenant.exam.manage",
+    "tenant.attendance.read", "tenant.attendance.self", "tenant.attendance.write",
+    "tenant.fees.read", "tenant.fees.collect",
+    "tenant.admission.read", "tenant.admission.review",
   ]),
-  role("tenant_member", "tenant", "Regular tenant member", [
+  role("tenant_member", "tenant", "Regular tenant member (own wallet/billing/payments, student: exams, attendance, own fees)", [
     "tenant.profile.read", "tenant.member.read",
     "tenant.resource.read", "tenant.resource.create", "tenant.resource.update",
+    "tenant.wallet.read", "tenant.wallet.write",
+    "tenant.billing.read", "tenant.billing.write",
+    "tenant.payment.read", "tenant.payment.write",
+    "tenant.institution.read",
+    "tenant.exam.read", "tenant.exam.attempt",
+    "tenant.attendance.read", "tenant.attendance.self",
+    "tenant.fees.read", "tenant.admission.read",
   ]),
-  role("tenant_viewer", "tenant", "Read-only tenant access", [
+  role("tenant_viewer", "tenant", "Read-only tenant access (incl. own money/education records)", [
     "tenant.profile.read", "tenant.member.read", "tenant.resource.read",
+    "tenant.wallet.read", "tenant.billing.read", "tenant.payment.read",
+    "tenant.institution.read", "tenant.exam.read", "tenant.attendance.read",
+    "tenant.fees.read", "tenant.admission.read",
   ]),
 ]);
 

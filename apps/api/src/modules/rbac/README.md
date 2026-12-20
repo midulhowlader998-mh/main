@@ -19,19 +19,19 @@ platform operations. Permission codes are scope-prefixed (`platform.*` /
 `tenant.*`) so the separation shows in every log line and is enforced again
 by a SQL trigger in the migration.
 
-## Matrix (43 permissions: 18 platform + 25 tenant; 9 system roles, 105 grants)
+## Matrix (70 permissions: 24 platform + 46 tenant; 9 system roles, 197 grants)
 
 | Role | Scope | Permissions | Notes |
 |---|---|---|---|
-| `platform_super_admin` | platform | 18 | every platform permission |
-| `platform_ops` | platform | 10 | no role assignment, config, kill-switch, refund, tenant delete |
+| `platform_super_admin` | platform | 24 | every platform permission |
+| `platform_ops` | platform | 13 | no role assignment, config, kill-switch, refund, tenant delete, money operation (wallet/payment read only) |
 | `platform_support` | platform | 5 | support desk only |
-| `platform_auditor` | platform | 6 | read/export only |
-| `tenant_owner` | tenant | 25 | every tenant permission |
-| `tenant_admin` | tenant | 23 | no `tenant.billing.manage`, no `tenant.data.delete` |
-| `tenant_manager` | tenant | 10 | members + resources, cannot assign roles |
-| `tenant_member` | tenant | 5 | |
-| `tenant_viewer` | tenant | 3 | read-only |
+| `platform_auditor` | platform | 8 | read/export only |
+| `tenant_owner` | tenant | 46 | every tenant permission |
+| `tenant_admin` | tenant | 44 | no `tenant.billing.manage`, no `tenant.data.delete` |
+| `tenant_manager` | tenant | 28 | members + resources + selling + education staff (`tenant.exam.manage`, `tenant.attendance.write`, `tenant.fees.collect`, `tenant.admission.review`), cannot assign roles |
+| `tenant_member` | tenant | 18 | own wallet/billing/payments, student codes (`tenant.exam.attempt`, `tenant.attendance.self`), cannot sell |
+| `tenant_viewer` | tenant | 11 | read-only, incl. own money/education records |
 
 Full matrix: `permissionMatrix()` in `catalog.js`, `GET /rbac/matrix`, and the
 seed in `migrations/0001_rbac.sql` (a test asserts seed == code matrix).
@@ -40,7 +40,18 @@ seed in `migrations/0001_rbac.sql` (a test asserts seed == code matrix).
 tenants = two unrelated roles). They may only contain tenant permissions that
 are marked delegatable: sensitive system-only powers (`tenant.rbac.assign`,
 `tenant.billing.manage`, `tenant.data.delete`, `tenant.integration.manage`,
-…) can never be put in a custom role. Reserved codes (`admin`, `owner`,
+…) can never be put in a custom role. Wave 11 money codes: self-service
+`tenant.wallet.*` / `tenant.billing.write|sell` / `tenant.payment.*` are
+tenant-scoped; operating powers (`platform.wallet.operate`,
+`platform.wallet.points`, `platform.payment.operate`,
+`platform.billing.refund`) are platform-scoped, sensitive and
+non-delegatable, so no tenant role — owner included — can execute its own
+payout, confirm its own top-up, mint points or refund itself. Wave 12 education codes: `tenant.institution.*`, `tenant.exam.*`,
+`tenant.attendance.*`, `tenant.fees.*`, `tenant.admission.*` — staff
+codes (`exam.manage`, `attendance.write`, `fees.collect`,
+`admission.review`) are delegatable for teacher/accountant/reviewer
+custom roles; the `*.manage` powers are sensitive, non-delegatable,
+owner/admin only. Reserved codes (`admin`, `owner`,
 system codes, …) are refused. Editing a custom role bumps its version and
 immediately changes every assignee — the new set must still pass the subset
 rule below. Deleting a role with active assignments is refused.
@@ -75,12 +86,22 @@ caller's **own** decision, so it cannot be used as a permission oracle.
   roles expiring no later than their own assignment, and a permanent grant
   (`expiresAt: null`) requires a permanent granting assignment — likewise a
   temporary admin cannot expand a custom role (a permanent grant to its
-  assignees), only shrink/rename it.
+  assignees), only shrink/rename it;
+- **one covering assignment, never the union** (SEC-05/Wave11): the grant
+  derives from a single actor assignment holding `rbac.assign` *and* every
+  permission of the granted role for the grant's whole lifetime. A
+  permanent `tenant_admin` plus a 1-day `tenant_owner` therefore cannot
+  mint a permanent owner — only an owner grant ending within that day.
 
 Revocation needs `<scope>.rbac.revoke` in the same scope/tenant (or is a
 self-revoke), requires a reason, is idempotent, and the **last active
 `tenant_owner` / `platform_super_admin` cannot be revoked** — assign a
-successor first, so a tenant/platform is never orphaned.
+successor first, so a tenant/platform is never orphaned. Since Wave11
+(SEC-05) a non-self revoke additionally needs **equal-or-higher rank**:
+one actor assignment holding `rbac.revoke` and every permission of the
+target assignment, covering the target's whole lifetime — a tenant admin
+cannot revoke the tenant owner, and a temporary owner/admin cannot revoke
+a permanent assignment.
 
 **Bootstrap** (`bootstrapPlatformSuperAdmin`, `bootstrapTenantOwner`) is
 host-only, never routed, reason-required, and only works while no active
@@ -120,13 +141,35 @@ caller. `GET /rbac/matrix`, `GET /rbac/me/effective`, `POST /rbac/check`
 `GET|POST /rbac/custom-roles`, `PATCH|DELETE /rbac/custom-roles/:code`.
 Bootstrap and kill-switch are not routed (403).
 
+## Host membership sync (Wave 10)
+
+`syncTenantMembership({ tenantId, userId, roleCode, actorId, reason, force })`
+is host-only (never routed), like bootstrap. The tenant module owns who
+belongs to a tenant with which system role; the server wiring mirrors
+each create/add/role-change/remove through this method so RBAC and
+tenant membership cannot diverge. Idempotent; custom-role assignments
+survive a system-role change but are revoked with the member
+(`roleCode: null`), so re-joining cannot resurrect old grants. Not
+kill-switch gated (the mirror must stay correct while checks deny).
+Syncing away the last `tenant_owner` is refused unless `force` — the
+wiring passes `force` only after the tenant module enforced its own
+LAST_OWNER rule. In the wired server, direct HTTP assignment/revocation
+of tenant system roles is refused (409 `TENANT_ROLE_VIA_MEMBERSHIP`);
+custom roles are assigned over HTTP to tenant members only.
+
 ## Honest limitations
 
-- **In-memory reference store.** `RbacStore` is the contract; production
-  needs an adapter over `migrations/0001_rbac.sql` (scope-guard triggers,
-  one-active-assignment partial unique index, append-only audit). The
-  migration has **not** been run against a live PostgreSQL in this module's
-  tests; the seed-vs-catalog equality is test-verified.
+- **PostgreSQL persistence exists beside the in-memory store.**
+  `postgres-store.js` (`PostgresRbacStore`) persists assignments, tenant
+  custom roles and audit events over a packages/db adapter and
+  `hydrate()` loads an `RbacStore` the synchronous service can decide
+  with; `migrations/0002_rbac_pg_adapter.sql` lets a deleted custom role
+  leave assignment history (`role_id` SET NULL). Verified over a
+  recording fake pool (`tests/postgres-store.test.js`, 10 tests), NOT a
+  live PostgreSQL. Honest scope: the service is still synchronous
+  in-memory, so wiring every mutation through to these writes (or
+  making the service async) remains host/coordinator work -- the live
+  service is not database-backed yet.
 - **No ABAC / row-level rules.** RBAC answers "may this role do X in this
   tenant"; ownership checks ("only your own posts") belong to each module,
   on top of these checks.
@@ -147,8 +190,9 @@ Bootstrap and kill-switch are not routed (403).
 | `routes.js` | framework-agnostic HTTP handler |
 | `validation.js` | ids, expiry bounds, custom-role code/permission rules |
 | `kill-switch.js`, `errors.js`, `store.js` | flags; stable error codes; in-memory store |
-| `migrations/` | PostgreSQL up/down (`rbac_*` tables, matrix seed) |
-| `tests/rbac.test.js` | `node --test` suite (14 tests) |
+| `postgres-store.js` | PostgreSQL persistence over packages/db: assignment/custom-role/audit writes + `hydrate()` |
+| `migrations/` | PostgreSQL up/down (`rbac_*` tables, matrix seed, 0002 deleted-role history) |
+| `tests/` | `node --test` suites (service + postgres-store fake-pool tests) |
 
 ## Run tests
 

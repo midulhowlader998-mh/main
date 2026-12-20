@@ -99,6 +99,27 @@ export class RbacService {
     return out;
   }
 
+  /**
+   * SEC-05 (Wave11): the ONE actor assignment a grant/revoke derives from.
+   * It must carry EVERY required permission by itself and outlive the
+   * effect (`expiryMs` null = permanent effect needs a permanent source).
+   * Checking the actor's UNION of assignments instead let a permanent
+   * tenant_admin + 1-day tenant_owner mint a PERMANENT tenant_owner: the
+   * subset test saw the union, the expiry test only saw the permanent
+   * admin assignment carrying rbac.assign (Wave10 probe).
+   */
+  _coveringAssignment(actorId, scope, tenantId, requiredPerms,
+      { expiryMs = null, eligible = null } = {}) {
+    return this._activeAssignments(actorId, scope, tenantId)
+      .filter((a) => !eligible || eligible(a))
+      .filter((a) => a.expiresAt == null || (expiryMs != null && expiryMs <= a.expiresAt))
+      .filter((a) => {
+        const perms = this._permissionsOfAssignment(a);
+        return requiredPerms.every((code) => perms.includes(code));
+      })
+      .sort((x, y) => x.delegationDepth - y.delegationDepth)[0] ?? null;
+  }
+
   // ---------- checks (deny-by-default) ----------
   /**
    * Decision with a machine-readable reason. Reasons: granted,
@@ -228,6 +249,12 @@ export class RbacService {
    *    requires a permanent granting assignment. (Previously a null
    *    expiry slipped past the outlive check, so a temp admin could mint
    *    a permanent admin — Wave9.)
+   *  - The grant derives from ONE actor assignment that by itself holds
+   *    rbac.assign AND every permission of the granted role for at least
+   *    the grant's whole lifetime. The actor's union of assignments does
+   *    not count (SEC-05/Wave11): permanent admin + 1-day owner cannot
+   *    mint a permanent owner, only an owner grant ending within that day
+   *    (derived from the owner assignment itself).
    */
   assignRole(actorId, { userId, roleCode, tenantId = null, expiresAt = null,
     canDelegate = false, reason = null } = {}) {
@@ -270,21 +297,19 @@ export class RbacService {
       fail("DELEGATION_LIMIT", "a delegatable assignment must have an expiresAt (<= 90 days)",
         { status: 403 });
     }
-    // The granting assignment this grant derives from: shallowest eligible
-    // actor assignment that carries rbac.assign.
-    const granting = this._activeAssignments(actorId, scope, scopeTenant)
-      .filter((a) => this._permissionsOfAssignment(a).includes(`${scope}.rbac.assign`))
-      .filter((a) => a.delegationDepth < this.maxDelegationDepth)
-      .filter((a) => !canDelegate || a.canDelegate)
-      // Grant must not outlive its source: permanent grant needs a
-      // permanent source; expiring grant must end by the source's end.
-      .filter((a) => a.expiresAt == null || (expiryMs != null && expiryMs <= a.expiresAt))
-      .sort((x, y) => x.delegationDepth - y.delegationDepth)[0];
+    // The granting assignment this grant derives from: ONE actor assignment
+    // carrying rbac.assign + the role's full permission set, covering the
+    // grant's whole lifetime (see _coveringAssignment — union does not
+    // count), within depth and delegatability limits.
+    const granting = this._coveringAssignment(actorId, scope, scopeTenant,
+      [`${scope}.rbac.assign`, ...role.permissions],
+      { expiryMs, eligible: (a) => a.delegationDepth < this.maxDelegationDepth &&
+          (!canDelegate || a.canDelegate) });
     if (!granting) {
       fail("DELEGATION_LIMIT",
         canDelegate
           ? "no delegatable actor assignment can cover this grant (depth/expiry limit)"
-          : "no actor assignment can cover this grant (depth limit, or grant would outlive a temporary assignment; permanent grants need a permanent actor assignment)",
+          : "no single actor assignment can cover this grant (depth limit, or grant would outlive the assignment holding its permissions; permanent grants need a permanent assignment holding the full role)",
         { status: 403 });
     }
     const assignment = this._newAssignment({
@@ -307,14 +332,22 @@ export class RbacService {
    * even while the module is off, so authority is checked against the raw
    * assignments, ignoring the switch. The last active tenant_owner /
    * platform_super_admin cannot be revoked (no orphaned tenant/platform).
-   * Idempotent for an already-revoked assignment.
+   * Idempotent for an already-revoked assignment (authority still checked
+   * first, so assignment ids cannot be probed by unauthorized actors).
+   *
+   * SEC-05 (Wave11): holding `<scope>.rbac.revoke` alone is not enough —
+   * a tenant_admin could revoke the real tenant_owner. A non-self revoke
+   * needs ONE actor assignment that holds rbac.revoke AND every permission
+   * of the target assignment (equal-or-higher rank, no union), covering
+   * the target's whole remaining lifetime: revoking a permanent assignment
+   * is a permanent effect, so a temporary owner/admin cannot do it.
+   * Self-revoke is exempt (last-holder guard still applies).
    */
   revokeRole(actorId, assignmentId, { reason } = {}) {
     assertId("actorId", actorId); assertId("assignmentId", assignmentId);
     const cleanReason = assertReason(reason, { required: true });
     const a = this.store.assignments.get(assignmentId);
     if (!a) notFound("assignment");
-    if (a.revokedAt) return { ...this._publicAssignment(a), alreadyRevoked: true };
     const isSelf = actorId === a.userId;
     if (!isSelf) {
       const actorPerms = this._effectivePermissionsRaw(actorId, a.scope, a.tenantId);
@@ -322,7 +355,19 @@ export class RbacService {
         denied(`permission denied: ${a.scope}.rbac.revoke`,
           { permission: `${a.scope}.rbac.revoke`, reason: "not_granted" });
       }
+      const targetPerms = this._permissionsOfAssignment(a);
+      const covering = this._coveringAssignment(actorId, a.scope, a.tenantId,
+        [`${a.scope}.rbac.revoke`, ...targetPerms], { expiryMs: a.expiresAt });
+      if (!covering) {
+        const exceeding = targetPerms.filter((code) => !actorPerms.has(code));
+        denied(
+          "cannot revoke an assignment holding permissions beyond a single " +
+          "assignment of the actor covering its lifetime (equal-or-higher rank required)",
+          { permission: `${a.scope}.rbac.revoke`, reason: "revoke_exceeds_actor",
+            ...(exceeding.length ? { exceeding } : {}) });
+      }
     }
+    if (a.revokedAt) return { ...this._publicAssignment(a), alreadyRevoked: true };
     if (this._isActive(a) &&
         (a.roleCode === "tenant_owner" || a.roleCode === "platform_super_admin")) {
       const holders = [...this.store.assignments.values()].filter((x) =>
@@ -340,6 +385,86 @@ export class RbacService {
     a.revokedAt = this.now();
     a.revokeReason = cleanReason;
     return { ...this._publicAssignment(a), alreadyRevoked: false };
+  }
+
+  // ---------- host membership sync (never routed) ----------
+  /**
+   * Mirror tenant-module membership into RBAC (Wave 10 wiring). The
+   * tenant module is the authority for WHO belongs to a tenant with
+   * WHICH system role (owner/admin/manager/member/viewer); this method
+   * makes the tenant-scope system-role assignment match, so the server
+   * permission checker and the tenant service never disagree.
+   *
+   * Host-only, like bootstrap: no HTTP route reaches it, and the HTTP
+   * assignment routes refuse tenant system roles (membership endpoints
+   * own those). Custom-role assignments are left untouched on a role
+   * change (separately granted), but roleCode=null (member removed)
+   * revokes EVERY tenant-scope assignment for the user in that tenant,
+   * so a later re-join cannot resurrect old grants.
+   *
+   * Not kill-switch gated: the mirror must stay correct while the
+   * module is off (checks deny while off; re-enabling must not revive
+   * a removed member). Last-owner guard: syncing the last active
+   * tenant_owner away is refused unless force=true — the wiring layer
+   * passes force only after the tenant module itself enforced its
+   * LAST_OWNER rule; direct host callers get the guard.
+   * Idempotent: syncing the role already held changes nothing.
+   */
+  syncTenantMembership({ tenantId, userId, roleCode = null, actorId = "system", reason, force = false } = {}) {
+    assertId("tenantId", tenantId); assertId("userId", userId); assertId("actorId", actorId);
+    const cleanReason = assertReason(reason, { required: true });
+    let role = null;
+    if (roleCode !== null) {
+      role = ROLE_BY_CODE.get(roleCode) ?? null;
+      if (!role) fail("ROLE_NOT_FOUND", `role not found: ${roleCode}`, { status: 404 });
+      if (role.scope !== "tenant") {
+        fail("SCOPE_MISMATCH", `sync only mirrors tenant system roles, not ${roleCode}`, { status: 403 });
+      }
+    }
+    const active = this._activeAssignments(userId, "tenant", tenantId);
+    const isSystemTenant = (a) => ROLE_BY_CODE.get(a.roleCode)?.scope === "tenant";
+    const keep = roleCode === null
+      ? null
+      : active.find((a) => a.roleCode === roleCode) ?? null;
+    const toRevoke = active.filter((a) =>
+      a !== keep && (roleCode === null || isSystemTenant(a)));
+    if (!force && toRevoke.some((a) => a.roleCode === "tenant_owner")) {
+      const holders = [...this.store.assignments.values()].filter((x) =>
+        x.roleCode === "tenant_owner" && x.scope === "tenant" &&
+        x.tenantId === tenantId && this._isActive(x));
+      if (holders.length <= 1) {
+        conflict("LAST_HOLDER_PROTECTED",
+          "cannot sync away the last active tenant_owner; assign a successor first");
+      }
+    }
+    const revoked = [];
+    for (const a of toRevoke) {
+      this._emit("role_revoked", {
+        actorId, userId, tenantId, roleCode: a.roleCode, assignmentId: a.id,
+        detail: { sync: true, reason: cleanReason },
+      });
+      a.revokedAt = this.now();
+      a.revokeReason = cleanReason;
+      revoked.push(a.id);
+    }
+    let assignment = keep;
+    let created = false;
+    if (roleCode !== null && !keep) {
+      assignment = this._newAssignment({
+        userId, roleCode, scope: "tenant", tenantId, grantedBy: actorId,
+        canDelegate: true, delegationDepth: 0, expiresAt: null,
+      });
+      this._emit("role_assigned", {
+        actorId, userId, tenantId, roleCode, assignmentId: assignment.id,
+        detail: { sync: true, reason: cleanReason },
+      });
+      this.store.assignments.set(assignment.id, assignment);
+      created = true;
+    }
+    return {
+      tenantId, userId, roleCode,
+      assignmentId: assignment?.id ?? null, created, revoked,
+    };
   }
 
   // ---------- tenant custom roles ----------

@@ -99,9 +99,11 @@ Storage is an in-memory reference implementation; `migrations/` contains
 the matching PostgreSQL schema (up/down, same statuses, provenance and
 contact checks, one-active-portfolio and one-open-report partial unique
 indexes, snapshot table) but it has not been applied to a live database
-here. The parent app must wire HTTP routes, authentication and ops/
+here. `postgres-store.js` (`PostgresPortfolioStore`, Wave 16 Dev3) is the durable layer beside the synchronous service over the `packages/db` adapter: `hydrate()` restores portfolios (latest immutable publish snapshot + history re-attached)/projects/CV/skills/reports/audit/idempotency/kill-switch flags (migration 0002 adds the last two tables), and write methods persist each record. Not yet wired into the live service; tests use a recording fake pool (`tests/postgres-store.test.js`, 5 tests), no live PostgreSQL claimed. The parent app must wire HTTP routes, authentication and ops/
 institution roles (`actorId`/`isOps`/`institutionId` are inputs, not
 proof of identity), file storage behind `avatarFileRef`/`media.fileRef`,
 DNS/hosting/TLS for the public site, notifications, and real identity/
 credential checking behind `evidenceRef`. Nothing here claims a live
 website, a verified identity, or a generated PDF.
+
+HTTP is wired (Wave 12 Dev3): `routes.js` (41 routes under `/api/v1/portfolio`) mounted by `server/marketplace-wiring.js`; actor comes from the session only, verify/report/suspend are `platform.content.moderate`, and `institution_confirmed` provenance needs host-injected `portfolioDeps.institutionFor` (none configured = fails closed). Proven in `server/tests/marketplace-wiring.test.js`.

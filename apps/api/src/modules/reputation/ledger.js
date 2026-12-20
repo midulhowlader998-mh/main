@@ -55,6 +55,18 @@ export class ReputationLedger {
   findByIdempotencyKey(k) { return this.#byIdempotency.get(k) ?? null; }
   all() { return [...this.#entries]; }
   forSubject(subjectId) { return this.#entries.filter((e) => e.subjectId === subjectId); }
+
+  // Whole-ledger snapshot in plain entries (postgres-store hydrate seam).
+  snapshot() { return this.#entries.map((e) => structuredClone(e)); }
+  restoreSnapshot(entries) {
+    const check = verifyChain(entries);
+    if (!check.ok)
+      fail("INVALID_STATE", `refusing to restore a broken hash chain at seq ${check.atSeq}: ${check.reason}`);
+    this.#entries = entries.map((e) => Object.freeze(structuredClone(e)));
+    this.#byId = new Map(this.#entries.map((e) => [e.id, e]));
+    this.#byIdempotency = new Map(this.#entries.map((e) => [e.idempotencyKey, e]));
+    return this;
+  }
   get size() { return this.#entries.length; }
   headHash() { return this.#entries.at(-1)?.hash ?? GENESIS_HASH; }
 }

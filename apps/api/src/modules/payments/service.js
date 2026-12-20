@@ -4,7 +4,8 @@ import { KillSwitch } from "./kill-switch.js";
 import { amountsMatch, assertAmountMinor, assertCurrency, assertId, requireIdempotencyKey } from "./money.js";
 import {
   normalizeChargeResult, normalizeRefundResult, normalizeWebhookEvent,
-  validateAdapter, verifyWebhookSignature,
+  validateAdapter, verifyWebhookSignature, assertWebhookSecret, MIN_WEBHOOK_SECRET_LENGTH,
+  MAX_WEBHOOK_TOLERANCE_SECONDS,
 } from "./provider.js";
 
 /**
@@ -21,6 +22,14 @@ import {
  * Settlement is idempotent and exact: one settlement per payment, created
  * only from a succeeded claim carrying the exact amountMinor+currency.
  * Duplicate webhooks / duplicate success claims never settle twice.
+ *
+ * Idempotency keys are scoped tenant+principal+operation (SEC-17,
+ * Wave 15): a charge's principal is the payer account, a refund's is
+ * the payment resource (permission-gated ops work, so a different
+ * operator's retry dedupes instead of refunding twice). Another
+ * payer/tenant reusing a key gets neither a replay of someone else's
+ * payment nor a conflict oracle. The provider only ever sees a hash
+ * of the scope, so raw-key collisions cannot collide provider-side.
  */
 const SETTLEABLE = new Set(["pending", "requires_action", "pending_verification", "provider_error", "quarantined"]);
 const SENSITIVE_KEY = /(card|cvv|cvc|pan|password|secret|token|pin)/i;
@@ -38,7 +47,19 @@ function validateMetadata(metadata) {
   if (JSON.stringify(metadata).length > 2048) fail("VALIDATION_FAILED", "metadata too large (<=2048 bytes JSON)");
   return structuredClone(metadata);
 }
-const fingerprint = (obj) => createHash("sha256").update(JSON.stringify(obj)).digest("hex");
+function stableStringify(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+  return `{${Object.keys(value).sort()
+    .map((k) => `${JSON.stringify(k)}:${stableStringify(value[k])}`).join(",")}}`;
+}
+const fingerprint = (obj) => createHash("sha256").update(stableStringify(obj)).digest("hex");
+/** SEC-17 scope key. JSON-encoded: no component can forge another
+ *  scope with separator characters. */
+const scopeKey = (tenantId, principal, op, key) =>
+  JSON.stringify([tenantId ?? null, principal, op, key]);
+/** Scoped key handed to the provider (see header). */
+const providerKey = (scope) => createHash("sha256").update(scope).digest("hex");
 
 export class PaymentsService {
   constructor({ now = () => new Date().toISOString(), idGen = (p) => `${p}_${randomUUID()}`,
@@ -46,14 +67,19 @@ export class PaymentsService {
     this.now = now;
     this.idGen = idGen;
     this.killSwitch = killSwitch instanceof KillSwitch ? killSwitch : new KillSwitch({ now, ...killSwitch });
+    if (!Number.isFinite(webhookToleranceSeconds) || webhookToleranceSeconds < 0 ||
+        webhookToleranceSeconds > MAX_WEBHOOK_TOLERANCE_SECONDS) {
+      fail("INVALID_CONFIG",
+        `webhookToleranceSeconds must be 0..${MAX_WEBHOOK_TOLERANCE_SECONDS} (replay window cap)`);
+    }
     this.webhookToleranceSeconds = webhookToleranceSeconds;
     this.providers = new Map();       // id -> {id, adapter, webhookSecret, currencies, enabled}
     this.payments = new Map();        // id -> payment
     this.refunds = new Map();         // id -> refund
     this.settlements = new Map();     // paymentId -> settlement (exactly one per payment)
     this.webhookEvents = new Map();   // `${providerId}:${eventId}` -> event record
-    this.paymentIdem = new Map();     // idempotencyKey -> {fingerprint, paymentId}
-    this.refundIdem = new Map();      // idempotencyKey -> {fingerprint, refundId}
+    this.paymentIdem = new Map();     // SEC-17 scope JSON -> {fingerprint, paymentId}
+    this.refundIdem = new Map();      // SEC-17 scope JSON -> {fingerprint, refundId}
     this.audit = [];
   }
 
@@ -68,8 +94,11 @@ export class PaymentsService {
     assertId(id, "provider id");
     if (this.providers.has(id)) fail("PROVIDER_EXISTS", `provider already registered: ${id}`);
     validateAdapter(id, adapter);
-    if (webhookSecret !== null && (typeof webhookSecret !== "string" || webhookSecret.length < 8)) {
-      fail("INVALID_PROVIDER", "webhookSecret must be a string of at least 8 chars, or null (webhooks then rejected)");
+    if (webhookSecret !== null) {
+      try { assertWebhookSecret(webhookSecret); } catch {
+        fail("INVALID_PROVIDER",
+          `webhookSecret must be at least ${MIN_WEBHOOK_SECRET_LENGTH} random chars (no placeholder/test fixture in production), or null (webhooks then rejected)`);
+      }
     }
     if (!Array.isArray(currencies)) fail("INVALID_PROVIDER", "currencies must be an array");
     const curs = currencies.map((c) => assertCurrency(c));
@@ -116,8 +145,9 @@ export class PaymentsService {
 
   /* ---------------- payments ---------------- */
 
-  async createPayment({ providerId, amountMinor, currency, idempotencyKey, reference, payerId = null, metadata } = {}) {
+  async createPayment({ tenantId = null, providerId, amountMinor, currency, idempotencyKey, reference, payerId = null, metadata } = {}) {
     this.killSwitch.assertEnabled("checkout");
+    if (tenantId !== null) assertId(tenantId, "tenantId");
     assertId(providerId, "providerId");
     assertAmountMinor(amountMinor);
     assertCurrency(currency);
@@ -125,8 +155,9 @@ export class PaymentsService {
     assertId(reference, "reference");
     if (payerId !== null) assertId(payerId, "payerId");
     const meta = validateMetadata(metadata);
-    const fp = fingerprint({ providerId, amountMinor, currency, reference, payerId });
-    const seen = this.paymentIdem.get(idempotencyKey);
+    const fp = fingerprint({ tenantId, providerId, amountMinor, currency, reference, payerId, metadata: meta });
+    const scope = scopeKey(tenantId, `account:${payerId ?? "anonymous"}`, "payment.create", idempotencyKey);
+    const seen = this.paymentIdem.get(scope);
     if (seen) {
       if (seen.fingerprint !== fp) fail("IDEMPOTENCY_CONFLICT", "idempotencyKey already used with a different payment payload");
       return { ...this.getPayment(seen.paymentId), duplicateDelivery: true };
@@ -139,18 +170,19 @@ export class PaymentsService {
     // Record + claim the idempotency key BEFORE calling the provider, so a
     // concurrent/retried request can never create a second charge.
     const payment = {
-      id: this.idGen("pay"), providerId, providerChargeId: null,
+      id: this.idGen("pay"), tenantId, providerId, providerChargeId: null,
       amountMinor, currency, reference, payerId, metadata: meta,
       status: "pending", redirectUrl: null, mismatch: null, lastError: null,
       createdAt: this.now(), updatedAt: this.now(), settledAt: null,
     };
     this.payments.set(payment.id, payment);
-    this.paymentIdem.set(idempotencyKey, { fingerprint: fp, paymentId: payment.id });
+    this.paymentIdem.set(scope, { fingerprint: fp, paymentId: payment.id });
     this._audit("payment.created", payment.id, { providerId, amountMinor, currency, reference });
     let result;
     try {
       result = normalizeChargeResult(providerId, await provider.adapter.createCharge({
-        paymentId: payment.id, amountMinor, currency, idempotencyKey, reference, payerId, metadata: meta,
+        paymentId: payment.id, amountMinor, currency,
+        idempotencyKey: providerKey(scope), reference, payerId, metadata: meta,
       }));
     } catch (err) {
       // Outcome unknown (the charge may or may not exist provider-side).
@@ -281,14 +313,23 @@ export class PaymentsService {
 
   /* ---------------- refunds ---------------- */
 
-  async requestRefund({ paymentId, amountMinor, idempotencyKey, reason = null, actorId } = {}) {
+  async requestRefund({ tenantId = null, paymentId, amountMinor, idempotencyKey, reason = null, actorId } = {}) {
     this.killSwitch.assertEnabled("refunds");
+    if (tenantId !== null) assertId(tenantId, "tenantId");
     assertId(actorId, "actorId");
     assertAmountMinor(amountMinor);
     requireIdempotencyKey(idempotencyKey);
     const payment = this._payment(paymentId);
-    const fp = fingerprint({ paymentId, amountMinor });
-    const seen = this.refundIdem.get(idempotencyKey);
+    // A caller naming another tenant must not reach this payment at
+    // all (indistinguishable from missing), and the scope tenant is
+    // the payment's own so no caller can fork the refund scope.
+    if (tenantId !== null && payment.tenantId !== null && tenantId !== payment.tenantId) {
+      fail("PAYMENT_NOT_FOUND", `payment not found: ${paymentId}`);
+    }
+    const scopeTenantId = payment.tenantId ?? tenantId;
+    const fp = fingerprint({ paymentId, amountMinor, reason });
+    const scope = scopeKey(scopeTenantId, `resource:payment:${payment.id}`, "payment.refund", idempotencyKey);
+    const seen = this.refundIdem.get(scope);
     if (seen) {
       if (seen.fingerprint !== fp) fail("IDEMPOTENCY_CONFLICT", "idempotencyKey already used with a different refund payload");
       return { ...this.getRefund(seen.refundId), duplicateDelivery: true };
@@ -314,19 +355,19 @@ export class PaymentsService {
         { refundableMinor: payment.amountMinor - reserved });
     }
     const refund = {
-      id: this.idGen("rfd"), paymentId: payment.id, providerId: payment.providerId,
+      id: this.idGen("rfd"), tenantId: scopeTenantId, paymentId: payment.id, providerId: payment.providerId,
       providerRefundId: null, amountMinor, currency: payment.currency,
       status: "pending", reason, actorId, mismatch: null, lastError: null,
       createdAt: this.now(), updatedAt: this.now(), settledAt: null,
     };
     this.refunds.set(refund.id, refund);
-    this.refundIdem.set(idempotencyKey, { fingerprint: fp, refundId: refund.id });
+    this.refundIdem.set(scope, { fingerprint: fp, refundId: refund.id });
     this._audit("refund.requested", refund.id, { paymentId: payment.id, amountMinor, actorId });
     let result;
     try {
       result = normalizeRefundResult(payment.providerId, await provider.adapter.createRefund({
         refundId: refund.id, paymentId: payment.id, providerChargeId: payment.providerChargeId,
-        amountMinor, currency: payment.currency, idempotencyKey, reason,
+        amountMinor, currency: payment.currency, idempotencyKey: providerKey(scope), reason,
       }));
     } catch (err) {
       refund.status = "provider_error";

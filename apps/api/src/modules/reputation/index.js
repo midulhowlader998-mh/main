@@ -7,3 +7,4 @@ export * from "./badges.js";
 export * from "./disputes.js";
 export * from "./privacy.js";
 export * from "./service.js";
+export * from "./postgres-store.js";

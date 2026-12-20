@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { PaymentsService, signWebhook } from "../index.js";
 
 let seq = 0;
-const SECRET = "whsec_test_secret_123";
+const SECRET = "whsec_test_only_secret_0123456789abcdef"; // test-only, >=32 (SEC-26)
 function makeService(opts = {}) {
   let clock = Date.parse("2026-01-01T10:00:00.000Z");
   const svc = new PaymentsService({
@@ -188,7 +188,7 @@ test("bad signature, wrong secret, tampered body and missing signature all rejec
   const ctx = setup();
   const p = await pay(ctx.svc);
   const ev = succeededEvent(p);
-  await rejects(webhook(ctx.svc, ctx.nowSec, ev, { secret: "whsec_wrong_secret" }), "WEBHOOK_SIGNATURE_INVALID");
+  await rejects(webhook(ctx.svc, ctx.nowSec, ev, { secret: "whsec_test_only_wrong_secret_0123456789" }), "WEBHOOK_SIGNATURE_INVALID");
   const rawBody = JSON.stringify(ev);
   const sig = signWebhook({ secret: SECRET, rawBody, timestampSeconds: ctx.nowSec() });
   await rejects(ctx.svc.handleWebhook({ providerId: "gw1",
@@ -198,17 +198,38 @@ test("bad signature, wrong secret, tampered body and missing signature all rejec
   assert.equal(ctx.svc.listSettlements().length, 0);
   assert.equal(ctx.svc.listWebhookEvents().length, 0);
 });
-test("stale timestamp rejected (replay guard); bare-hex signature accepted", async () => {
+test("SEC-26: stale timestamp and bare-hex signature rejected (replay guard)", async () => {
   const ctx = setup();
   const p = await pay(ctx.svc);
   await rejects(webhook(ctx.svc, ctx.nowSec, succeededEvent(p), { ts: ctx.nowSec() - 3600 }),
     "WEBHOOK_TIMESTAMP_STALE");
+  // Bare hex HMAC of the body alone: captured once, replayable forever.
   const ev = succeededEvent(p);
   const rawBody = JSON.stringify(ev);
   const { createHmac } = await import("node:crypto");
   const bare = createHmac("sha256", SECRET).update(rawBody).digest("hex");
-  const r = await ctx.svc.handleWebhook({ providerId: "gw1", rawBody, signatureHeader: bare });
+  await rejects(ctx.svc.handleWebhook({ providerId: "gw1", rawBody, signatureHeader: bare }),
+    "WEBHOOK_SIGNATURE_INVALID");
+  // v1 without t= is the same replay hole in a different wrapper.
+  await rejects(ctx.svc.handleWebhook({ providerId: "gw1", rawBody,
+    signatureHeader: `v1=${bare}` }), "WEBHOOK_SIGNATURE_INVALID");
+  assert.equal(ctx.svc.getPayment(p.id).settled, false);
+  assert.equal(ctx.svc.listSettlements().length, 0);
+  // The timestamped form still settles.
+  const r = await webhook(ctx.svc, ctx.nowSec, ev);
   assert.equal(r.outcome, "settled");
+});
+test("SEC-26: webhook secret floor is 32 chars at registration and signing", () => {
+  const { svc } = makeService();
+  for (const weak of ["", "short", "x".repeat(31)])
+    assert.throws(() => svc.registerProvider({ id: `w${weak.length}`, adapter: fakeAdapter(), webhookSecret: weak }),
+      (e) => e.code === "INVALID_PROVIDER", `len ${weak.length}`);
+  svc.registerProvider({ id: "ok32", adapter: fakeAdapter(), webhookSecret: "test-only-webhook-secret-0123456789ab" });
+  // SEC-34: 32 repeated chars is length, not strength.
+  assert.throws(() => svc.registerProvider({ id: "weak32", adapter: fakeAdapter(), webhookSecret: "x".repeat(32) }),
+    (e) => e.code === "INVALID_PROVIDER");
+  assert.throws(() => signWebhook({ secret: "x".repeat(31), rawBody: "{}", timestampSeconds: 1 }),
+    (e) => e.code === "WEBHOOK_NOT_CONFIGURED");
 });
 test("no webhook secret and no custom verifier => webhooks rejected, not trusted", async () => {
   const ctx = setup({}, { webhookSecret: null });
@@ -417,4 +438,71 @@ test("summary never sums across currencies", async () => {
   assert.equal(s.byCurrency.BDT.settledMinor, 50000);
   assert.equal(s.byCurrency.USD.settledMinor, 1000);
   assert.equal(s.source, "recorded_settlements_only");
+});
+
+// ---- SEC-17 idempotency scope (Wave 15) ----
+test("SEC-17: charge keys are tenant+payer scoped, no cross-payer replay/oracle, provider keys differ", async () => {
+  const providerKeys = [];
+  const ctx = setup({ async createCharge({ amountMinor, currency, idempotencyKey }) {
+    providerKeys.push(idempotencyKey);
+    return { providerChargeId: `ch_${providerKeys.length}`, status: "pending", amountMinor, currency };
+  } });
+  const mine = await pay(ctx.svc, { tenantId: "t1", payerId: "user1", idempotencyKey: "sec17-shared-key" });
+  // Same key + same payload, different payer: a separate charge,
+  // never a replay of user1's payment.
+  const theirs = await pay(ctx.svc, { tenantId: "t1", payerId: "user2", idempotencyKey: "sec17-shared-key" });
+  assert.notEqual(theirs.id, mine.id);
+  assert.equal(theirs.payerId, "user2");
+  assert.equal(theirs.duplicateDelivery, undefined);
+  // Same key + different payload, different payer: no conflict oracle.
+  const other = await pay(ctx.svc, { tenantId: "t1", payerId: "user3",
+    idempotencyKey: "sec17-shared-key", amountMinor: 1 });
+  assert.equal(other.amountMinor, 1);
+  // Same payer + key in another tenant: separate scope.
+  const otherTenant = await pay(ctx.svc, { tenantId: "t2", payerId: "user1", idempotencyKey: "sec17-shared-key" });
+  assert.notEqual(otherTenant.id, mine.id);
+  assert.equal(otherTenant.tenantId, "t2");
+  // Anonymous (no payer) does not collide with a named payer.
+  const anon = await pay(ctx.svc, { tenantId: "t1", payerId: null, idempotencyKey: "sec17-shared-key" });
+  assert.notEqual(anon.id, mine.id);
+  // Own retry still replays; own conflicting reuse still conflicts.
+  const replay = await pay(ctx.svc, { tenantId: "t1", payerId: "user1", idempotencyKey: "sec17-shared-key" });
+  assert.equal(replay.id, mine.id);
+  assert.equal(replay.duplicateDelivery, true);
+  await rejects(pay(ctx.svc, { tenantId: "t1", payerId: "user1",
+    idempotencyKey: "sec17-shared-key", amountMinor: 1 }), "IDEMPOTENCY_CONFLICT");
+  await rejects(pay(ctx.svc, { tenantId: "t1", payerId: "user1",
+    idempotencyKey: "sec17-shared-key", metadata: { note: "changed" } }), "IDEMPOTENCY_CONFLICT");
+  // The provider never saw the raw key, and no two scopes share a
+  // provider key (a provider-side dedupe cannot return another
+  // payer's charge).
+  assert.equal(providerKeys.length, 5);
+  assert.equal(new Set(providerKeys).size, 5);
+  assert.ok(providerKeys.every((k) => k !== "sec17-shared-key"));
+});
+
+test("SEC-17: refund keys are payment-resource scoped, cross-operator retry never double-refunds", async () => {
+  const ctx = setup();
+  const p = await settledPayment(ctx, { tenantId: "t1" });
+  const a = await ctx.svc.requestRefund({ tenantId: "t1", paymentId: p.id, amountMinor: 1000,
+    idempotencyKey: "sec17-refund-key", actorId: "ops1" });
+  // A different operator retrying the same refund dedupes.
+  const b = await ctx.svc.requestRefund({ paymentId: p.id, amountMinor: 1000,
+    idempotencyKey: "sec17-refund-key", actorId: "ops2" });
+  assert.equal(b.id, a.id);
+  assert.equal(b.duplicateDelivery, true);
+  assert.equal(ctx.adapter.calls.refund, 1);
+  // Same key + different amount on the same payment still conflicts.
+  await rejects(ctx.svc.requestRefund({ paymentId: p.id, amountMinor: 2000,
+    idempotencyKey: "sec17-refund-key", actorId: "ops2" }), "IDEMPOTENCY_CONFLICT");
+  await rejects(ctx.svc.requestRefund({ paymentId: p.id, amountMinor: 1000,
+    idempotencyKey: "sec17-refund-key", actorId: "ops2", reason: "changed" }), "IDEMPOTENCY_CONFLICT");
+  // Same key on a different payment is a separate refund, no oracle.
+  const q = await settledPayment(ctx, { tenantId: "t1", reference: "order-2" });
+  const c = await ctx.svc.requestRefund({ paymentId: q.id, amountMinor: 2000,
+    idempotencyKey: "sec17-refund-key", actorId: "ops2" });
+  assert.notEqual(c.id, a.id);
+  // Naming another tenant hides the payment entirely.
+  await rejects(ctx.svc.requestRefund({ tenantId: "t2", paymentId: p.id, amountMinor: 1000,
+    idempotencyKey: "sec17-refund-key-2", actorId: "ops1" }), "PAYMENT_NOT_FOUND");
 });

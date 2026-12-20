@@ -49,11 +49,11 @@ export function createRbacRoutes(service) {
       }
       if (rest[0] === "assignments" && rest.length === 1 && method === "POST") {
         const { userId, roleCode, tenantId, expiresAt, canDelegate, reason } = body;
-        return ok(201, service.assignRole(actorId,
+        return ok(201, await service.assignRole(actorId,
           { userId, roleCode, tenantId: tenantId ?? null, expiresAt, canDelegate, reason }));
       }
       if (rest[0] === "assignments" && rest.length === 2 && method === "DELETE") {
-        return ok(200, service.revokeRole(actorId, rest[1], { reason: body.reason ?? query.reason }));
+        return ok(200, await service.revokeRole(actorId, rest[1], { reason: body.reason ?? query.reason }));
       }
       if (rest[0] === "custom-roles" && rest.length === 1 && method === "GET") {
         service.assertCan(actorId, "tenant.rbac.read", { tenantId: query.tenantId ?? null });
@@ -61,16 +61,16 @@ export function createRbacRoutes(service) {
       }
       if (rest[0] === "custom-roles" && rest.length === 1 && method === "POST") {
         const { tenantId, code, name, permissions } = body;
-        return ok(201, service.createCustomRole(actorId, { tenantId, code, name, permissions }));
+        return ok(201, await service.createCustomRole(actorId, { tenantId, code, name, permissions }));
       }
       if (rest[0] === "custom-roles" && rest.length === 2 && method === "PATCH") {
-        return ok(200, service.updateCustomRole(actorId, {
+        return ok(200, await service.updateCustomRole(actorId, {
           tenantId: query.tenantId ?? body.tenantId, code: rest[1],
           name: body.name ?? null, permissions: body.permissions ?? null,
         }));
       }
       if (rest[0] === "custom-roles" && rest.length === 2 && method === "DELETE") {
-        return ok(200, service.deleteCustomRole(actorId,
+        return ok(200, await service.deleteCustomRole(actorId,
           { tenantId: query.tenantId ?? body.tenantId, code: rest[1] }));
       }
       if (rest[0] === "bootstrap" || rest[0] === "kill-switch") {

@@ -201,5 +201,32 @@ export class ReputationService {
       iat: now, exp: now + ttlMs }, this.credentialSecret);
   }
 
+  // Whole-store snapshot in plain records (postgres-store hydrate seam).
+  snapshot() {
+    return {
+      entries: this.ledger.snapshot(),
+      disputes: [...this.#disputes.values()].map((d) => structuredClone(d)),
+      privacy: [...this.#privacy.entries()].map(([subjectId, p]) =>
+        ({ subjectId, ...structuredClone(p) })),
+      badges: [...this.#badges.entries()].flatMap(([subjectId, held]) =>
+        [...held.values()].map((b) => ({ subjectId, ...b }))),
+      enabled: this.#enabled,
+      killReason: structuredClone(this.#killReason),
+    };
+  }
+  restoreSnapshot(snapshot) {
+    this.ledger.restoreSnapshot(snapshot.entries ?? []);
+    this.#disputes = new Map((snapshot.disputes ?? []).map((d) => [d.id, structuredClone(d)]));
+    this.#privacy = new Map((snapshot.privacy ?? []).map(({ subjectId, ...p }) => [subjectId, p]));
+    this.#badges = new Map();
+    for (const { subjectId, ...badge } of snapshot.badges ?? []) {
+      if (!this.#badges.has(subjectId)) this.#badges.set(subjectId, new Map());
+      this.#badges.get(subjectId).set(badge.badgeId, badge);
+    }
+    this.#enabled = snapshot.enabled !== false;
+    this.#killReason = snapshot.killReason ?? null;
+    return this;
+  }
+
   verifyLedger() { return verifyChain(this.ledger.all()); }
 }

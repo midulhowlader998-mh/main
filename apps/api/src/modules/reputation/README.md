@@ -63,3 +63,15 @@ proven optima. The credential is HMAC (shared secret), not asymmetric
 signing; move to Ed25519 if third parties must verify without the secret.
 
 Run: `node --test tests/*.test.js`
+
+## PostgreSQL adapter (Wave 16)
+
+`postgres-store.js` exports `PostgresReputationStore` over the `packages/db` adapter port,
+persisting the append-only hash-chained ledger (hydrate verifies the chain and refuses a broken one), disputes, badges, privacy settings and module state. `hydrate()` loads a snapshot at boot into the existing
+synchronous service; the write methods persist each record in the exact
+shapes the service produces. Honest scope: this is the durable layer
+beside the in-memory service, not yet a drop-in database-backed service —
+wiring every mutation through to these writes (and the service/BYPASSRLS
+connection for hydrate) is host/coordinator work. Tests
+(`tests/postgres-store.test.js`) run the real `packages/db` adapter over a
+recording fake pool; no live PostgreSQL has been exercised.

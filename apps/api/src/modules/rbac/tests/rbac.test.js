@@ -24,12 +24,12 @@ function seeded(over = {}) {
 }
 const code = (fn) => { try { fn(); } catch (e) { return e.code; } return null; };
 
-test("catalog/matrix invariants: 43 permissions, 9 roles, scope-pure, counted", () => {
-  assert.equal(PERMISSIONS.length, 43);
-  assert.equal(PLATFORM_PERMISSIONS.length, 18);
-  assert.equal(TENANT_PERMISSIONS.length, 25);
+test("catalog/matrix invariants: 70 permissions, 9 roles, scope-pure, counted", () => {
+  assert.equal(PERMISSIONS.length, 70);
+  assert.equal(PLATFORM_PERMISSIONS.length, 24);
+  assert.equal(TENANT_PERMISSIONS.length, 46);
   assert.equal(ROLE_DEFINITIONS.length, 9);
-  assert.equal(ROLE_DEFINITIONS.reduce((n, r) => n + r.permissions.length, 0), 105);
+  assert.equal(ROLE_DEFINITIONS.reduce((n, r) => n + r.permissions.length, 0), 197);
   for (const r of ROLE_DEFINITIONS) {
     assert.ok(r.permissions.every((c) => c.startsWith(`${r.scope}.`)), r.code);
     assert.equal(new Set(r.permissions).size, r.permissions.length, r.code);
@@ -49,10 +49,55 @@ test("catalog/matrix invariants: 43 permissions, 9 roles, scope-pure, counted", 
   assert.ok(subset("tenant_admin", "tenant_owner"));
   assert.ok(subset("platform_support", "platform_ops"));
   assert.ok(subset("platform_ops", "platform_super_admin"));
+  // SEC-11: tenant review/suspension are platform decisions — ops and
+  // super-admin hold them, no tenant role (owner included) ever does.
+  for (const c of ["platform.tenant.review", "platform.tenant.suspend"]) {
+    assert.ok(byCode.platform_ops.includes(c), c);
+    assert.ok(byCode.platform_super_admin.includes(c), c);
+    assert.ok(!byCode.tenant_owner.includes(c), `${c} must stay out of tenant scope`);
+  }
+  // Wave 11: self-service money codes are tenant-scoped; operating
+  // powers (payout execute, top-up confirm, points, refunds) are
+  // platform-scoped only, so no tenant role can hold them.
+  for (const c of ["tenant.wallet.read", "tenant.wallet.write",
+    "tenant.billing.write", "tenant.billing.sell",
+    "tenant.payment.read", "tenant.payment.write"]) {
+    assert.ok(byCode.tenant_member.includes(c) || c === "tenant.billing.sell", c);
+    assert.ok(byCode.tenant_manager.includes(c), c);
+  }
+  assert.ok(!byCode.tenant_member.includes("tenant.billing.sell"),
+    "members buy, they do not set prices");
+  for (const c of ["platform.wallet.operate", "platform.wallet.points",
+    "platform.payment.operate", "platform.billing.refund"]) {
+    assert.ok(!byCode.tenant_owner.includes(c), `${c} must stay out of tenant scope`);
+    assert.ok(byCode.platform_super_admin.includes(c), c);
+    assert.ok(!byCode.platform_ops.includes(c), `${c} is super-admin only in the matrix`);
+  }
+  // Wave 12: education staff codes sit with manager (teacher /
+  // accountant / reviewer), student codes with member, reads with
+  // viewer; the *.manage powers stay owner/admin only.
+  for (const c of ["tenant.exam.manage", "tenant.attendance.write",
+    "tenant.fees.collect", "tenant.admission.review"]) {
+    assert.ok(byCode.tenant_manager.includes(c), c);
+    assert.ok(!byCode.tenant_member.includes(c), `${c} is staff-only`);
+  }
+  for (const c of ["tenant.exam.attempt", "tenant.attendance.self"]) {
+    assert.ok(byCode.tenant_member.includes(c), c);
+    assert.ok(!byCode.tenant_viewer.includes(c), `${c} is not read-only`);
+  }
+  for (const c of ["tenant.institution.manage", "tenant.attendance.manage",
+    "tenant.fees.manage", "tenant.admission.manage"]) {
+    assert.ok(!byCode.tenant_manager.includes(c), `${c} is owner/admin only`);
+    assert.ok(byCode.tenant_admin.includes(c), c);
+    assert.equal(PERMISSIONS.find((x) => x.code === c).delegatable, false, c);
+  }
   // Sensitive powers are system-role only.
   for (const c of ["platform.rbac.assign", "platform.kill_switch.toggle",
     "tenant.rbac.assign", "tenant.billing.manage", "tenant.data.delete",
-    "tenant.integration.manage"]) {
+    "tenant.integration.manage",
+    // Wave 11 money ops: platform-only, never custom-role delegatable.
+    "platform.wallet.operate", "platform.wallet.points",
+    "platform.payment.operate", "platform.billing.refund"]) {
     assert.equal(PERMISSIONS.find((x) => x.code === c).delegatable, false, c);
   }
 });
@@ -64,7 +109,7 @@ test("migration seed equals the code matrix exactly (no drift)", () => {
   const codePairs = ROLE_DEFINITIONS
     .flatMap((r) => r.permissions.map((c) => `${r.code}|${c}`)).sort();
   assert.deepEqual(seededPairs, codePairs);
-  assert.equal(seededPairs.length, 105);
+  assert.equal(seededPairs.length, 197);
 });
 
 test("deny-by-default: no assignment, unknown permission, missing tenant", () => {
@@ -367,4 +412,130 @@ test("routes: actor from session only, self-check, gated reads, host-only ops no
     actorId: "root", body: {} })).status, 403);
   assert.equal((await handle({ method: "POST", path: "/rbac/kill-switch",
     actorId: "root", body: {} })).status, 403);
+});
+
+test("syncTenantMembership mirrors membership: idempotent, custom kept, removal revokes all", () => {
+  const { service } = seeded();
+  const sync = (userId, roleCode, extra = {}) => service.syncTenantMembership({
+    tenantId: T1, userId, roleCode, actorId: "owner1", reason: "membership changed", ...extra,
+  });
+  const first = sync("u1", "tenant_member");
+  assert.equal(first.created, true);
+  assert.equal(service.can("u1", "tenant.resource.create", { tenantId: T1 }), true);
+  const again = sync("u1", "tenant_member");
+  assert.equal(again.created, false);
+  assert.equal(again.assignmentId, first.assignmentId);
+  assert.deepEqual(again.revoked, []);
+
+  // Custom grant survives a system-role change, dies with removal.
+  service.createCustomRole("owner1", {
+    tenantId: T1, code: "publisher", name: "Publisher",
+    permissions: ["tenant.resource.publish"],
+  });
+  service.assignRole("owner1", { userId: "u1", roleCode: "publisher", tenantId: T1, reason: "duty" });
+  sync("u1", "tenant_viewer");
+  assert.equal(service.can("u1", "tenant.resource.create", { tenantId: T1 }), false);
+  assert.equal(service.can("u1", "tenant.resource.publish", { tenantId: T1 }), true,
+    "custom role untouched by system-role sync");
+  const removed = sync("u1", null);
+  assert.equal(removed.assignmentId, null);
+  assert.equal(removed.revoked.length, 2, "system + custom both revoked on removal");
+  assert.deepEqual(service.effectivePermissions("u1", { scope: "tenant", tenantId: T1 }), []);
+  // Re-join does not resurrect the custom grant.
+  sync("u1", "tenant_viewer");
+  assert.equal(service.can("u1", "tenant.resource.publish", { tenantId: T1 }), false);
+});
+
+test("syncTenantMembership guards: last owner, platform role, kill-switch mirror", () => {
+  const { service } = seeded();
+  assert.equal(code(() => service.syncTenantMembership({
+    tenantId: T1, userId: "owner1", roleCode: null, actorId: "host", reason: "remove owner",
+  })), "LAST_HOLDER_PROTECTED");
+  assert.equal(service.can("owner1", "tenant.rbac.assign", { tenantId: T1 }), true,
+    "refused sync changed nothing");
+  assert.equal(code(() => service.syncTenantMembership({
+    tenantId: T1, userId: "u1", roleCode: "platform_ops", actorId: "host", reason: "wrong scope",
+  })), "SCOPE_MISMATCH");
+  assert.equal(code(() => service.syncTenantMembership({
+    tenantId: T1, userId: "u1", roleCode: "tenant_member", actorId: "host",
+  })), "REASON_REQUIRED");
+  // While the module is off checks deny, but the mirror still updates
+  // so re-enabling cannot revive a removed member.
+  service.setKillSwitch("root", "module", false, { reason: "incident" });
+  service.syncTenantMembership({
+    tenantId: T1, userId: "u2", roleCode: "tenant_member", actorId: "host", reason: "joined",
+  });
+  assert.equal(service.can("u2", "tenant.resource.read", { tenantId: T1 }), false);
+  service.syncTenantMembership({
+    tenantId: T1, userId: "u2", roleCode: null, actorId: "host", reason: "removed",
+  });
+  service.setKillSwitch("root", "module", true, { reason: "incident over" });
+  assert.equal(service.can("u2", "tenant.resource.read", { tenantId: T1 }), false);
+  // force is the wiring path after the tenant module's own LAST_OWNER check.
+  const forced = service.syncTenantMembership({
+    tenantId: T1, userId: "owner1", roleCode: "tenant_admin",
+    actorId: "host", reason: "tenant module approved", force: true,
+  });
+  assert.equal(forced.roleCode, "tenant_admin");
+});
+
+test("SEC-05 union: permanent admin + 1-day owner cannot mint permanent owner (Wave11)", () => {
+  const { service, now, advance } = seeded();
+  // The exact Wave10 probe: actor holds permanent tenant_admin (rbac.assign)
+  // plus a 1-day tenant_owner. Union subset + permanent source used to pass.
+  service.assignRole("owner1", { userId: "actor", roleCode: "tenant_admin", tenantId: T1 });
+  service.assignRole("owner1", { userId: "actor", roleCode: "tenant_owner",
+    tenantId: T1, expiresAt: now() + DAY });
+  assert.equal(code(() => service.assignRole("actor",
+    { userId: "accomplice", roleCode: "tenant_owner", tenantId: T1 })), "DELEGATION_LIMIT");
+  assert.equal(service.can("accomplice", "tenant.billing.manage", { tenantId: T1 }), false);
+  // Longer than the owner assignment is likewise blocked...
+  assert.equal(code(() => service.assignRole("actor",
+    { userId: "accomplice", roleCode: "tenant_owner", tenantId: T1,
+      expiresAt: now() + 2 * DAY })), "DELEGATION_LIMIT");
+  // ...but an owner grant bounded by the owner assignment itself works,
+  // and dies with it.
+  const bounded = service.assignRole("actor",
+    { userId: "helper", roleCode: "tenant_owner", tenantId: T1, expiresAt: now() + DAY });
+  assert.equal(bounded.active, true);
+  advance(DAY + 1);
+  assert.equal(service.can("helper", "tenant.billing.manage", { tenantId: T1 }), false);
+  // Permanent admin alone still mints permanent admin/member (no regression).
+  const perm = service.assignRole("actor",
+    { userId: "accomplice", roleCode: "tenant_admin", tenantId: T1 });
+  assert.equal(perm.expiresAt, null);
+});
+
+test("SEC-05 revoke: admin cannot revoke owner; temp owner cannot revoke permanent (Wave11)", () => {
+  const { service, now } = seeded();
+  service.assignRole("owner1", { userId: "owner2", roleCode: "tenant_owner", tenantId: T1 });
+  service.assignRole("owner1", { userId: "admin1", roleCode: "tenant_admin", tenantId: T1 });
+  const owner2Assignment = service.listAssignments({ userId: "owner2", activeOnly: true })[0];
+  // Wave10 probe: rbac.revoke holder revoking the real owner.
+  assert.equal(code(() => service.revokeRole("admin1", owner2Assignment.id,
+    { reason: "takeover" })), "PERMISSION_DENIED");
+  assert.equal(service.can("owner2", "tenant.billing.manage", { tenantId: T1 }), true);
+  // Admin CAN revoke equal/lower rank (admin, member).
+  service.assignRole("owner1", { userId: "admin2", roleCode: "tenant_admin", tenantId: T1 });
+  const admin2Assignment = service.listAssignments({ userId: "admin2", activeOnly: true })[0];
+  assert.equal(service.revokeRole("admin1", admin2Assignment.id,
+    { reason: "cleanup" }).active, false);
+  // Unauthorized actor cannot probe an already-revoked assignment either.
+  assert.equal(code(() => service.revokeRole("nobody", admin2Assignment.id,
+    { reason: "probe" })), "PERMISSION_DENIED");
+  // A 1-day owner cannot permanently revoke a permanent owner...
+  service.assignRole("owner1", { userId: "tempOwner", roleCode: "tenant_owner",
+    tenantId: T1, expiresAt: now() + DAY });
+  assert.equal(code(() => service.revokeRole("tempOwner", owner2Assignment.id,
+    { reason: "takeover" })), "PERMISSION_DENIED");
+  // ...but can revoke an assignment expiring within their own tenure,
+  // and a permanent owner can revoke a permanent owner (successor exists).
+  service.assignRole("owner1", { userId: "tempMember", roleCode: "tenant_member",
+    tenantId: T1, expiresAt: now() + DAY });
+  const tempMemberAssignment =
+    service.listAssignments({ userId: "tempMember", activeOnly: true })[0];
+  assert.equal(service.revokeRole("tempOwner", tempMemberAssignment.id,
+    { reason: "cleanup" }).active, false);
+  assert.equal(service.revokeRole("owner1", owner2Assignment.id,
+    { reason: "handover" }).active, false);
 });
