@@ -56,10 +56,6 @@ function num(body: Record<string, unknown> | undefined, field: string): number {
   return typeof v === "number" ? v : Number.NaN;
 }
 
-function bool(body: Record<string, unknown> | undefined, field: string): boolean {
-  return body?.[field] === true;
-}
-
 export const walletRoutes: WalletRoute[] = [
   {
     method: "POST",
@@ -213,12 +209,14 @@ export const walletRoutes: WalletRoute[] = [
     permission: WALLET_PERMISSIONS.write,
     handler: async (s, req) => ({
       status: 201,
+      // Step-up + destination ownership are read by the service from the
+      // host-bound actor context only. Any `stepUpVerified` /
+      // `destinationOwnershipVerified` fields in the body are ignored —
+      // trusting them let any client self-certify a payout (Wave9).
       data: await s.requestPayout(req.actor, {
         walletId: str(req.body, "walletId"),
         amountMinor: num(req.body, "amountMinor"),
         destinationRef: str(req.body, "destinationRef"),
-        destinationOwnershipVerified: bool(req.body, "destinationOwnershipVerified"),
-        stepUpVerified: bool(req.body, "stepUpVerified"),
         idempotencyKey: idempotencyKey(req),
       }),
     }),

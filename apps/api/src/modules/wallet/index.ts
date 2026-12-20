@@ -8,6 +8,7 @@ export { WalletService, WALLET_PERMISSIONS } from "./service.ts";
 export { createWalletRouter, walletRoutes } from "./routes.ts";
 export type { WalletHttpRequest, WalletHttpResponse, WalletRoute } from "./routes.ts";
 export { InMemoryWalletStore } from "./store.ts";
+export { PostgresWalletStore, createPostgresWalletStore, walletScopeKey } from "./postgres-store.ts";
 export type { WalletStore } from "./store.ts";
 export type {
   ActorContext,

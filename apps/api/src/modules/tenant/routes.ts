@@ -1,5 +1,5 @@
-import { TenantError } from "./errors.js";
-import type { TenantService } from "./service.js";
+import { TenantError } from "./errors.ts";
+import type { TenantService } from "./service.ts";
 
 /**
  * Framework-agnostic route table (architecture doc 04). The HTTP layer
@@ -10,6 +10,12 @@ export interface TenantRouteContext {
   params: Record<string, string>;
   body: Record<string, unknown>;
   accountId: string | undefined;
+  /**
+   * Platform grants of the authenticated account, resolved by the host
+   * from RBAC (SEC-11). Never read from body/headers: the host must
+   * overwrite this from its own session/RBAC state on every request.
+   */
+  platformPermissions?: readonly string[];
   requestId: string;
 }
 
@@ -21,7 +27,8 @@ export interface TenantRouteResult {
 export interface TenantRoute {
   method: "GET" | "POST" | "PATCH" | "DELETE";
   path: string;
-  permission: "authenticated";
+  /** "authenticated", or a dotted platform permission (SEC-11). */
+  permission: string;
   handler: (ctx: TenantRouteContext) => Promise<TenantRouteResult>;
 }
 
@@ -32,6 +39,16 @@ function requireAccount(ctx: TenantRouteContext): string {
 
 function tenantId(ctx: TenantRouteContext): string {
   return ctx.params.id ?? "";
+}
+
+function platformActor(ctx: TenantRouteContext): {
+  accountId: string;
+  permissions: readonly string[];
+} {
+  return {
+    accountId: requireAccount(ctx),
+    permissions: ctx.platformPermissions ?? [],
+  };
 }
 
 export function tenantRoutes(service: TenantService): TenantRoute[] {
@@ -88,16 +105,59 @@ export function tenantRoutes(service: TenantService): TenantRoute[] {
       }),
     },
     {
+      // Invite only (SEC-11): 202, no membership exists until the
+      // invited account accepts for itself. The host must NOT mirror
+      // any role grant for this response.
       method: "POST",
       path: "/api/v1/tenants/:id/members",
       permission: "authenticated",
       handler: async (ctx) => ({
-        status: 201,
-        body: await service.addMember(
+        status: 202,
+        body: await service.inviteMember(
           tenantId(ctx),
           requireAccount(ctx),
           typeof ctx.body.accountId === "string" ? ctx.body.accountId : "",
           ctx.body.role,
+        ),
+      }),
+    },
+    {
+      method: "GET",
+      path: "/api/v1/tenants/:id/invites",
+      permission: "authenticated",
+      handler: async (ctx) => ({
+        status: 200,
+        body: { invites: await service.listInvites(tenantId(ctx), requireAccount(ctx)) },
+      }),
+    },
+    {
+      method: "POST",
+      path: "/api/v1/tenants/invites/:inviteId/accept",
+      permission: "authenticated",
+      handler: async (ctx) => ({
+        status: 201,
+        body: await service.acceptInvite(ctx.params.inviteId ?? "", requireAccount(ctx)),
+      }),
+    },
+    {
+      method: "POST",
+      path: "/api/v1/tenants/invites/:inviteId/decline",
+      permission: "authenticated",
+      handler: async (ctx) => ({
+        status: 200,
+        body: await service.declineInvite(ctx.params.inviteId ?? "", requireAccount(ctx)),
+      }),
+    },
+    {
+      method: "DELETE",
+      path: "/api/v1/tenants/:id/invites/:inviteId",
+      permission: "authenticated",
+      handler: async (ctx) => ({
+        status: 200,
+        body: await service.revokeInvite(
+          tenantId(ctx),
+          requireAccount(ctx),
+          ctx.params.inviteId ?? "",
         ),
       }),
     },
@@ -150,15 +210,27 @@ export function tenantRoutes(service: TenantService): TenantRoute[] {
       }),
     },
     {
+      // Review approval: platform permission only (SEC-11). The dotted
+      // gate is enforced by the host; the service re-checks it against
+      // ctx.platformPermissions, which the host derives from RBAC.
+      method: "POST",
+      path: "/api/v1/tenants/:id/activate",
+      permission: "platform.tenant.review",
+      handler: async (ctx) => ({
+        status: 200,
+        body: await service.activate(tenantId(ctx), platformActor(ctx)),
+      }),
+    },
+    {
       method: "POST",
       path: "/api/v1/tenants/:id/suspension",
-      permission: "authenticated",
+      permission: "platform.tenant.suspend",
       handler: async (ctx) => ({
         status: 200,
         body:
           ctx.body.suspended === false
-            ? await service.reactivate(tenantId(ctx), requireAccount(ctx))
-            : await service.suspend(tenantId(ctx), requireAccount(ctx)),
+            ? await service.reactivate(tenantId(ctx), platformActor(ctx))
+            : await service.suspend(tenantId(ctx), platformActor(ctx)),
       }),
     },
     {

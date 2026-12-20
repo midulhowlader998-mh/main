@@ -1,16 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { TenantError } from "./errors.js";
-import { InMemoryTenantRepository } from "./memory-repository.js";
-import { tenantRoutes } from "./routes.js";
-import { TenantService } from "./service.js";
+import { TenantError } from "./errors.ts";
+import { InMemoryTenantRepository } from "./memory-repository.ts";
+import { tenantRoutes } from "./routes.ts";
+import { TenantService } from "./service.ts";
 
-function makeService() {
+function makeService(config: Record<string, unknown> = {}, deps: Record<string, unknown> = {}) {
   let seq = 0;
   const repo = new InMemoryTenantRepository();
   const service = new TenantService({
     repo,
-    config: { rootDomain: "example.com", defaultMaxMembers: 3 },
+    config: {
+      rootDomain: "example.com", defaultMaxMembers: 3, maxTenantsPerAccount: 50,
+      ...config,
+    },
+    ...deps,
     now: () => new Date("2026-12-20T00:00:00.000Z"),
     newId: () => `id-${++seq}`,
   });
@@ -18,6 +22,17 @@ function makeService() {
 }
 
 const school = { slug: "shikhor-academy", kind: "school", displayName: "শিখর একাডেমি" };
+
+const opsReview = { accountId: "ops-1", permissions: ["platform.tenant.review"] };
+const opsSuspend = { accountId: "ops-1", permissions: ["platform.tenant.suspend"] };
+
+/** Invite + the invited account accepts for itself (SEC-11). */
+async function join(
+  service: TenantService, tenantId: string, actor: string, target: string, role: string,
+) {
+  const invite = await service.inviteMember(tenantId, actor, target, role);
+  return service.acceptInvite(invite.id, target);
+}
 
 async function expectCode(promise: Promise<unknown>, code: string): Promise<void> {
   await assert.rejects(promise, (err: unknown) => {
@@ -95,9 +110,9 @@ test("isolation: non-member cannot see the tenant exists", async () => {
 test("status state machine rejects invalid transitions", async () => {
   const { service } = makeService();
   const tenant = await service.createTenant("owner-1", school);
-  await expectCode(service.activate(tenant.id, "owner-1"), "INVALID_TRANSITION");
+  await expectCode(service.activate(tenant.id, opsReview), "INVALID_TRANSITION");
   await service.submitForReview(tenant.id, "owner-1");
-  const active = await service.activate(tenant.id, "owner-1");
+  const active = await service.activate(tenant.id, opsReview);
   assert.equal(active.status, "active");
   await expectCode(service.submitForReview(tenant.id, "owner-1"), "INVALID_TRANSITION");
 });
@@ -106,13 +121,13 @@ test("suspension preserves data, blocks context, reactivation restores status", 
   const { service } = makeService();
   const tenant = await service.createTenant("owner-1", school);
   await service.submitForReview(tenant.id, "owner-1");
-  await service.activate(tenant.id, "owner-1");
-  await service.addMember(tenant.id, "owner-1", "member-1", "member");
-  const suspended = await service.suspend(tenant.id, "owner-1");
+  await service.activate(tenant.id, opsReview);
+  await join(service, tenant.id, "owner-1", "member-1", "member");
+  const suspended = await service.suspend(tenant.id, opsSuspend);
   assert.equal(suspended.status, "suspended");
   assert.equal(suspended.memberCount, 2);
   await expectCode(service.switchContext("member-1", tenant.id), "TENANT_SUSPENDED");
-  const restored = await service.reactivate(tenant.id, "owner-1");
+  const restored = await service.reactivate(tenant.id, opsSuspend);
   assert.equal(restored.status, "active");
   assert.equal((await service.switchContext("member-1", tenant.id)).role, "member");
 });
@@ -120,18 +135,18 @@ test("suspension preserves data, blocks context, reactivation restores status", 
 test("members: duplicate, quota, and least-privilege permissions", async () => {
   const { service } = makeService();
   const tenant = await service.createTenant("owner-1", school); // maxMembers 3
-  await service.addMember(tenant.id, "owner-1", "member-1", "member");
+  await join(service, tenant.id, "owner-1", "member-1", "member");
   await expectCode(
-    service.addMember(tenant.id, "owner-1", "member-1", "member"),
+    service.inviteMember(tenant.id, "owner-1", "member-1", "member"),
     "MEMBER_DUPLICATE",
   );
   await expectCode(
-    service.addMember(tenant.id, "member-1", "member-2", "member"),
+    service.inviteMember(tenant.id, "member-1", "member-2", "member"),
     "PERMISSION_DENIED",
   );
-  await service.addMember(tenant.id, "owner-1", "member-2", "viewer");
+  await join(service, tenant.id, "owner-1", "member-2", "viewer");
   await expectCode(
-    service.addMember(tenant.id, "owner-1", "member-3", "viewer"),
+    service.inviteMember(tenant.id, "owner-1", "member-3", "viewer"),
     "QUOTA_EXCEEDED",
   );
   const context = await service.switchContext("member-2", tenant.id);
@@ -139,10 +154,10 @@ test("members: duplicate, quota, and least-privilege permissions", async () => {
 });
 
 test("role changes: no self-escalation, no granting above own rank", async () => {
-  const { service } = makeService();
-  const tenant = await service.createTenant("owner-1", { ...school, maxMembers: 10 });
-  await service.addMember(tenant.id, "owner-1", "admin-1", "admin");
-  await service.addMember(tenant.id, "owner-1", "member-1", "member");
+  const { service } = makeService({ defaultMaxMembers: 10 });
+  const tenant = await service.createTenant("owner-1", school);
+  await join(service, tenant.id, "owner-1", "admin-1", "admin");
+  await join(service, tenant.id, "owner-1", "member-1", "member");
   await expectCode(
     service.changeRole(tenant.id, "admin-1", "admin-1", "owner"),
     "ESCALATION_BLOCKED",
@@ -152,7 +167,7 @@ test("role changes: no self-escalation, no granting above own rank", async () =>
     "ESCALATION_BLOCKED",
   );
   await expectCode(
-    service.addMember(tenant.id, "admin-1", "member-9", "owner"),
+    service.inviteMember(tenant.id, "admin-1", "member-9", "owner"),
     "ESCALATION_BLOCKED",
   );
   const changed = await service.changeRole(tenant.id, "admin-1", "member-1", "manager");
@@ -160,15 +175,15 @@ test("role changes: no self-escalation, no granting above own rank", async () =>
 });
 
 test("last owner cannot be removed or demoted; a second owner unlocks it", async () => {
-  const { service } = makeService();
-  const tenant = await service.createTenant("owner-1", { ...school, maxMembers: 10 });
-  await service.addMember(tenant.id, "owner-1", "admin-1", "admin");
+  const { service } = makeService({ defaultMaxMembers: 10 });
+  const tenant = await service.createTenant("owner-1", school);
+  await join(service, tenant.id, "owner-1", "admin-1", "admin");
   await expectCode(service.removeMember(tenant.id, "owner-1", "owner-1"), "LAST_OWNER");
   await expectCode(
     service.changeRole(tenant.id, "admin-1", "owner-1", "admin"),
     "ESCALATION_BLOCKED", // admin cannot touch owner rank at all
   );
-  await service.addMember(tenant.id, "owner-1", "owner-2", "owner");
+  await join(service, tenant.id, "owner-1", "owner-2", "owner");
   await service.changeRole(tenant.id, "owner-2", "owner-1", "admin");
   assert.equal((await service.switchContext("owner-1", tenant.id)).role, "admin");
 });
@@ -176,7 +191,7 @@ test("last owner cannot be removed or demoted; a second owner unlocks it", async
 test("context switch revalidates: removed member is denied", async () => {
   const { service } = makeService();
   const tenant = await service.createTenant("owner-1", school);
-  await service.addMember(tenant.id, "owner-1", "member-1", "member");
+  await join(service, tenant.id, "owner-1", "member-1", "member");
   assert.equal((await service.switchContext("member-1", tenant.id)).role, "member");
   await service.removeMember(tenant.id, "owner-1", "member-1");
   await expectCode(service.switchContext("member-1", tenant.id), "CONTEXT_MISMATCH");
@@ -190,7 +205,7 @@ test("one account holds different roles in different tenants", async () => {
     kind: "college",
     displayName: "Green College",
   });
-  await service.addMember(b.id, "owner-2", "owner-1", "viewer");
+  await join(service, b.id, "owner-2", "owner-1", "viewer");
   assert.equal((await service.switchContext("owner-1", a.id)).role, "owner");
   assert.equal((await service.switchContext("owner-1", b.id)).role, "viewer");
   const mine = await service.listMyTenants("owner-1");
@@ -262,8 +277,16 @@ test("routes declare auth and create a tenant end to end", async () => {
   const routes = tenantRoutes(service);
   for (const route of routes) {
     assert.ok(route.path.startsWith("/api/v1/tenants"), route.path);
-    assert.equal(route.permission, "authenticated");
+    assert.ok(
+      route.permission === "authenticated" ||
+        route.permission.startsWith("platform.tenant."),
+      `${route.method} ${route.path}: ${route.permission}`,
+    );
   }
+  const activate = routes.find((r) => r.path.endsWith("/activate"))!;
+  assert.equal(activate.permission, "platform.tenant.review");
+  const suspension = routes.find((r) => r.path.endsWith("/suspension"))!;
+  assert.equal(suspension.permission, "platform.tenant.suspend");
   const create = routes.find((r) => r.method === "POST" && r.path === "/api/v1/tenants")!;
   const result = await create.handler({
     params: {},
@@ -281,4 +304,150 @@ test("routes declare auth and create a tenant end to end", async () => {
     }),
     "TENANT_ACCESS_DENIED",
   );
+});
+
+test("blank account ids cannot create phantom owners or members", async () => {
+  const { service } = makeService();
+  await expectCode(service.createTenant("", school), "VALIDATION_ERROR");
+  await expectCode(service.createTenant("   ", school), "VALIDATION_ERROR");
+  const tenant = await service.createTenant("owner-1", school);
+  await expectCode(service.inviteMember(tenant.id, "owner-1", "", "member"), "VALIDATION_ERROR");
+  await expectCode(service.inviteMember(tenant.id, "owner-1", "   ", "member"), "VALIDATION_ERROR");
+  const members = await service.listMembers(tenant.id, "owner-1");
+  assert.deepEqual(members.map((m) => m.accountId), ["owner-1"]);
+});
+
+test("SEC-11: owner/admin cannot activate or lift suspension; platform can", async () => {
+  const { service } = makeService({ defaultMaxMembers: 10 });
+  const tenant = await service.createTenant("owner-1", school);
+  await join(service, tenant.id, "owner-1", "admin-1", "admin");
+  await service.submitForReview(tenant.id, "owner-1");
+  // Tenant roles confer no platform power, however senior in the tenant.
+  for (const actor of [
+    { accountId: "owner-1", permissions: [] as string[] },
+    { accountId: "admin-1", permissions: ["tenant:settings"] },
+    { accountId: "ops-1", permissions: ["platform.tenant.suspend"] }, // wrong grant
+  ]) {
+    await expectCode(service.activate(tenant.id, actor), "PERMISSION_DENIED");
+  }
+  assert.equal((await service.getTenant(tenant.id, "owner-1")).status, "pending_review");
+  await service.activate(tenant.id, opsReview);
+  await expectCode(
+    service.suspend(tenant.id, { accountId: "owner-1", permissions: [] }),
+    "PERMISSION_DENIED",
+  );
+  await service.suspend(tenant.id, opsSuspend);
+  // The suspended owner cannot lift it, and mutations stop meanwhile.
+  await expectCode(
+    service.reactivate(tenant.id, { accountId: "owner-1", permissions: [] }),
+    "PERMISSION_DENIED",
+  );
+  await expectCode(
+    service.updateSettings(tenant.id, "owner-1", { displayName: "New" }),
+    "TENANT_SUSPENDED",
+  );
+  await expectCode(
+    service.inviteMember(tenant.id, "owner-1", "member-9", "member"),
+    "TENANT_SUSPENDED",
+  );
+  const restored = await service.reactivate(tenant.id, opsSuspend);
+  assert.equal(restored.status, "active");
+});
+
+test("SEC-11: maxMembers comes from plan/config, client value refused", async () => {
+  const { service } = makeService();
+  await expectCode(
+    service.createTenant("owner-1", { ...school, maxMembers: 999_999 }),
+    "VALIDATION_ERROR",
+  );
+  const planned = makeService({}, {
+    planLimits: { maxMembersFor: async () => 7 },
+  });
+  const tenant = await planned.service.createTenant("owner-1", school);
+  assert.equal(tenant.maxMembers, 7);
+  const brokenPlan = makeService({}, {
+    planLimits: { maxMembersFor: () => Number.NaN },
+  });
+  await expectCode(brokenPlan.service.createTenant("owner-1", school), "VALIDATION_ERROR");
+});
+
+test("SEC-11: tenant creation quota per account (slug squatting bound)", async () => {
+  const { service } = makeService({ maxTenantsPerAccount: 2 });
+  await service.createTenant("owner-1", school);
+  await service.createTenant("owner-1", {
+    slug: "second-school", kind: "school", displayName: "Second",
+  });
+  await expectCode(
+    service.createTenant("owner-1", {
+      slug: "third-school", kind: "school", displayName: "Third",
+    }),
+    "QUOTA_EXCEEDED",
+  );
+  // Another account is unaffected.
+  const other = await service.createTenant("owner-2", {
+    slug: "third-school", kind: "school", displayName: "Third",
+  });
+  assert.equal(other.slug, "third-school");
+});
+
+test("SEC-11: invite needs the invited account's own acceptance", async () => {
+  const { service } = makeService({ defaultMaxMembers: 10 });
+  const tenant = await service.createTenant("owner-1", school);
+  const invite = await service.inviteMember(tenant.id, "owner-1", "member-1", "member");
+  assert.equal(invite.status, "pending");
+  // No membership exists yet: context switch is denied.
+  await expectCode(service.switchContext("member-1", tenant.id), "CONTEXT_MISMATCH");
+  // Nobody else can accept it, and they cannot learn it exists.
+  await expectCode(service.acceptInvite(invite.id, "owner-1"), "INVITE_NOT_FOUND");
+  await expectCode(service.acceptInvite(invite.id, "stranger"), "INVITE_NOT_FOUND");
+  const joined = await service.acceptInvite(invite.id, "member-1");
+  assert.equal(joined.role, "member");
+  assert.equal((await service.switchContext("member-1", tenant.id)).role, "member");
+  // Single use.
+  await expectCode(service.acceptInvite(invite.id, "member-1"), "INVITE_INVALID");
+
+  // Decline and revoke both kill a pending invite.
+  const declined = await service.inviteMember(tenant.id, "owner-1", "member-2", "member");
+  await service.declineInvite(declined.id, "member-2");
+  await expectCode(service.acceptInvite(declined.id, "member-2"), "INVITE_INVALID");
+  const revoked = await service.inviteMember(tenant.id, "owner-1", "member-3", "member");
+  await service.revokeInvite(tenant.id, "owner-1", revoked.id);
+  await expectCode(service.acceptInvite(revoked.id, "member-3"), "INVITE_INVALID");
+});
+
+test("SEC-11: stale invite grants nothing after inviter demotion/expiry", async () => {
+  let clock = new Date("2026-12-20T00:00:00.000Z");
+  const repo = new InMemoryTenantRepository();
+  let seq = 0;
+  const service = new TenantService({
+    repo,
+    config: {
+      rootDomain: "example.com", defaultMaxMembers: 10,
+      maxTenantsPerAccount: 50, inviteTtlMs: 60_000,
+    },
+    now: () => new Date(clock),
+    newId: () => `id-${++seq}`,
+  });
+  const tenant = await service.createTenant("owner-1", school);
+  await join(service, tenant.id, "owner-1", "admin-1", "admin");
+  const invite = await service.inviteMember(tenant.id, "admin-1", "member-1", "admin");
+  await service.changeRole(tenant.id, "owner-1", "admin-1", "member");
+  await expectCode(service.acceptInvite(invite.id, "member-1"), "INVITE_INVALID");
+
+  const expiring = await service.inviteMember(tenant.id, "owner-1", "member-2", "member");
+  clock = new Date(clock.getTime() + 61_000);
+  await expectCode(service.acceptInvite(expiring.id, "member-2"), "INVITE_INVALID");
+});
+
+test("SEC-11: invite to nonexistent account refused when identity check wired", async () => {
+  const { service } = makeService({ defaultMaxMembers: 10 }, {
+    accountExists: async (id: string) => id === "real-1",
+  });
+  const tenant = await service.createTenant("owner-1", school);
+  await expectCode(
+    service.inviteMember(tenant.id, "owner-1", "ghost-1", "member"),
+    "MEMBER_NOT_FOUND",
+  );
+  const invite = await service.inviteMember(tenant.id, "owner-1", "real-1", "member");
+  assert.equal(invite.status, "pending");
 });

@@ -13,13 +13,29 @@
  */
 import type { CurrencyCode } from "./money.ts";
 
-/** Authenticated request context, bound by the shared identity layer. */
+/**
+ * Authenticated request context, bound by the shared identity layer.
+ * Every field is host-asserted from the session/identity store — the
+ * server layer must NEVER copy any of these from a request body.
+ */
 export interface ActorContext {
   accountId: string;
   tenantId: string;
   /** Permission strings, e.g. "wallet:read", "wallet:ops". Declared per route. */
   permissions: readonly string[];
   requestId: string;
+  /**
+   * When the host last completed step-up verification (MFA/passkey/OTP)
+   * for this session, ISO 8601. Null/absent = not step-up verified.
+   * Payouts require this to be fresh (see WalletServiceConfig).
+   */
+  stepUpVerifiedAt?: string | null;
+  /**
+   * Payout destination references whose ownership the host/provider has
+   * verified for THIS account. A payout destinationRef must be one of
+   * these exact refs; a client claiming "verified" in a body is ignored.
+   */
+  verifiedPayoutDestinationRefs?: readonly string[];
 }
 
 export type WalletStatus = "pending_provider" | "active" | "frozen" | "closed";
@@ -195,6 +211,8 @@ export interface WalletServiceConfig {
   /** Kill-switch (architecture 02 rule 5). Default true. */
   enabled?: boolean;
   defaultLimits?: WalletLimits;
+  /** Max age of actor.stepUpVerifiedAt for a payout. Default 5 minutes. */
+  stepUpMaxAgeMinutes?: number;
   /** Injectable clock/id for deterministic tests. */
   now?: () => Date;
   newId?: (prefix: string) => string;

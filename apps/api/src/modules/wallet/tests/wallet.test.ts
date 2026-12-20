@@ -18,8 +18,12 @@ const TENANT = "tenant-1";
 function actor(accountId: string, permissions: string[], tenantId = TENANT): ActorContext {
   return { accountId, tenantId, permissions, requestId: "req-test" };
 }
-const user = (id: string): ActorContext =>
-  actor(id, [WALLET_PERMISSIONS.read, WALLET_PERMISSIONS.write]);
+/** Host-bound context: fresh step-up + one verified payout destination. */
+const user = (id: string): ActorContext => ({
+  ...actor(id, [WALLET_PERMISSIONS.read, WALLET_PERMISSIONS.write]),
+  stepUpVerifiedAt: new Date().toISOString(),
+  verifiedPayoutDestinationRefs: ["bank:****1234"],
+});
 const ops = actor("ops-1", [WALLET_PERMISSIONS.ops]);
 const callback = actor("provider-callback", [WALLET_PERMISSIONS.providerCallback]);
 
@@ -93,8 +97,6 @@ test("no licensed provider: wallet stays pending and money never moves", async (
       walletId: wallet.id,
       amountMinor: 100,
       destinationRef: "bank:****1234",
-      destinationOwnershipVerified: true,
-      stepUpVerified: true,
       idempotencyKey: "np-payout-1",
     }),
     "PAYOUT_REJECTED",
@@ -435,35 +437,62 @@ test("payout: step-up + verified destination, hold then settle, failure releases
   const service = new WalletService({ provider });
   const walletId = await fundedWallet(service, "earner", 100_000, "po-a");
 
+  // Verification lives in the host-bound actor context, never the body:
+  // missing step-up, stale step-up, and unverified destination all fail.
   await expectCode(
-    service.requestPayout(user("earner"), {
-      walletId,
-      amountMinor: 10_000,
-      destinationRef: "bank:****1234",
-      destinationOwnershipVerified: true,
-      stepUpVerified: false,
-      idempotencyKey: "po-req-0",
-    }),
+    service.requestPayout(
+      { ...user("earner"), stepUpVerifiedAt: null },
+      { walletId, amountMinor: 10_000, destinationRef: "bank:****1234", idempotencyKey: "po-req-0" },
+    ),
     "STEP_UP_REQUIRED",
   );
   await expectCode(
+    service.requestPayout(
+      { ...user("earner"), stepUpVerifiedAt: new Date(Date.now() - 60 * 60_000).toISOString() },
+      { walletId, amountMinor: 10_000, destinationRef: "bank:****1234", idempotencyKey: "po-req-0s" },
+    ),
+    "STEP_UP_REQUIRED",
+  );
+  await expectCode(
+    service.requestPayout(
+      { ...user("earner"), verifiedPayoutDestinationRefs: [] },
+      { walletId, amountMinor: 10_000, destinationRef: "bank:****1234", idempotencyKey: "po-req-0b" },
+    ),
+    "DESTINATION_NOT_VERIFIED",
+  );
+  await expectCode(
     service.requestPayout(user("earner"), {
       walletId,
       amountMinor: 10_000,
-      destinationRef: "bank:****1234",
-      destinationOwnershipVerified: false,
-      stepUpVerified: true,
-      idempotencyKey: "po-req-0b",
+      destinationRef: "bank:****9999", // not in the verified list
+      idempotencyKey: "po-req-0c",
     }),
     "DESTINATION_NOT_VERIFIED",
   );
+  // Body-trust regression (Wave9): self-certifying flags in the HTTP body
+  // do nothing when the actor context is unverified; balance untouched.
+  const router = createWalletRouter(service);
+  const spoof = await router({
+    method: "POST",
+    path: "/api/v1/wallet/payouts",
+    actor: { ...user("earner"), stepUpVerifiedAt: null, verifiedPayoutDestinationRefs: [] },
+    body: {
+      walletId,
+      amountMinor: 10_000,
+      destinationRef: "bank:****1234",
+      stepUpVerified: true,
+      destinationOwnershipVerified: true,
+    },
+    headers: { "idempotency-key": "po-spoof-1" },
+  });
+  assert.equal(spoof.status, 403);
+  assert.equal((spoof.body["error"] as { code: string }).code, "STEP_UP_REQUIRED");
+  assert.equal((await service.getBalance(user("earner"), walletId)).availableMinor, 100_000);
 
   const payout = await service.requestPayout(user("earner"), {
     walletId,
     amountMinor: 60_000,
     destinationRef: "bank:****1234",
-    destinationOwnershipVerified: true,
-    stepUpVerified: true,
     idempotencyKey: "po-req-1",
   });
   let balance = await service.getBalance(user("earner"), walletId);
@@ -483,8 +512,6 @@ test("payout: step-up + verified destination, hold then settle, failure releases
     walletId,
     amountMinor: 40_000,
     destinationRef: "bank:****1234",
-    destinationOwnershipVerified: true,
-    stepUpVerified: true,
     idempotencyKey: "po-req-2",
   });
   const failed = await service.executePayout(ops, failing.id, "po-exec-2");
@@ -499,8 +526,6 @@ test("payout: step-up + verified destination, hold then settle, failure releases
     walletId,
     amountMinor: 5_000,
     destinationRef: "bank:****1234",
-    destinationOwnershipVerified: true,
-    stepUpVerified: true,
     idempotencyKey: "po-req-3",
   });
   const rejected = await service.rejectPayout(ops, rejectedReq.id, "po-reject-1");
@@ -686,4 +711,52 @@ test("routes: every endpoint declares a permission under /api/v1; dispatch enfor
     body: { fromWalletId: walletId, toWalletId: walletId, amountMinor: 100 },
   });
   assert.equal(noKey.status, 400);
+});
+
+test("SEC-17: transfer idempotency is actor-scoped, no cross-actor replay/oracle", async () => {
+  const service = new WalletService({ provider: new TestProvider() });
+  const aWallet = await fundedWallet(service, "a1", 100_000, "sec17-a");
+  const bWallet = await fundedWallet(service, "b1", 100_000, "sec17-b");
+  const cWallet = await fundedWallet(service, "c1", 1_000, "sec17-c");
+  const tx1 = await service.transfer(user("a1"), {
+    fromWalletId: aWallet, toWalletId: cWallet, amountMinor: 5_000,
+    idempotencyKey: "sec17-shared-key",
+  });
+  // Same tenant/key/payload shape from another actor moves their own
+  // money once — it is not a replay of a1's transaction.
+  const tx2 = await service.transfer(user("b1"), {
+    fromWalletId: bWallet, toWalletId: cWallet, amountMinor: 5_000,
+    idempotencyKey: "sec17-shared-key",
+  });
+  assert.notEqual(tx2.id, tx1.id);
+  assert.equal((await service.getBalance(user("b1"), bWallet)).availableMinor, 95_000);
+  // Same key, different amount, different actor: no conflict oracle.
+  const tx3 = await service.transfer(user("b1"), {
+    fromWalletId: bWallet, toWalletId: cWallet, amountMinor: 7_000,
+    idempotencyKey: "sec17-other-key",
+  });
+  assert.ok(tx3.id);
+  // Same actor replay still returns the original; different payload conflicts.
+  const replay = await service.transfer(user("a1"), {
+    fromWalletId: aWallet, toWalletId: cWallet, amountMinor: 5_000,
+    idempotencyKey: "sec17-shared-key",
+  });
+  assert.equal(replay.id, tx1.id);
+  await expectCode(
+    service.transfer(user("a1"), {
+      fromWalletId: aWallet, toWalletId: cWallet, amountMinor: 6_000,
+      idempotencyKey: "sec17-shared-key",
+    }),
+    "IDEMPOTENCY_CONFLICT",
+  );
+  // Top-up create: another owner reusing the key on their own wallet
+  // gets their own top-up, not a1's record or a conflict.
+  const topA = await service.createTopup(user("a1"), {
+    walletId: aWallet, amountMinor: 1_000, idempotencyKey: "sec17-topup-key",
+  });
+  const topB = await service.createTopup(user("b1"), {
+    walletId: bWallet, amountMinor: 2_000, idempotencyKey: "sec17-topup-key",
+  });
+  assert.notEqual(topB.id, topA.id);
+  assert.equal(topB.walletId, bWallet);
 });

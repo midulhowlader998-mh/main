@@ -1,4 +1,4 @@
-import { TenantError } from "./errors.js";
+import { TenantError } from "./errors.ts";
 
 /**
  * Subdomain slug rules (architecture doc 01, developer-docs vol 1 ch. 8).

@@ -1,30 +1,49 @@
 /**
- * Auth stub — honest by construction.
+ * Authentication boundary.
  *
- * There is NO session verifier, user store, or token issuer wired into
- * this server yet, so this module never authenticates anyone:
+ * There is still NO session verifier wired by default, so without one
+ * this module never authenticates anyone:
  *  - no credentials presented      -> 401 UNAUTHENTICATED
  *  - credentials presented         -> 501 AUTH_NOT_CONFIGURED
  *    (we cannot verify them, and pretending otherwise would be a lie)
  *  - login / register / logout     -> 501 AUTH_NOT_CONFIGURED
  *    (no cookie is set, no token is issued, no account is created)
  *
- * Spoofable identity headers (x-user-id, x-actor-id, ...) are ignored
- * entirely; identity may only ever come from a verified session.
+ * Wave 10: server/wiring.js injects the real identity verifier, so the
+ * default `node server.js` entry authenticates for real; createApp()
+ * without a verifier keeps the honest stub above.
  *
- * To go live, inject a real verifier via createApp({ authVerifier })
- * where authVerifier(headers) resolves to { accountId } or null.
- * Until then `configured` stays false and /health/ready stays 503.
+ * To go live, inject a real verifier via createApp({ authVerifier }):
+ *   authVerifier(headers, { sessionToken, authMethod })
+ *     -> { accountId, tenantId?, permissions?, sessionId? } | null
+ * `sessionToken` is the value of the session cookie (session.js) when
+ * present — verify THAT (e.g. identity.authenticate(sessionToken));
+ * `authMethod` is "cookie" when the session cookie is present (even if
+ * an Authorization header also rode along: ambient cookie auth wins, so
+ * CSRF applies), else "bearer" when Authorization is present, else null.
+ * tenantId/permissions are trusted ONLY because the verifier derived
+ * them from the verified session — identity headers/body/query are
+ * never consulted (x-user-id, x-tenant-id, ... are ignored entirely).
  */
 import { httpError } from "./errors.js";
+import { sanitizePermissions } from "./permissions.js";
+import { normalizeSessionConfig, sessionTokenFromHeaders, csrfTokenFor } from "./session.js";
 
-const CREDENTIAL_HEADERS = ["authorization", "cookie"];
-
-export function createAuthStub({ verifier = null } = {}) {
+export function createAuth({ verifier = null, session = undefined } = {}) {
   const configured = typeof verifier === "function";
+  const sessionConfig = normalizeSessionConfig(session);
+
+  function credentialContext(headers = {}) {
+    const sessionToken = sessionTokenFromHeaders(headers, sessionConfig);
+    const hasBearer = typeof headers.authorization === "string" && headers.authorization.trim() !== "";
+    return {
+      sessionToken,
+      authMethod: sessionToken ? "cookie" : hasBearer ? "bearer" : null,
+    };
+  }
 
   function presentedCredentials(headers = {}) {
-    return CREDENTIAL_HEADERS.some((h) => typeof headers[h] === "string" && headers[h].trim() !== "");
+    return credentialContext(headers).authMethod !== null;
   }
 
   /**
@@ -32,18 +51,38 @@ export function createAuthStub({ verifier = null } = {}) {
    * { authenticated: false, accountId: null, reason }.
    */
   async function authenticate(headers = {}) {
+    const { sessionToken, authMethod } = credentialContext(headers);
+    const base = {
+      authenticated: false, accountId: null, tenantId: null, permissions: undefined,
+      sessionId: null, authMethod, sessionToken, sessionExpiresAt: null,
+    };
     if (!configured) {
+      return { ...base, reason: authMethod ? "auth_not_configured" : "no_credentials" };
+    }
+    if (!authMethod) return { ...base, reason: "no_credentials" };
+    const result = await verifier(headers, { sessionToken, authMethod });
+    if (result && typeof result.accountId === "string" && result.accountId !== "") {
       return {
-        authenticated: false,
-        accountId: null,
-        reason: presentedCredentials(headers) ? "auth_not_configured" : "no_credentials",
+        authenticated: true,
+        accountId: result.accountId,
+        tenantId: typeof result.tenantId === "string" && result.tenantId !== "" ? result.tenantId : null,
+        // undefined (verifier carries no grants) stays distinguishable
+        // from [] (verified session with no grants) for deny reasons.
+        permissions: result.permissions === undefined ? undefined : sanitizePermissions(result.permissions),
+        sessionId: typeof result.sessionId === "string" ? result.sessionId : null,
+        // Stored session expiry when the verifier states one; the CSRF
+        // re-issue caps its cookie Max-Age at the remaining lifetime.
+        sessionExpiresAt:
+          typeof result.sessionExpiresAt === "string" &&
+          !Number.isNaN(Date.parse(result.sessionExpiresAt))
+            ? result.sessionExpiresAt
+            : null,
+        authMethod,
+        sessionToken,
+        reason: "verified",
       };
     }
-    const result = await verifier(headers);
-    if (result && typeof result.accountId === "string" && result.accountId !== "") {
-      return { authenticated: true, accountId: result.accountId, reason: "verified" };
-    }
-    return { authenticated: false, accountId: null, reason: "invalid_credentials" };
+    return { ...base, reason: "invalid_credentials" };
   }
 
   /** Gate for any non-public route. Throws the honest error above. */
@@ -54,13 +93,18 @@ export function createAuthStub({ verifier = null } = {}) {
     throw httpError.unauthenticated();
   }
 
-  return { configured, authenticate, requireAuth, presentedCredentials };
+  return { configured, sessionConfig, authenticate, requireAuth, presentedCredentials, credentialContext };
 }
+
+/** Back-compat name from Wave 8. */
+export const createAuthStub = createAuth;
 
 /**
  * Built-in auth endpoints. They exist so clients get a truthful,
  * machine-readable answer instead of a 404 that looks like a typo —
- * and so nobody mistakes this stub for a working login.
+ * and so nobody mistakes this stub for a working login. When the
+ * identity module is wired (its own /api/v1/auth/login), create the app
+ * with builtinAuthRoutes: false so the routes do not collide.
  */
 export function authRoutes(auth) {
   const notConfigured = async () => { throw httpError.authNotConfigured(); };
@@ -68,17 +112,46 @@ export function authRoutes(auth) {
     { method: "POST", path: "/api/v1/auth/login", permission: "public", handler: notConfigured },
     { method: "POST", path: "/api/v1/auth/register", permission: "public", handler: notConfigured },
     { method: "POST", path: "/api/v1/auth/logout", permission: "public", handler: notConfigured },
+    ...sessionRoutes(auth),
+  ];
+}
+
+/**
+ * Session introspection routes that stay valid once a real verifier is
+ * wired (identity owns login/register/logout then): who am I, and CSRF
+ * token re-issue. createApp({ builtinAuthRoutes: "session" }) mounts
+ * only these.
+ */
+export function sessionRoutes(auth) {
+  const me = async (ctx) => ({
+    status: 200,
+    body: { accountId: ctx.accountId, tenantId: ctx.tenantId ?? null, authMethod: ctx.authMethod ?? null },
+  });
+  return [
+    { method: "GET", path: "/api/v1/auth/me", permission: "authenticated", handler: me },
+    { method: "GET", path: "/api/v1/me", permission: "authenticated", handler: me },
     {
+      // CSRF token recovery for cookie sessions whose csrf cookie was
+      // lost/cleared: re-issues the session-bound token. Bearer callers
+      // need none (not ambient) and are told so, honestly.
       method: "GET",
-      path: "/api/v1/auth/me",
+      path: "/api/v1/auth/csrf",
       permission: "authenticated",
-      handler: async (ctx) => ({ status: 200, body: { accountId: ctx.accountId } }),
-    },
-    {
-      method: "GET",
-      path: "/api/v1/me",
-      permission: "authenticated",
-      handler: async (ctx) => ({ status: 200, body: { accountId: ctx.accountId } }),
+      handler: async (ctx) => {
+        if (ctx.authMethod !== "cookie" || !ctx.sessionToken) {
+          return { status: 200, body: { csrfToken: null, required: false } };
+        }
+        const csrfToken = csrfTokenFor(ctx.sessionToken);
+        const result = { status: 200, body: { csrfToken, required: true }, setCsrfToken: csrfToken };
+        // Cap the re-issued cookie at the session's remaining life:
+        // remember-me and short sessions alike, it dies with the session.
+        const expiresMs = Date.parse(ctx.sessionExpiresAt ?? "");
+        if (!Number.isNaN(expiresMs)) {
+          result.csrfCookieMaxAgeSeconds = Math.max(
+            1, Math.ceil((expiresMs - Date.now()) / 1000));
+        }
+        return result;
+      },
     },
   ];
 }

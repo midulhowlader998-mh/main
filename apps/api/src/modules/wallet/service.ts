@@ -6,9 +6,16 @@
  *  2. Every transaction's debits equal its credits per currency, or
  *     nothing is written.
  *  3. A user ledger account (available / held / points) never goes negative.
- *  4. Every money operation requires an idempotency key; replaying the
- *     same key + same payload returns the original result, the same key
- *     with a different payload is a conflict.
+ *  4. Every money operation requires an idempotency key scoped
+ *     tenant+principal+operation (SEC-17); replaying the same key +
+ *     same payload returns the original result, the same key with a
+ *     different payload is a conflict. Principal is the acting account,
+ *     except ops/provider-on-resource work (top-up confirm, escrow
+ *     settle, payout settle/release, points earn) where it is the
+ *     resource — permission/party-gated before the claim, so a retry by
+ *     a different operator dedupes instead of moving money twice, and
+ *     another tenant member reusing a key gets neither a replay of
+ *     someone else's record nor a conflict oracle.
  *  5. No licensed provider => no activation, no top-up confirmation, no
  *     payout. Honest failure, never fake success.
  *  6. Tenant + owner isolation on every read/write (IDOR): another
@@ -89,6 +96,11 @@ export class WalletService {
   private readonly store: WalletStore;
   private readonly config: WalletServiceConfig;
   private lock: Promise<unknown> = Promise.resolve();
+  // SEC-29: process-local claims for operations whose provider call
+  // runs unlocked (wallet open/activate, topup confirm, payout
+  // execute). Provider calls carry idempotency keys where money
+  // moves, so a crash mid-call retries safely.
+  private inFlight = new Set<string>();
 
   constructor(config: WalletServiceConfig, store: WalletStore = new InMemoryWalletStore()) {
     this.config = config;
@@ -215,17 +227,30 @@ export class WalletService {
    * user accounts and idempotency, then appends one transaction.
    * Returns the existing transaction on an idempotent replay.
    */
+  /** SEC-17 scope key (see invariant 4). JSON-encoded: no component can
+   *  forge another scope with separator characters. */
+  private operationScopeKey(
+    tenantId: string,
+    principal: string,
+    idempotencyKey: string,
+    payload: { op: string },
+  ): string {
+    return JSON.stringify([tenantId, principal, payload.op, idempotencyKey]);
+  }
+
   private postTransaction(input: {
     tenantId: string;
+    /** SEC-17 principal: `account:<id>` or `resource:<kind>:<id>`. */
+    principal: string;
     kind: LedgerTransactionKind;
     idempotencyKey: string;
-    payload: unknown;
+    payload: { op: string };
     entries: EntryDraft[];
     externalRef?: string | null;
     metadata?: Record<string, unknown>;
   }): LedgerTransaction {
     const hash = payloadHash(input.payload);
-    const indexKey = `${input.tenantId}:${input.idempotencyKey}`;
+    const indexKey = this.operationScopeKey(input.tenantId, input.principal, input.idempotencyKey, input.payload);
     const existingId = this.store.idempotencyIndex.get(indexKey);
     if (existingId) {
       const existing = this.store.transactions.find((t) => t.id === existingId);
@@ -293,12 +318,13 @@ export class WalletService {
 
   /** Idempotency for record-creating operations that write no ledger entry yet. */
   private claimOperation<T extends { id: string }>(
-    tenantId: string,
+    actor: ActorContext,
+    principal: string,
     idempotencyKey: string,
-    payload: unknown,
+    payload: { op: string },
     lookup: (recordId: string) => T | undefined,
   ): T | null {
-    const indexKey = `${tenantId}:${idempotencyKey}`;
+    const indexKey = this.operationScopeKey(actor.tenantId, principal, idempotencyKey, payload);
     const existing = this.store.operationIndex.get(indexKey);
     if (!existing) return null;
     if (existing.payloadHash !== payloadHash(payload)) {
@@ -307,8 +333,14 @@ export class WalletService {
     return lookup(existing.recordId) ?? null;
   }
 
-  private recordOperation(tenantId: string, idempotencyKey: string, payload: unknown, recordId: string): void {
-    this.store.operationIndex.set(`${tenantId}:${idempotencyKey}`, {
+  private recordOperation(
+    actor: ActorContext,
+    principal: string,
+    idempotencyKey: string,
+    payload: { op: string },
+    recordId: string,
+  ): void {
+    this.store.operationIndex.set(this.operationScopeKey(actor.tenantId, principal, idempotencyKey, payload), {
       payloadHash: payloadHash(payload),
       recordId,
     });
@@ -331,7 +363,11 @@ export class WalletService {
     if (ownerAccountId !== actor.accountId && !this.has(actor, WALLET_PERMISSIONS.ops)) {
       throw new WalletError("FORBIDDEN");
     }
-    return this.withLock(async () => {
+    // SEC-29 claim -> provider (unlocked) -> settle. The pending
+    // wallet row is claimed under the lock first, so concurrent
+    // opens return the same wallet instead of creating duplicates,
+    // and a slow provider stalls nobody else.
+    const claimed = await this.withLock(async () => {
       for (const w of this.store.wallets.values()) {
         if (
           w.tenantId === actor.tenantId &&
@@ -339,22 +375,10 @@ export class WalletService {
           w.currency === currency &&
           w.status !== "closed"
         ) {
-          if (w.status === "pending_provider" && this.config.provider) {
-            try {
-              const opened = await this.config.provider.openAccount({
-                tenantId: actor.tenantId,
-                ownerAccountId,
-                currency,
-              });
-              w.providerRef = opened.providerRef;
-              w.kycTier = opened.kycTier;
-              w.status = "active";
-              w.updatedAt = this.nowIso();
-            } catch {
-              // Still pending; returned honestly, activation can be retried.
-            }
-          }
-          return w;
+          const needsProvider = w.status === "pending_provider" &&
+            Boolean(this.config.provider) && !this.inFlight.has(`wallet:${w.id}`);
+          if (needsProvider) this.inFlight.add(`wallet:${w.id}`);
+          return { wallet: w, created: false, needsProvider };
         }
       }
       const wallet: WalletAccount = {
@@ -371,49 +395,81 @@ export class WalletService {
         createdAt: this.nowIso(),
         updatedAt: this.nowIso(),
       };
-      if (this.config.provider) {
-        try {
-          const opened = await this.config.provider.openAccount({
-            tenantId: actor.tenantId,
-            ownerAccountId,
-            currency,
-          });
-          wallet.providerRef = opened.providerRef;
-          wallet.kycTier = opened.kycTier;
-          wallet.status = "active";
-        } catch {
-          // Provider refused/failed: keep the honest pending record, tell caller.
-          this.store.wallets.set(wallet.id, wallet);
-          throw new WalletError("WALLET_NOT_ACTIVE", {
-            walletId: wallet.id,
-            reason: "provider_open_failed",
-          });
-        }
-      }
       this.store.wallets.set(wallet.id, wallet);
+      const needsProvider = Boolean(this.config.provider);
+      if (needsProvider) this.inFlight.add(`wallet:${wallet.id}`);
+      return { wallet, created: true, needsProvider };
+    });
+    const { wallet, created, needsProvider } = claimed;
+    if (!needsProvider || !this.config.provider) return wallet;
+    let opened = null;
+    try {
+      opened = await this.config.provider.openAccount({
+        tenantId: actor.tenantId,
+        ownerAccountId,
+        currency,
+      });
+    } catch {
+      opened = null;
+    }
+    const settled = await this.withLock(async () => {
+      this.inFlight.delete(`wallet:${wallet.id}`);
+      if (opened) {
+        wallet.providerRef = opened.providerRef;
+        wallet.kycTier = opened.kycTier;
+        // A freeze/close that landed while the provider call was in
+        // flight wins over activation.
+        if (wallet.status === "pending_provider") wallet.status = "active";
+        wallet.updatedAt = this.nowIso();
+      }
       return wallet;
     });
+    if (!opened && created) {
+      // Provider refused/failed: keep the honest pending record, tell caller.
+      throw new WalletError("WALLET_NOT_ACTIVE", {
+        walletId: wallet.id,
+        reason: "provider_open_failed",
+      });
+    }
+    // Existing pending wallet + provider failure: still pending,
+    // returned honestly, activation can be retried.
+    return settled;
   }
 
   /** Ops: activate a pending wallet once a provider is connected. */
   async activateWallet(actor: ActorContext, walletId: string): Promise<WalletAccount> {
     this.assertEnabled();
     if (!this.has(actor, WALLET_PERMISSIONS.ops)) throw new WalletError("FORBIDDEN");
-    return this.withLock(async () => {
+    const claimed = await this.withLock(async () => {
       const wallet = this.findWallet(walletId);
       if (wallet.tenantId !== actor.tenantId) throw new WalletError("WALLET_NOT_FOUND", { walletId });
-      if (wallet.status === "active") return wallet;
+      if (wallet.status === "active" || this.inFlight.has(`wallet:${wallet.id}`)) {
+        return { wallet, needsProvider: false };
+      }
       if (!this.config.provider) {
         throw new WalletError("WALLET_NOT_ACTIVE", { reason: "no_licensed_provider" });
       }
-      const opened = await this.config.provider.openAccount({
+      this.inFlight.add(`wallet:${wallet.id}`);
+      return { wallet, needsProvider: true };
+    });
+    const { wallet, needsProvider } = claimed;
+    if (!needsProvider || !this.config.provider) return wallet;
+    let opened;
+    try {
+      opened = await this.config.provider.openAccount({
         tenantId: wallet.tenantId,
         ownerAccountId: wallet.ownerAccountId,
         currency: wallet.currency,
       });
+    } catch (err) {
+      this.inFlight.delete(`wallet:${wallet.id}`);
+      throw err;
+    }
+    return this.withLock(async () => {
+      this.inFlight.delete(`wallet:${wallet.id}`);
       wallet.providerRef = opened.providerRef;
       wallet.kycTier = opened.kycTier;
-      wallet.status = "active";
+      if (wallet.status === "pending_provider") wallet.status = "active";
       wallet.updatedAt = this.nowIso();
       return wallet;
     });
@@ -569,7 +625,7 @@ export class WalletService {
     const payload = { op: "topup.create", walletId: input.walletId, amountMinor };
     return this.withLock(async () => {
       const wallet = this.accessibleWallet(actor, input.walletId);
-      const replay = this.claimOperation(actor.tenantId, key, payload, (id) => this.store.topups.get(id));
+      const replay = this.claimOperation(actor, `account:${actor.accountId}`, key, payload, (id) => this.store.topups.get(id));
       if (replay) return replay;
       this.assertCanReceive(wallet);
       if (!this.config.provider || !wallet.providerRef) {
@@ -588,7 +644,7 @@ export class WalletService {
         updatedAt: this.nowIso(),
       };
       this.store.topups.set(topup.id, topup);
-      this.recordOperation(actor.tenantId, key, payload, topup.id);
+      this.recordOperation(actor, `account:${actor.accountId}`, key, payload, topup.id);
       return topup;
     });
   }
@@ -610,7 +666,10 @@ export class WalletService {
     }
     const confirmationRef = assertId(input.confirmationRef, "confirmationRef");
     const key = requireIdempotencyKey(input.idempotencyKey);
-    return this.withLock(async () => {
+    // SEC-29 claim -> provider (unlocked) -> settle. The in-flight
+    // claim stops a concurrent duplicate confirmation from calling
+    // the provider twice or double-crediting.
+    const claimed = await this.withLock(async () => {
       const topup = this.store.topups.get(input.topupId);
       if (!topup || topup.tenantId !== actor.tenantId) {
         throw new WalletError("TOPUP_FAILED", { reason: "topup_not_found" });
@@ -622,21 +681,43 @@ export class WalletService {
         if (topup.providerConfirmationRef !== confirmationRef) {
           throw new WalletError("BALANCE_MISMATCH", { topupId: topup.id });
         }
-        return topup;
+        return { done: topup };
       }
       if (topup.status !== "pending_confirmation") {
         throw new WalletError("TOPUP_FAILED", { status: topup.status });
+      }
+      if (this.inFlight.has(`topup:${topup.id}`)) {
+        throw new WalletError("TOPUP_FAILED", { reason: "confirmation_in_progress" });
       }
       const wallet = this.findWallet(topup.walletId);
       if (!this.config.provider || !wallet.providerRef) {
         throw new WalletError("TOPUP_FAILED", { reason: "no_licensed_provider" });
       }
-      const result = await this.config.provider.confirmTopup({
-        providerRef: wallet.providerRef,
+      this.inFlight.add(`topup:${topup.id}`);
+      return { topup, wallet };
+    });
+    if (claimed.done) return claimed.done;
+    const { topup, wallet } = claimed;
+    let result;
+    try {
+      result = await this.config.provider.confirmTopup({
+        providerRef: wallet.providerRef as string,
         amountMinor: topup.amountMinor,
         currency: topup.currency,
         confirmationRef,
       });
+    } catch (err) {
+      this.inFlight.delete(`topup:${topup.id}`);
+      throw err;
+    }
+    return this.withLock(async () => {
+      this.inFlight.delete(`topup:${topup.id}`);
+      if (topup.status === "confirmed") {
+        if (topup.providerConfirmationRef !== confirmationRef) {
+          throw new WalletError("BALANCE_MISMATCH", { topupId: topup.id });
+        }
+        return topup;
+      }
       if (!result.confirmed) {
         topup.status = "failed";
         topup.updatedAt = this.nowIso();
@@ -645,15 +726,11 @@ export class WalletService {
       if (result.amountMinor !== topup.amountMinor || result.currency !== topup.currency) {
         // Money may have moved at the provider but does not match our record:
         // stay pending for reconciliation, never credit a guessed amount.
-        throw new WalletError("BALANCE_MISMATCH", {
-          topupId: topup.id,
-          expectedMinor: topup.amountMinor,
-          confirmedMinor: result.amountMinor,
-          expectedCurrency: topup.currency,
-          confirmedCurrency: result.currency,
-        });
+        // SEC-28: expected/confirmed amounts stay server-side.
+        throw new WalletError("BALANCE_MISMATCH", { topupId: topup.id });
       }
       const tx = this.postTransaction({
+        principal: `resource:topup:${topup.id}`,
         tenantId: actor.tenantId,
         kind: "topup",
         idempotencyKey: key,
@@ -700,7 +777,9 @@ export class WalletService {
       }
       // Idempotent replay returns the original transaction even if the
       // wallet has since been frozen or limits have changed.
-      const replayId = this.store.idempotencyIndex.get(`${actor.tenantId}:${key}`);
+      const replayId = this.store.idempotencyIndex.get(
+        this.operationScopeKey(actor.tenantId, `account:${actor.accountId}`, key, { op: "transfer" }),
+      );
       if (replayId) {
         const existing = this.store.transactions.find((t) => t.id === replayId);
         if (existing) {
@@ -717,6 +796,7 @@ export class WalletService {
       this.assertCanReceive(to);
       this.assertWithinLimits(from, amountMinor);
       return this.postTransaction({
+        principal: `account:${actor.accountId}`,
         tenantId: actor.tenantId,
         kind: "transfer",
         idempotencyKey: key,
@@ -755,7 +835,7 @@ export class WalletService {
     };
     return this.withLock(async () => {
       const buyer = this.accessibleWallet(actor, input.buyerWalletId);
-      const replay = this.claimOperation(actor.tenantId, key, payload, (id) => this.store.escrows.get(id));
+      const replay = this.claimOperation(actor, `account:${actor.accountId}`, key, payload, (id) => this.store.escrows.get(id));
       if (replay) return replay;
       const seller = this.store.wallets.get(input.sellerWalletId);
       if (!seller || seller.tenantId !== actor.tenantId || seller.id === buyer.id) {
@@ -769,6 +849,7 @@ export class WalletService {
       this.assertWithinLimits(buyer, amountMinor);
       // Hold first (available -> held); if funds are short nothing is recorded.
       this.postTransaction({
+        principal: `account:${actor.accountId}`,
         tenantId: actor.tenantId,
         kind: "escrow_hold",
         idempotencyKey: `${key}:hold`,
@@ -792,7 +873,7 @@ export class WalletService {
         updatedAt: this.nowIso(),
       };
       this.store.escrows.set(hold.id, hold);
-      this.recordOperation(actor.tenantId, key, payload, hold.id);
+      this.recordOperation(actor, `account:${actor.accountId}`, key, payload, hold.id);
       return hold;
     });
   }
@@ -822,6 +903,7 @@ export class WalletService {
     const seller = this.findWallet(hold.sellerWalletId);
     const destination = decision === "release" ? seller : buyer;
     this.postTransaction({
+      principal: `resource:escrow:${hold.id}`,
       tenantId: actor.tenantId,
       kind: decision === "release" ? "escrow_release" : "escrow_refund",
       idempotencyKey,
@@ -903,9 +985,30 @@ export class WalletService {
   // -- payout --------------------------------------------------------------------
 
   /**
+   * Payout verification comes ONLY from the host-bound ActorContext
+   * (identity layer): a fresh step-up timestamp and a destination ref
+   * the host/provider verified for this account. There is deliberately
+   * no boolean input — a client-sent `stepUpVerified: true` in a request
+   * body must never satisfy this (body-trust flaw, Wave9).
+   */
+  private assertPayoutVerification(actor: ActorContext, destinationRef: string): void {
+    const maxAgeMs = (this.config.stepUpMaxAgeMinutes ?? 5) * 60_000;
+    const verifiedAt = actor.stepUpVerifiedAt ? Date.parse(actor.stepUpVerifiedAt) : Number.NaN;
+    const ageMs = (this.config.now ? this.config.now() : new Date()).getTime() - verifiedAt;
+    // Fresh, and not implausibly future-dated (60s clock-skew allowance).
+    if (!Number.isFinite(ageMs) || ageMs > maxAgeMs || ageMs < -60_000) {
+      throw new WalletError("STEP_UP_REQUIRED");
+    }
+    if (!(actor.verifiedPayoutDestinationRefs ?? []).includes(destinationRef)) {
+      throw new WalletError("DESTINATION_NOT_VERIFIED", { destinationRef });
+    }
+  }
+
+  /**
    * Request a payout: funds move available -> held immediately so they
-   * cannot be spent twice while the provider settles. Requires step-up
-   * verification and a verified destination (developer docs vol.01 ch.5).
+   * cannot be spent twice while the provider settles. Requires fresh
+   * step-up verification and a host-verified destination, both read from
+   * the actor context — never from client input (developer docs vol.01 ch.5).
    */
   async requestPayout(
     actor: ActorContext,
@@ -913,8 +1016,6 @@ export class WalletService {
       walletId: string;
       amountMinor: number;
       destinationRef: string;
-      destinationOwnershipVerified: boolean;
-      stepUpVerified: boolean;
       idempotencyKey: string;
     },
   ): Promise<Payout> {
@@ -922,12 +1023,11 @@ export class WalletService {
     const amountMinor = assertAmountMinor(input.amountMinor);
     const destinationRef = assertId(input.destinationRef, "destinationRef");
     const key = requireIdempotencyKey(input.idempotencyKey);
-    if (!input.stepUpVerified) throw new WalletError("STEP_UP_REQUIRED");
-    if (!input.destinationOwnershipVerified) throw new WalletError("DESTINATION_NOT_VERIFIED");
+    this.assertPayoutVerification(actor, destinationRef);
     const payload = { op: "payout.request", walletId: input.walletId, amountMinor, destinationRef };
     return this.withLock(async () => {
       const wallet = this.accessibleWallet(actor, input.walletId);
-      const replay = this.claimOperation(actor.tenantId, key, payload, (id) => this.store.payouts.get(id));
+      const replay = this.claimOperation(actor, `account:${actor.accountId}`, key, payload, (id) => this.store.payouts.get(id));
       if (replay) return replay;
       if (!this.config.provider || !wallet.providerRef) {
         throw new WalletError("PAYOUT_REJECTED", { reason: "no_licensed_provider" });
@@ -935,6 +1035,7 @@ export class WalletService {
       this.assertCanSend(wallet);
       this.assertWithinLimits(wallet, amountMinor);
       this.postTransaction({
+        principal: `account:${actor.accountId}`,
         tenantId: actor.tenantId,
         kind: "payout_hold",
         idempotencyKey: `${key}:hold`,
@@ -959,7 +1060,7 @@ export class WalletService {
         updatedAt: this.nowIso(),
       };
       this.store.payouts.set(payout.id, payout);
-      this.recordOperation(actor.tenantId, key, payload, payout.id);
+      this.recordOperation(actor, `account:${actor.accountId}`, key, payload, payout.id);
       return payout;
     });
   }
@@ -973,28 +1074,49 @@ export class WalletService {
     this.assertEnabled();
     if (!this.has(actor, WALLET_PERMISSIONS.ops)) throw new WalletError("FORBIDDEN");
     const key = requireIdempotencyKey(idempotencyKey);
-    return this.withLock(async () => {
+    // SEC-29 claim -> provider (unlocked) -> settle. The claim also
+    // blocks rejectPayout while execution is in flight, so the hold
+    // cannot be released underneath a settling payout.
+    const claimed = await this.withLock(async () => {
       const payout = this.store.payouts.get(payoutId);
       if (!payout || payout.tenantId !== actor.tenantId) {
         throw new WalletError("PAYOUT_REJECTED", { reason: "payout_not_found" });
       }
-      if (payout.status === "settled") return payout;
+      if (payout.status === "settled") return { done: payout };
       if (payout.status !== "requested") {
         throw new WalletError("PAYOUT_REJECTED", { status: payout.status });
       }
+      if (this.inFlight.has(`payout:${payout.id}`)) return { done: payout };
       const wallet = this.findWallet(payout.walletId);
       if (!this.config.provider || !wallet.providerRef) {
         throw new WalletError("PAYOUT_REJECTED", { reason: "no_licensed_provider" });
       }
-      try {
-        const result = await this.config.provider.payout({
-          providerRef: wallet.providerRef,
-          amountMinor: payout.amountMinor,
-          currency: payout.currency,
-          destinationRef: payout.destinationRef,
-          idempotencyKey: key,
-        });
+      this.inFlight.add(`payout:${payout.id}`);
+      return { payout, wallet };
+    });
+    if (claimed.done) return claimed.done;
+    const { payout, wallet } = claimed;
+    let result = null;
+    let failure = null;
+    try {
+      result = await this.config.provider.payout({
+        providerRef: wallet.providerRef as string,
+        amountMinor: payout.amountMinor,
+        currency: payout.currency,
+        destinationRef: payout.destinationRef,
+        idempotencyKey: createHash("sha256")
+          .update(JSON.stringify([actor.tenantId, `resource:payout:${payout.id}`, "payout.execute", key]))
+          .digest("hex"),
+      });
+    } catch (err) {
+      failure = err;
+    }
+    return this.withLock(async () => {
+      this.inFlight.delete(`payout:${payout.id}`);
+      if (payout.status !== "requested") return payout;
+      if (result) {
         this.postTransaction({
+          principal: `resource:payout:${payout.id}`,
           tenantId: actor.tenantId,
           kind: "payout_settle",
           idempotencyKey: `${key}:settle`,
@@ -1007,8 +1129,9 @@ export class WalletService {
         });
         payout.status = "settled";
         payout.providerRef = result.providerPayoutRef;
-      } catch (err) {
+      } else {
         this.postTransaction({
+          principal: `resource:payout:${payout.id}`,
           tenantId: actor.tenantId,
           kind: "payout_release",
           idempotencyKey: `${key}:release`,
@@ -1019,7 +1142,7 @@ export class WalletService {
           ],
         });
         payout.status = "failed";
-        payout.failureReason = err instanceof Error ? err.message : "provider_payout_failed";
+        payout.failureReason = failure instanceof Error ? failure.message : "provider_payout_failed";
       }
       payout.updatedAt = this.nowIso();
       return payout;
@@ -1039,8 +1162,12 @@ export class WalletService {
       if (payout.status !== "requested") {
         throw new WalletError("PAYOUT_REJECTED", { status: payout.status });
       }
+      if (this.inFlight.has(`payout:${payout.id}`)) {
+        throw new WalletError("PAYOUT_REJECTED", { reason: "payout_in_progress" });
+      }
       const wallet = this.findWallet(payout.walletId);
       this.postTransaction({
+        principal: `resource:payout:${payout.id}`,
         tenantId: actor.tenantId,
         kind: "payout_release",
         idempotencyKey: `${key}:release`,
@@ -1081,6 +1208,7 @@ export class WalletService {
         throw new WalletError("WALLET_NOT_ACTIVE", { status: wallet.status });
       }
       this.postTransaction({
+        principal: `resource:wallet:${wallet.id}`,
         tenantId: actor.tenantId,
         kind: "points_earn",
         idempotencyKey: key,
@@ -1110,6 +1238,7 @@ export class WalletService {
       }
       if (wallet.status === "closed") throw new WalletError("WALLET_NOT_ACTIVE", { status: wallet.status });
       this.postTransaction({
+        principal: `account:${actor.accountId}`,
         tenantId: actor.tenantId,
         kind: "points_spend",
         idempotencyKey: key,

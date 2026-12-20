@@ -1,0 +1,252 @@
+import { TenantError } from "./errors.ts";
+import type {
+  Membership,
+  Tenant,
+  TenantInvite,
+  TenantRepository,
+} from "./types.ts";
+
+/**
+ * PostgreSQL TenantRepository over the packages/db adapter port.
+ *
+ * Host wiring (coordinator-owned):
+ *   import { createPostgresAdapter } from ".../packages/db/src/index.js";
+ *   const repo = new PostgresTenantRepository(
+ *     createPostgresAdapter({ env: process.env }));
+ * Requires migrations 0001 + 0002 (invites) applied.
+ *
+ * RLS: tenant_tenants / tenant_memberships / tenant_invites carry the
+ * tenant_isolation policy keyed on app.tenant_id. Every operation that
+ * knows its tenant runs through db.withTenant(tenantId, ...) when the
+ * adapter provides it (packages/db does), so the policy actually binds.
+ * Pre-context lookups cannot: findTenantBySlug (host resolution / slug
+ * availability), listMembershipsForAccount (list-my-tenants) and
+ * findInviteById (the invitee is not a member yet) run on the plain
+ * connection, which must therefore be the service/owner role described
+ * in 0001 -- these tables are never exposed to user APIs directly.
+ * Every tenant-scoped query ALSO filters by tenant_id in SQL, so
+ * isolation does not depend on RLS alone.
+ *
+ * Database backstops mapped to port errors: slug unique ->
+ * SUBDOMAIN_TAKEN, one-membership unique -> MEMBER_DUPLICATE, quota
+ * trigger -> QUOTA_EXCEEDED, last-owner trigger -> LAST_OWNER, one
+ * pending invite -> INVITE_INVALID. packages/db wraps pg errors in a
+ * DbError with the original as `cause`; mapping reads either layer.
+ */
+
+export interface PostgresDbPort {
+  query(text: string, params?: unknown[]): Promise<{ rows: any[]; rowCount: number }>;
+  transaction<T>(fn: (tx: PostgresDbPort) => Promise<T>): Promise<T>;
+  withTenant?<T>(tenantId: string, fn: (tx: PostgresDbPort) => Promise<T>): Promise<T>;
+}
+
+const TENANT_COLS =
+  "id, slug, kind, status, suspended_from, display_name, brand_color, locale, " +
+  "timezone, max_members, created_by_account_id, created_at, updated_at";
+const MEMBERSHIP_COLS = "id, tenant_id, account_id, role, created_at, updated_at";
+const INVITE_COLS =
+  "id, tenant_id, account_id, role, invited_by_account_id, status, " +
+  "created_at, expires_at, responded_at";
+
+function iso(value: unknown): string {
+  if (value instanceof Date) return value.toISOString();
+  return new Date(value as string).toISOString();
+}
+function isoOpt(value: unknown): string | undefined {
+  return value === null || value === undefined ? undefined : iso(value);
+}
+
+function toTenant(r: any): Tenant {
+  return {
+    id: r.id, slug: r.slug, kind: r.kind, status: r.status,
+    suspendedFrom: r.suspended_from ?? undefined,
+    settings: {
+      displayName: r.display_name, brandColor: r.brand_color,
+      locale: r.locale, timezone: r.timezone,
+    },
+    maxMembers: r.max_members, createdByAccountId: r.created_by_account_id,
+    createdAt: iso(r.created_at), updatedAt: iso(r.updated_at),
+  };
+}
+function tenantParams(t: Tenant): unknown[] {
+  return [t.id, t.slug, t.kind, t.status, t.suspendedFrom ?? null,
+    t.settings.displayName, t.settings.brandColor, t.settings.locale,
+    t.settings.timezone, t.maxMembers, t.createdByAccountId,
+    t.createdAt, t.updatedAt];
+}
+function toMembership(r: any): Membership {
+  return {
+    id: r.id, tenantId: r.tenant_id, accountId: r.account_id, role: r.role,
+    createdAt: iso(r.created_at), updatedAt: iso(r.updated_at),
+  };
+}
+function toInvite(r: any): TenantInvite {
+  return {
+    id: r.id, tenantId: r.tenant_id, accountId: r.account_id, role: r.role,
+    invitedByAccountId: r.invited_by_account_id, status: r.status,
+    createdAt: iso(r.created_at), expiresAt: iso(r.expires_at),
+    respondedAt: isoOpt(r.responded_at),
+  };
+}
+
+function pgCause(err: any): any {
+  return err?.cause ?? err;
+}
+
+/** Map DB backstop violations to port errors; null = propagate original. */
+function mapDbError(err: any): TenantError | null {
+  const cause = pgCause(err);
+  const constraint = String(cause?.constraint ?? "");
+  const message = String(cause?.message ?? err?.message ?? "");
+  if (cause?.code === "23505") {
+    if (constraint.includes("slug")) return new TenantError("SUBDOMAIN_TAKEN");
+    if (constraint.includes("memberships")) return new TenantError("MEMBER_DUPLICATE");
+    if (constraint.includes("invites_one_pending")) return new TenantError("INVITE_INVALID");
+  }
+  if (cause?.code === "23514") {
+    if (message.includes("member quota")) return new TenantError("QUOTA_EXCEEDED");
+    if (message.includes("at least one owner")) return new TenantError("LAST_OWNER");
+  }
+  return null;
+}
+
+export class PostgresTenantRepository implements TenantRepository {
+  private readonly db: PostgresDbPort;
+
+  constructor(db: PostgresDbPort) {
+    if (!db || typeof db.query !== "function" || typeof db.transaction !== "function") {
+      throw new TypeError(
+        "PostgresTenantRepository needs a packages/db adapter ({ query, transaction, withTenant })");
+    }
+    this.db = db;
+  }
+
+  /** Run inside the tenant's RLS context when the adapter supports it. */
+  private async scoped<T>(
+    tenantId: string,
+    fn: (q: PostgresDbPort) => Promise<T>,
+  ): Promise<T> {
+    try {
+      if (typeof this.db.withTenant === "function") {
+        return await this.db.withTenant(tenantId, fn);
+      }
+      return await fn(this.db);
+    } catch (err) {
+      throw mapDbError(err) ?? err;
+    }
+  }
+  private async plain<T>(fn: (q: PostgresDbPort) => Promise<T>): Promise<T> {
+    try {
+      return await fn(this.db);
+    } catch (err) {
+      throw mapDbError(err) ?? err;
+    }
+  }
+
+  async insertTenant(tenant: Tenant): Promise<void> {
+    await this.scoped(tenant.id, (q) => q.query(
+      `INSERT INTO tenant_tenants (${TENANT_COLS}) ` +
+        "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
+      tenantParams(tenant)));
+  }
+  async updateTenant(tenant: Tenant): Promise<void> {
+    await this.scoped(tenant.id, (q) => q.query(
+      "UPDATE tenant_tenants SET slug = $2, kind = $3, status = $4, " +
+        "suspended_from = $5, display_name = $6, brand_color = $7, locale = $8, " +
+        "timezone = $9, max_members = $10, created_by_account_id = $11, " +
+        "created_at = $12, updated_at = $13 WHERE id = $1",
+      tenantParams(tenant)));
+  }
+  async findTenantById(id: string): Promise<Tenant | undefined> {
+    const { rows } = await this.scoped(id, (q) => q.query(
+      `SELECT ${TENANT_COLS} FROM tenant_tenants WHERE id = $1`, [id]));
+    return rows.length ? toTenant(rows[0]) : undefined;
+  }
+  async findTenantBySlug(slug: string): Promise<Tenant | undefined> {
+    // Pre-context (host resolution): no tenant id exists yet.
+    const { rows } = await this.plain((q) => q.query(
+      `SELECT ${TENANT_COLS} FROM tenant_tenants WHERE slug = $1`, [slug]));
+    return rows.length ? toTenant(rows[0]) : undefined;
+  }
+
+  // Plain INSERT/UPDATE, never INSERT .. ON CONFLICT DO UPDATE: the
+  // quota trigger is BEFORE INSERT and would count the row being
+  // "updated" against itself, refusing role changes in a full tenant.
+  async insertMembership(membership: Membership): Promise<void> {
+    await this.scoped(membership.tenantId, (q) => q.query(
+      `INSERT INTO tenant_memberships (${MEMBERSHIP_COLS}) VALUES ($1,$2,$3,$4,$5,$6)`,
+      [membership.id, membership.tenantId, membership.accountId, membership.role,
+        membership.createdAt, membership.updatedAt]));
+  }
+  async updateMembership(membership: Membership): Promise<void> {
+    await this.scoped(membership.tenantId, (q) => q.query(
+      "UPDATE tenant_memberships SET tenant_id = $2, account_id = $3, role = $4, " +
+        "created_at = $5, updated_at = $6 WHERE id = $1",
+      [membership.id, membership.tenantId, membership.accountId, membership.role,
+        membership.createdAt, membership.updatedAt]));
+  }
+  async deleteMembership(tenantId: string, accountId: string): Promise<void> {
+    await this.scoped(tenantId, (q) => q.query(
+      "DELETE FROM tenant_memberships WHERE tenant_id = $1 AND account_id = $2",
+      [tenantId, accountId]));
+  }
+  async findMembership(
+    tenantId: string,
+    accountId: string,
+  ): Promise<Membership | undefined> {
+    const { rows } = await this.scoped(tenantId, (q) => q.query(
+      `SELECT ${MEMBERSHIP_COLS} FROM tenant_memberships ` +
+        "WHERE tenant_id = $1 AND account_id = $2",
+      [tenantId, accountId]));
+    return rows.length ? toMembership(rows[0]) : undefined;
+  }
+  async listMemberships(tenantId: string): Promise<Membership[]> {
+    const { rows } = await this.scoped(tenantId, (q) => q.query(
+      `SELECT ${MEMBERSHIP_COLS} FROM tenant_memberships WHERE tenant_id = $1 ` +
+        "ORDER BY created_at, id",
+      [tenantId]));
+    return rows.map(toMembership);
+  }
+  async listMembershipsForAccount(accountId: string): Promise<Membership[]> {
+    // Cross-tenant by definition (list-my-tenants): pre-context read.
+    const { rows } = await this.plain((q) => q.query(
+      `SELECT ${MEMBERSHIP_COLS} FROM tenant_memberships WHERE account_id = $1 ` +
+        "ORDER BY created_at, id",
+      [accountId]));
+    return rows.map(toMembership);
+  }
+
+  async insertInvite(invite: TenantInvite): Promise<void> {
+    await this.scoped(invite.tenantId, (q) => q.query(
+      `INSERT INTO tenant_invites (${INVITE_COLS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [invite.id, invite.tenantId, invite.accountId, invite.role,
+        invite.invitedByAccountId, invite.status, invite.createdAt,
+        invite.expiresAt, invite.respondedAt ?? null]));
+  }
+  async updateInvite(invite: TenantInvite): Promise<void> {
+    await this.scoped(invite.tenantId, (q) => q.query(
+      "UPDATE tenant_invites SET tenant_id = $2, account_id = $3, role = $4, " +
+        "invited_by_account_id = $5, status = $6, created_at = $7, " +
+        "expires_at = $8, responded_at = $9 WHERE id = $1",
+      [invite.id, invite.tenantId, invite.accountId, invite.role,
+        invite.invitedByAccountId, invite.status, invite.createdAt,
+        invite.expiresAt, invite.respondedAt ?? null]));
+  }
+  async findInviteById(id: string): Promise<TenantInvite | undefined> {
+    // Pre-context: the invitee is not a member yet (see header).
+    const { rows } = await this.plain((q) => q.query(
+      `SELECT ${INVITE_COLS} FROM tenant_invites WHERE id = $1`, [id]));
+    return rows.length ? toInvite(rows[0]) : undefined;
+  }
+  async listInvites(tenantId: string): Promise<TenantInvite[]> {
+    const { rows } = await this.scoped(tenantId, (q) => q.query(
+      `SELECT ${INVITE_COLS} FROM tenant_invites WHERE tenant_id = $1 ` +
+        "ORDER BY created_at, id",
+      [tenantId]));
+    return rows.map(toInvite);
+  }
+}
+
+export function createPostgresTenantRepository(db: PostgresDbPort): PostgresTenantRepository {
+  return new PostgresTenantRepository(db);
+}

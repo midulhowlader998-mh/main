@@ -1,0 +1,542 @@
+/**
+ * HTTP server wiring (node:http, zero dependencies).
+ *
+ * createApp() builds the router + registry + auth and returns a
+ * request handler plus start()/close(); nothing listens until start()
+ * is called, so tests bind an ephemeral port and prove real flows
+ * over real HTTP.
+ *
+ * Wave 9 security pipeline, in order, for every request:
+ *  1. rate limit   per-IP global + strict credential bucket, then a
+ *                  per-account bucket once the session is verified (429)
+ *  2. routing      404 / 405
+ *  3. auth         non-public routes need a verified session (401/501)
+ *  4. permission   dotted codes need an RBAC grant (403, deny-by-default)
+ *  5. CSRF         cookie-authenticated writes need x-csrf-token, and
+ *                  cross-origin writes need an allowlisted Origin (403)
+ *  6. body guards  JSON only, size cap
+ *  7. handler      result may set/clear the session cookie
+ *                  (setSessionToken / clearSessionCookie — SEC-04)
+ *
+ * Honest state: createApp() alone mounts built-in health/index routes
+ * plus the auth stub (login 501, /health/ready 503) — no verifier is
+ * injected by default. Wave 10 wiring (wiring.js, used by the
+ * `node server.js` entry below) constructs identity+tenant+rbac for
+ * real, injects the session verifier + RBAC checker, mounts their
+ * routes, and declares its persistence honestly in readiness
+ * (in-memory, or Postgres-partial when DATABASE_URL is set — Wave
+ * 17 postgres-wiring.js), so /health/ready stays 503 until every
+ * module's persistence is durable write-through.
+ */
+import { createServer } from "node:http";
+import { randomUUID } from "node:crypto";
+import { Router } from "./router.js";
+import { ModuleRegistry, discoverModules, loadModules, DEFAULT_MODULES_DIR } from "./registry.js";
+import { createAuth, authRoutes, sessionRoutes } from "./auth.js";
+import { healthRoutes } from "./health.js";
+import { errorBody, httpError, okBody, toHttpError } from "./errors.js";
+import { enforcePermission, isPublicPermission, SIGNATURE_VERIFIED_PERMISSION } from "./permissions.js";
+import {
+  CSRF_HEADER, clearedSessionCookies, csrfCookie, sessionCookies, trustedDeviceCookie,
+  trustedDeviceTokenFromHeaders, verifyCsrfToken,
+} from "./session.js";
+import {
+  RateLimiter, clientIp, isAuthSensitive, normalizeRateLimitConfig, rateLimitHeaders,
+} from "./rate-limit.js";
+
+export const SERVICE_NAME = "main-api";
+export const DEFAULT_BODY_LIMIT_BYTES = 1_000_000;
+const UNSAFE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+// SEC-32: every API response carries the full hardening set. The API
+// serves JSON only, so CSP can deny everything; HSTS is sent only
+// when the deployment is configured secure (session.secure), since
+// browsers ignore it over plain http and a dev box must not pin
+// itself to https.
+export const API_SECURITY_HEADERS = Object.freeze({
+  "content-security-policy":
+    "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+  "referrer-policy": "no-referrer",
+  "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+  "cache-control": "no-store",
+});
+export const HSTS_HEADER = "max-age=31536000; includeSubDomains";
+
+function sendJson(res, status, payload, { head = false, extraHeaders = {}, secure = false } = {}) {
+  const text = JSON.stringify(payload);
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": Buffer.byteLength(text),
+    ...API_SECURITY_HEADERS,
+    ...(secure ? { "strict-transport-security": HSTS_HEADER } : {}),
+    ...extraHeaders,
+  });
+  res.end(head ? undefined : text);
+}
+
+async function readBody(req, limitBytes) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limitBytes) throw httpError.payloadTooLarge(limitBytes);
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+/**
+ * Turn handler cookie directives into Set-Cookie values. Contradictory
+ * or malformed directives throw (500, no cookie emitted) rather than
+ * guessing — a half-set session is worse than an honest error.
+ */
+function cookieHeadersFor(result, sessionConfig) {
+  if (!result || typeof result !== "object") return {};
+  const {
+    setSessionToken, clearSessionCookie, setCsrfToken, sessionCookieMaxAgeSeconds,
+    csrfCookieMaxAgeSeconds, setTrustedDeviceToken, trustedDeviceMaxAgeSeconds,
+  } = result;
+  if (setSessionToken !== undefined && clearSessionCookie) {
+    throw new Error("handler returned both setSessionToken and clearSessionCookie");
+  }
+  // Trusted-device token (login design 7.1): issued only together
+  // with a fresh session, i.e. after password proof at login. A
+  // device token riding on a logout/clear or a bare CSRF re-issue
+  // is a handler bug and is refused, never emitted.
+  if (setTrustedDeviceToken !== undefined && setSessionToken === undefined) {
+    throw new Error("handler returned setTrustedDeviceToken without setSessionToken");
+  }
+  if (setSessionToken !== undefined) {
+    const cookies = sessionCookies(sessionConfig, setSessionToken, sessionCookieMaxAgeSeconds);
+    if (setTrustedDeviceToken !== undefined) {
+      cookies.push(trustedDeviceCookie(
+        sessionConfig, setTrustedDeviceToken, trustedDeviceMaxAgeSeconds));
+    }
+    return { "set-cookie": cookies };
+  }
+  if (clearSessionCookie) return { "set-cookie": clearedSessionCookies(sessionConfig) };
+  if (setCsrfToken !== undefined) {
+    if (typeof setCsrfToken !== "string" || !/^[A-Za-z0-9._~-]{16,512}$/.test(setCsrfToken)) {
+      throw new Error("handler returned an invalid setCsrfToken");
+    }
+    return { "set-cookie": [csrfCookie(sessionConfig, setCsrfToken, csrfCookieMaxAgeSeconds)] };
+  }
+  return {};
+}
+
+export async function createApp({
+  modulesDir = DEFAULT_MODULES_DIR,
+  // SEC-20: importing every module entry point at startup runs side
+  // effects for code that may never be wired. Default OFF: discovery
+  // is filesystem-only, wired modules are imported explicitly by the
+  // wiring layer. Opt in (true) only for a load-health probe.
+  loadModuleCode = false,
+  authVerifier = null,
+  permissionChecker = null,
+  session = undefined,
+  rateLimit = undefined,
+  builtinAuthRoutes = true,
+  readinessChecks = {},
+  corsOrigins = [],
+  bodyLimitBytes = DEFAULT_BODY_LIMIT_BYTES,
+  logger = null,
+} = {}) {
+  if (permissionChecker !== null && typeof permissionChecker !== "function") {
+    throw new TypeError("permissionChecker must be a function (see rbacPermissionChecker)");
+  }
+  if (![true, false, "session"].includes(builtinAuthRoutes)) {
+    throw new TypeError('builtinAuthRoutes must be true, false, or "session"');
+  }
+  const RESERVED_CHECKS = ["auth", "rbac", "csrf", "rateLimit", "modulesLoaded", "modulesWired"];
+  for (const [name, check] of Object.entries(readinessChecks ?? {})) {
+    if (RESERVED_CHECKS.includes(name)) {
+      throw new TypeError(`readinessChecks.${name} would shadow a built-in check`);
+    }
+    // Plain { ok } object, or an async function returning one
+    // (resolved fresh per /health/ready call — Wave 17 database check).
+    if (typeof check !== "function" &&
+        (!check || typeof check !== "object" || typeof check.ok !== "boolean")) {
+      throw new TypeError(
+        `readinessChecks.${name} must be an object with boolean ok or a function returning one`);
+    }
+  }
+  const startedAt = Date.now();
+  const router = new Router();
+  const registry = new ModuleRegistry(router);
+  const auth = createAuth({ verifier: authVerifier, session });
+  const sessionConfig = auth.sessionConfig;
+  const rateLimitConfig = normalizeRateLimitConfig(rateLimit);
+  const limiter = new RateLimiter({ now: rateLimitConfig.now ?? Date.now, maxKeys: rateLimitConfig.maxKeys });
+
+  const discovered = await discoverModules(modulesDir);
+  if (loadModuleCode) await loadModules(discovered, modulesDir);
+  registry.seed(discovered);
+
+  const builtins = [
+    {
+      // SEC-19: public root is a signpost only — no wiring state, no
+      // module list, no auth/RBAC configuration disclosure.
+      method: "GET",
+      path: "/",
+      permission: "public",
+      handler: async () => ({
+        status: 200,
+        body: { service: SERVICE_NAME, api: "/api/v1", health: "/health" },
+      }),
+    },
+    {
+      // SEC-19: the full route+permission map is ops-only
+      // (platform.audit.read = platform_ops/auditor/super-admin).
+      // Anonymous callers get 401, signed-in non-ops get 403.
+      method: "GET",
+      path: "/api/v1",
+      permission: "platform.audit.read",
+      handler: async () => ({
+        status: 200,
+        body: { routes: router.list(), pagination: { total: router.size } },
+      }),
+    },
+    ...healthRoutes({
+      registry, auth, startedAt, service: SERVICE_NAME, router,
+      permissionCheckerConfigured: typeof permissionChecker === "function",
+      rateLimitEnabled: rateLimitConfig.enabled,
+      extraChecks: readinessChecks ?? {},
+    }),
+    // true: stub login/register/logout + session routes (no verifier).
+    // "session": only me/csrf — identity owns login/register/logout.
+    // false: none.
+    ...(builtinAuthRoutes === true ? authRoutes(auth)
+      : builtinAuthRoutes === "session" ? sessionRoutes(auth) : []),
+  ];
+  for (const route of builtins) {
+    router.add({ method: route.method, pattern: route.path, permission: route.permission, module: "server", handler: route.handler, opsDetail: route.opsDetail === true });
+  }
+
+  const corsAllow = new Set(corsOrigins);
+
+  function checkRateLimit(req, pathname) {
+    if (!rateLimitConfig.enabled) return {};
+    if (req.method === "GET" && pathname === "/health") return {}; // liveness probe
+    const ip = clientIp(req, rateLimitConfig);
+    const now = (rateLimitConfig.now ?? Date.now)();
+    let result = limiter.check(`global:${ip}`, { max: rateLimitConfig.max, windowMs: rateLimitConfig.windowMs });
+    if (result.allowed && isAuthSensitive(req.method, pathname)) {
+      result = limiter.check(`auth:${ip}`, { max: rateLimitConfig.authMax, windowMs: rateLimitConfig.authWindowMs });
+    }
+    const headers = rateLimitHeaders(result, now);
+    if (!result.allowed) {
+      const retryAfterSeconds = Math.max(1, Math.ceil(result.retryAfterMs / 1000));
+      const err = httpError.rateLimited(retryAfterSeconds);
+      err.headers = { ...headers, "retry-after": String(retryAfterSeconds) };
+      throw err;
+    }
+    return headers;
+  }
+
+  /**
+   * Per-account bucket (SEC-15 residual): only a verified session has
+   * an accountId, so this runs after auth, before permission/handler —
+   * a permission-denied flood still counts against the account.
+   * Returns headers for the tighter of the IP/account buckets.
+   */
+  function checkAccountRateLimit(accountId, ipHeaders) {
+    if (!rateLimitConfig.enabled) return ipHeaders;
+    if (typeof accountId !== "string" || accountId === "") return ipHeaders;
+    const now = (rateLimitConfig.now ?? Date.now)();
+    const result = limiter.check(`account:${accountId}`, {
+      max: rateLimitConfig.accountMax,
+      windowMs: rateLimitConfig.accountWindowMs,
+    });
+    const headers = rateLimitHeaders(result, now);
+    if (!result.allowed) {
+      const retryAfterSeconds = Math.max(1, Math.ceil(result.retryAfterMs / 1000));
+      const err = httpError.rateLimited(retryAfterSeconds);
+      err.headers = { ...headers, "retry-after": String(retryAfterSeconds) };
+      throw err;
+    }
+    // Advertise whichever bucket runs out first.
+    const ipRemaining = Number(ipHeaders["ratelimit-remaining"] ?? Number.POSITIVE_INFINITY);
+    return result.remaining < ipRemaining ? headers : ipHeaders;
+  }
+
+  /**
+   * CSRF + Origin enforcement for state-changing requests.
+   * Signed webhooks are exempt (the handler verifies the signature;
+   * providers send no session cookie and arbitrary Origins).
+   */
+  function checkCsrf(req, route, credential) {
+    if (!UNSAFE_METHODS.has(req.method)) return;
+    if (route.permission === SIGNATURE_VERIFIED_PERMISSION) return;
+    const origin = req.headers.origin;
+    if (origin) {
+      let originHost = null;
+      try { originHost = new URL(origin).host; } catch { /* malformed Origin: deny below */ }
+      const sameOrigin = originHost !== null && originHost === req.headers.host;
+      if (!sameOrigin && !corsAllow.has(origin)) throw httpError.csrfForbidden("origin_mismatch");
+    }
+    // Ambient cookie auth must prove intent with the session-bound
+    // token — on non-public routes, where the cookie grants authority.
+    // Public writes (login/register) get the Origin check above but no
+    // token requirement: a stale/revoked session cookie whose csrf
+    // cookie is gone must not lock the user out of logging in again.
+    // Bearer-only writes have no ambient authority to abuse.
+    if (credential.sessionToken && !isPublicPermission(route.permission)) {
+      if (!verifyCsrfToken(credential.sessionToken, req.headers[CSRF_HEADER])) {
+        throw httpError.csrfForbidden("token_mismatch");
+      }
+    }
+  }
+
+  async function handle(req, res) {
+    const requestId = randomUUID();
+    const head = req.method === "HEAD";
+    const corsHeaders = {};
+    const origin = req.headers.origin;
+    if (origin && corsAllow.has(origin)) {
+      corsHeaders["access-control-allow-origin"] = origin;
+      corsHeaders["access-control-allow-credentials"] = "true";
+      corsHeaders["access-control-expose-headers"] = "x-request-id, ratelimit-limit, ratelimit-remaining, ratelimit-reset, retry-after";
+      corsHeaders["vary"] = "Origin";
+    }
+    let limitHeaders = {};
+    try {
+      const url = new URL(req.url ?? "/", "http://localhost");
+      const pathname = url.pathname.length > 1 ? url.pathname.replace(/\/+$/, "") : url.pathname;
+      const query = Object.fromEntries(url.searchParams);
+
+      if (req.method === "OPTIONS") {
+        const match = router.match("GET", pathname) ?? router.match("POST", pathname);
+        const headers = { ...corsHeaders };
+        if (origin && corsAllow.has(origin)) {
+          headers["access-control-allow-methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
+          headers["access-control-allow-headers"] = `content-type, authorization, ${CSRF_HEADER}`;
+        }
+        res.writeHead(match ? 204 : 404, {
+          ...API_SECURITY_HEADERS,
+          ...(sessionConfig.secure ? { "strict-transport-security": HSTS_HEADER } : {}),
+          ...headers,
+        });
+        res.end();
+        return;
+      }
+
+      limitHeaders = checkRateLimit(req, pathname);
+
+      const match = router.match(req.method, pathname);
+      if (!match) throw httpError.notFound(pathname);
+      if (match.allowedMethods) {
+        const err = httpError.methodNotAllowed(req.method, match.allowedMethods);
+        sendJson(res, 405, errorBody(err, requestId), {
+          head, secure: sessionConfig.secure,
+          extraHeaders: { allow: match.allowedMethods.join(", "), "x-request-id": requestId, ...corsHeaders, ...limitHeaders },
+        });
+        return;
+      }
+      const { route, params } = match;
+      const credential = auth.credentialContext(req.headers);
+
+      // Auth + permission gates. Public/signature-verified routes skip
+      // auth; every dotted permission additionally needs an RBAC grant
+      // (permissions.js, deny-by-default). With the stub, non-public
+      // routes throw 401/501 — by design.
+      let authResult = null;
+      if (!isPublicPermission(route.permission)) {
+        authResult = await auth.requireAuth(req.headers);
+        limitHeaders = checkAccountRateLimit(authResult?.accountId, limitHeaders);
+        await enforcePermission({
+          permission: route.permission,
+          auth: authResult,
+          permissionChecker,
+          method: req.method,
+          path: pathname,
+          logger,
+        });
+      } else if (route.opsDetail && credential.authMethod) {
+        // SEC-19: a public health route widens to full detail only for
+        // a verified ops caller. Any failure (bad/stale credential,
+        // no grant, stub auth) silently keeps the minimal public
+        // shape — the endpoint must not become an auth oracle.
+        try {
+          const candidate = await auth.requireAuth(req.headers);
+          await enforcePermission({
+            permission: "platform.audit.read",
+            auth: candidate,
+            permissionChecker,
+            method: req.method,
+            path: pathname,
+            logger,
+          });
+          authResult = candidate;
+        } catch { authResult = null; }
+      }
+
+      checkCsrf(req, route, credential);
+
+      let body = {};
+      let rawBody = "";
+      if (!["GET", "HEAD", "DELETE"].includes(req.method)) {
+        rawBody = await readBody(req, bodyLimitBytes);
+        if (rawBody.trim() !== "") {
+          const type = String(req.headers["content-type"] ?? "");
+          if (!type.toLowerCase().includes("application/json")) throw httpError.unsupportedMediaType();
+          try { body = JSON.parse(rawBody); } catch { throw httpError.invalidJson(); }
+          if (body === null || typeof body !== "object" || Array.isArray(body)) {
+            throw httpError.badRequest("request body must be a JSON object", "অনুরোধের বডি JSON অবজেক্ট হতে হবে");
+          }
+        }
+      } else if (req.method === "DELETE") {
+        rawBody = await readBody(req, bodyLimitBytes);
+        if (rawBody.trim() !== "") {
+          try { body = JSON.parse(rawBody); } catch { throw httpError.invalidJson(); }
+        }
+      }
+
+      const accountId = authResult?.accountId;
+      const tenantId = authResult?.tenantId ?? null;
+      const permissions = authResult?.permissions ?? [];
+      const result = await route.handler({
+        method: req.method,
+        path: pathname,
+        params,
+        query,
+        body,
+        rawBody,
+        headers: req.headers,
+        requestId,
+        accountId,
+        tenantId,
+        permissions,
+        // True only on an opsDetail route after the ops verification
+        // above succeeded (SEC-19); false everywhere else.
+        opsDetail: route.opsDetail === true && authResult !== null,
+        actor: authResult ? { accountId, tenantId, permissions } : null,
+        authMethod: authResult?.authMethod ?? credential.authMethod,
+        sessionId: authResult?.sessionId ?? null,
+        sessionExpiresAt: authResult?.sessionExpiresAt ?? null,
+        // Raw token only for verified-auth handlers (e.g. CSRF re-issue);
+        // public handlers must never act on an unverified cookie.
+        sessionToken: authResult ? credential.sessionToken : null,
+        // Trusted-device token (login design 7.1): exposed ONLY to
+        // the login handler, where the identity core checks it
+        // against the account after password proof. Every other
+        // route gets null — the device cookie is not a credential
+        // and grants nothing anywhere else.
+        trustedDeviceToken:
+          req.method === "POST" && pathname === "/api/v1/auth/login"
+            ? trustedDeviceTokenFromHeaders(req.headers, sessionConfig)
+            : null,
+        // Resolved client IP (XFF only under trustProxy) for
+        // per-route rate-limit policies declared by modules.
+        ip: clientIp(req, rateLimitConfig),
+      });
+      const status = result && Number.isInteger(result.status) ? result.status : 200;
+      const data = result && "body" in result ? result.body : result ?? null;
+      sendJson(res, status, okBody(data, requestId), {
+        head, secure: sessionConfig.secure,
+        extraHeaders: {
+          "x-request-id": requestId, ...corsHeaders, ...limitHeaders,
+          ...cookieHeadersFor(result, sessionConfig),
+        },
+      });
+    } catch (err) {
+      const httpErr = toHttpError(err);
+      if (httpErr.status >= 500 && httpErr.code === "INTERNAL" && logger) {
+        logger.error?.(`[${requestId}]`, err);
+      }
+      if (!res.headersSent) {
+        sendJson(res, httpErr.status, errorBody(httpErr, requestId), {
+          head, secure: sessionConfig.secure,
+          extraHeaders: {
+            "x-request-id": requestId, ...corsHeaders, ...limitHeaders,
+            ...(err?.headers ?? {}),
+          },
+        });
+      } else {
+        res.end();
+      }
+    }
+  }
+
+  const server = createServer((req, res) => { void handle(req, res); });
+  server.headersTimeout = 10_000;
+  server.requestTimeout = 30_000;
+
+  return {
+    server,
+    router,
+    registry,
+    auth,
+    sessionConfig,
+    rateLimitConfig,
+    limiter,
+    handle,
+    /** Listen; resolves with the bound address. Port 0 = ephemeral (tests). */
+    start(port = 0, host = "127.0.0.1") {
+      return new Promise((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(port, host, () => {
+          server.removeListener("error", reject);
+          resolve(server.address());
+        });
+      });
+    },
+    close() {
+      return new Promise((resolve) => {
+        if (!server.listening) return resolve();
+        server.closeAllConnections?.();
+        server.close(() => resolve());
+      });
+    },
+  };
+}
+
+function envBool(env, name, fallback) {
+  const raw = env[name];
+  if (raw === undefined || raw === "") return fallback;
+  if (["true", "1", "yes"].includes(raw.toLowerCase())) return true;
+  if (["false", "0", "no"].includes(raw.toLowerCase())) return false;
+  throw new Error(`invalid ${name}: ${raw} (expected true/false)`);
+}
+
+function envInt(env, name, fallback) {
+  const raw = env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const value = Number.parseInt(raw, 10);
+  if (!Number.isInteger(value) || value <= 0 || String(value) !== raw.trim()) {
+    throw new Error(`invalid ${name}: ${raw}`);
+  }
+  return value;
+}
+
+export function configFromEnv(env = process.env) {
+  const port = Number.parseInt(env.PORT ?? "4000", 10);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error(`invalid PORT: ${env.PORT}`);
+  }
+  return {
+    port,
+    host: env.HOST ?? "127.0.0.1",
+    corsOrigins: (env.CORS_ORIGINS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
+    tenant: { rootDomain: env.TENANT_ROOT_DOMAIN ?? "localhost" },
+    session: {
+      // Secure by default; SESSION_COOKIE_SECURE=false is a dev-only
+      // opt-out for plain-http non-localhost testing.
+      secure: envBool(env, "SESSION_COOKIE_SECURE", true),
+      sameSite: env.SESSION_COOKIE_SAMESITE ?? "Lax",
+    },
+    rateLimit: {
+      enabled: envBool(env, "RATE_LIMIT_ENABLED", true),
+      max: envInt(env, "RATE_LIMIT_MAX", 300),
+      windowMs: envInt(env, "RATE_LIMIT_WINDOW_MS", 60_000),
+      authMax: envInt(env, "RATE_LIMIT_AUTH_MAX", 30),
+      authWindowMs: envInt(env, "RATE_LIMIT_AUTH_WINDOW_MS", 15 * 60_000),
+      accountMax: envInt(env, "RATE_LIMIT_ACCOUNT_MAX", 600),
+      accountWindowMs: envInt(env, "RATE_LIMIT_ACCOUNT_WINDOW_MS", 60_000),
+      // Only behind a proxy you control that overwrites X-Forwarded-For.
+      trustProxy: envBool(env, "TRUST_PROXY", false),
+    },
+  };
+}
+

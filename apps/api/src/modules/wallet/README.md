@@ -28,16 +28,25 @@ endpoints, no fake success (ADR-006).
   Debits = credits per currency or nothing is written; user accounts
   (available / held / points) never go negative.
 - Integer minor units only; floats, zero and unsafe integers rejected.
-- Idempotency key required on every money write (ADR-009): same key +
-  same payload replays the original result; same key + different payload
-  is `IDEMPOTENCY_CONFLICT`.
+- Idempotency key required on every money write (ADR-009), scoped
+  tenant+principal+operation (SEC-17, Wave 14): same scope + same
+  payload replays the original result; same scope + different payload
+  is `IDEMPOTENCY_CONFLICT`; another tenant member reusing a key gets
+  neither a replay nor a conflict oracle. Principal is the acting
+  account, except ops/provider-on-resource work (top-up confirm,
+  escrow settle, payout settle/release, points earn) where it is the
+  resource, so cross-operator retries dedupe instead of double-paying.
 - Available vs held balances separate; escrow and payout holds move
   available → held so held money cannot be spent twice.
 - Top-up credits only after server-to-server provider confirmation with
   exact amount + currency; mismatch stays pending for reconciliation
   (`BALANCE_MISMATCH`), never credits a guessed amount.
-- Payout needs step-up verification + verified destination ownership;
-  provider failure releases the hold and leaves an honest `failed` state.
+- Payout needs step-up verification + verified destination ownership,
+  read **only** from the host-bound actor context (`stepUpVerifiedAt`,
+  fresh ≤5 min by default, and `verifiedPayoutDestinationRefs`).
+  Client-sent `stepUpVerified`/`destinationOwnershipVerified` body
+  flags are ignored (Wave9 body-trust fix). Provider failure releases
+  the hold and leaves an honest `failed` state.
 - Escrow: buyer releases, seller refunds, either disputes (funds frozen),
   ops resolves. No party can move disputed funds alone.
 - Points are a separate ledger (`PTS`), never merge into money, no
@@ -59,14 +68,31 @@ adapts its framework request, binds the actor from identity/tenancy, and
 mounts these routes. Errors: `{ error: { code, message: {bn, en} },
 requestId }`.
 
+Wired (Wave 11 Dev1, `server/money-wiring.js`): all 20 routes mounted
+with dotted RBAC gates — `tenant.wallet.read/write` self-service,
+`platform.wallet.operate` for confirm/resolve/payout-execute/freeze,
+`platform.wallet.points` for points earn. Colon permissions are
+derived from RBAC effective permissions; `wallet:provider-callback`
+is never granted to a session. Default provider is `null`
+(`pending_provider`, honest); host injects `walletDeps.provider` and
+host-bound step-up/destinations via `walletDeps.actorContext`.
+
 ## Persistence
 
 `store.ts` defines the boundary; `InMemoryWalletStore` is real working
 storage for local dev/tests, **not** production persistence.
 `migrations/0001_wallet.sql` is the PostgreSQL schema (tenant_id + RLS,
 append-only ledger triggers, idempotency uniques, active-requires-provider
-check). Implementing the Postgres store against that schema is the next
-step when the shared DB layer lands; service rules must not change.
+check), with 0002 FORCE RLS and 0003 SEC-17 idempotency scope.
+`postgres-store.ts` (`PostgresWalletStore`, Wave 15 Dev1) is the durable
+layer beside the synchronous service over the `packages/db` adapter:
+`hydrate(tenantId)` loads a tenant snapshot with SEC-17 indexes rebuilt,
+and write methods persist wallets, append-only ledger transactions,
+topups/escrows/payouts and operation keys inside `withTenant` (RLS) with
+tenant filters in SQL. It is **not** yet wired into the live service
+(host/coordinator work) and has not run against a live PostgreSQL —
+tests use the real adapter over a recording fake pool
+(`tests/postgres-store.test.ts`, 7 tests).
 
 ## Tests
 

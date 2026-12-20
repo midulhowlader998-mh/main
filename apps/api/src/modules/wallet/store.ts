@@ -23,7 +23,7 @@ export interface WalletStore {
   topups: Map<string, Topup>;
   escrows: Map<string, EscrowHold>;
   payouts: Map<string, Payout>;
-  /** idempotencyKey (tenant-scoped) -> transaction id */
+  /** SEC-17 scope JSON [tenant, principal, op, key] -> transaction id */
   idempotencyIndex: Map<string, string>;
   /** Non-ledger operations (topup/escrow/payout creation): tenant-scoped key -> record. */
   operationIndex: Map<string, { payloadHash: string; recordId: string }>;

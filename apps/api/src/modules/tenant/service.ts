@@ -1,24 +1,28 @@
 import { randomUUID } from "node:crypto";
-import { TenantError } from "./errors.js";
-import { SYSTEM_SUBDOMAINS, normalizeSlug, parseHostLabel } from "./slug.js";
+import { TenantError } from "./errors.ts";
+import { SYSTEM_SUBDOMAINS, normalizeSlug, parseHostLabel } from "./slug.ts";
 import {
   DEFAULT_TENANT_CONFIG,
+  PLATFORM_TENANT_REVIEW,
+  PLATFORM_TENANT_SUSPEND,
   ROLE_PERMISSIONS,
   ROLE_RANK,
   TENANT_KINDS,
   TENANT_TRANSITIONS,
   type HostResolution,
   type Membership,
+  type PlatformActor,
   type Tenant,
   type TenantConfig,
   type TenantContext,
   type TenantDeps,
+  type TenantInvite,
   type TenantKind,
   type TenantPermission,
   type TenantRole,
   type TenantSettings,
   type TenantStatus,
-} from "./types.js";
+} from "./types.ts";
 
 export interface CreateTenantInput {
   slug: unknown;
@@ -26,7 +30,19 @@ export interface CreateTenantInput {
   displayName: unknown;
   locale?: unknown;
   timezone?: unknown;
+  // No maxMembers: the cap comes from the owner's plan / server config
+  // (SEC-11). A client-supplied value is refused, not silently honoured.
   maxMembers?: unknown;
+}
+
+export interface TenantInviteView {
+  id: string;
+  tenantId: string;
+  accountId: string;
+  role: TenantRole;
+  status: TenantInvite["status"];
+  expiresAt: string;
+  createdAt: string;
 }
 
 export interface TenantView {
@@ -55,14 +71,39 @@ function isValidTimezone(timezone: string): boolean {
 export class TenantService {
   private readonly repo: TenantDeps["repo"];
   private readonly config: TenantConfig;
+  private readonly planLimits: TenantDeps["planLimits"];
+  private readonly accountExists: TenantDeps["accountExists"];
   private readonly now: () => Date;
   private readonly newId: () => string;
 
   constructor(deps: TenantDeps) {
     this.repo = deps.repo;
     this.config = { ...DEFAULT_TENANT_CONFIG, ...deps.config };
+    for (const field of ["defaultMaxMembers", "maxMembersCeiling",
+                         "maxTenantsPerAccount", "inviteTtlMs"] as const) {
+      const value = this.config[field];
+      if (!Number.isInteger(value) || value < 1) {
+        throw new TenantError("VALIDATION_ERROR", { field: `config.${field}` });
+      }
+    }
+    this.planLimits = deps.planLimits;
+    this.accountExists = deps.accountExists;
     this.now = deps.now ?? (() => new Date());
     this.newId = deps.newId ?? (() => randomUUID());
+  }
+
+  /** Plan/config limit, validated; an invalid plan answer fails closed. */
+  private async planLimit(
+    resolve: (() => Promise<number> | number) | undefined,
+    fallback: number,
+    ceiling: number,
+    field: string,
+  ): Promise<number> {
+    const value = resolve ? await resolve() : fallback;
+    if (!Number.isInteger(value) || value < 1 || value > ceiling) {
+      throw new TenantError("VALIDATION_ERROR", { field });
+    }
+    return value;
   }
 
   private iso(date: Date): string {
@@ -96,14 +137,34 @@ export class TenantService {
     const membership = tenant
       ? await this.repo.findMembership(tenantId, accountId)
       : undefined;
-    if (!tenant || !membership) throw new TenantError("TENANT_NOT_FOUND");
+    if (!tenant || tenant.status === "closed" || !membership) {
+      throw new TenantError("TENANT_NOT_FOUND");
+    }
     return { tenant, membership };
+  }
+
+  /** Mutations stop while suspended; only platform reactivation/close move it. */
+  private requireNotSuspended(tenant: Tenant): void {
+    if (tenant.status === "suspended") throw new TenantError("TENANT_SUSPENDED");
   }
 
   private requirePermission(membership: Membership, permission: TenantPermission): void {
     if (!ROLE_PERMISSIONS[membership.role].includes(permission)) {
       throw new TenantError("PERMISSION_DENIED", { permission });
     }
+  }
+
+  /**
+   * Membership lookup for host wiring (e.g. RBAC sync / assignment
+   * target checks). Returns null for non-members and unknown tenants
+   * alike — existence is not leaked through this either.
+   */
+  async membershipRole(tenantId: string, accountId: string): Promise<TenantRole | null> {
+    if (!tenantId || !accountId) return null;
+    const tenant = await this.repo.findTenantById(tenantId);
+    if (!tenant || tenant.status === "closed") return null;
+    const membership = await this.repo.findMembership(tenantId, accountId);
+    return membership?.role ?? null;
   }
 
   async checkSlugAvailable(rawSlug: unknown): Promise<{ slug: string; available: boolean }> {
@@ -114,6 +175,9 @@ export class TenantService {
 
   /** Creates a draft tenant; the creator becomes its owner. */
   async createTenant(ownerAccountId: string, input: CreateTenantInput): Promise<TenantView> {
+    if (typeof ownerAccountId !== "string" || ownerAccountId.trim().length === 0) {
+      throw new TenantError("VALIDATION_ERROR", { field: "accountId" });
+    }
     const slug = normalizeSlug(input.slug);
     if (typeof input.kind !== "string" || !TENANT_KINDS.includes(input.kind as TenantKind)) {
       throw new TenantError("VALIDATION_ERROR", { field: "kind" });
@@ -133,16 +197,39 @@ export class TenantService {
     if (!isValidTimezone(timezone)) {
       throw new TenantError("SETTINGS_INVALID", { field: "timezone" });
     }
-    let maxMembers = this.config.defaultMaxMembers;
     if (input.maxMembers !== undefined) {
-      if (
-        typeof input.maxMembers !== "number" ||
-        !Number.isInteger(input.maxMembers) ||
-        input.maxMembers < 1
-      ) {
-        throw new TenantError("VALIDATION_ERROR", { field: "maxMembers" });
-      }
-      maxMembers = input.maxMembers;
+      // The cap is a plan property (SEC-11); accepting a client value
+      // here was a self-declared quota. Refuse loudly instead of
+      // silently ignoring a value the caller believes took effect.
+      throw new TenantError("VALIDATION_ERROR", { field: "maxMembers" });
+    }
+    const maxMembers = await this.planLimit(
+      this.planLimits ? () => this.planLimits!.maxMembersFor(ownerAccountId) : undefined,
+      this.config.defaultMaxMembers,
+      this.config.maxMembersCeiling,
+      "plan.maxMembers",
+    );
+    // Creation quota (SEC-11): one account cannot squat slugs without
+    // bound. Counts tenants the account currently owns (non-closed).
+    const maxTenants = await this.planLimit(
+      this.planLimits?.maxTenantsFor
+        ? () => this.planLimits!.maxTenantsFor!(ownerAccountId) : undefined,
+      this.config.maxTenantsPerAccount,
+      this.config.maxMembersCeiling,
+      "plan.maxTenants",
+    );
+    const owned = await this.repo.listMembershipsForAccount(ownerAccountId);
+    let ownedCount = 0;
+    for (const membership of owned) {
+      if (membership.role !== "owner") continue;
+      const existing = await this.repo.findTenantById(membership.tenantId);
+      if (existing && existing.status !== "closed") ownedCount++;
+    }
+    if (ownedCount >= maxTenants) {
+      throw new TenantError("QUOTA_EXCEEDED", {
+        tenantCount: ownedCount,
+        maxTenants,
+      });
     }
     if (await this.repo.findTenantBySlug(slug)) {
       throw new TenantError("SUBDOMAIN_TAKEN", { slug });
@@ -203,6 +290,7 @@ export class TenantService {
   ): Promise<TenantView> {
     const { tenant, membership } = await this.requireMembership(tenantId, accountId);
     this.requirePermission(membership, permission);
+    if (to !== "closed") this.requireNotSuspended(tenant);
     if (!TENANT_TRANSITIONS[tenant.status].includes(to)) {
       throw new TenantError("INVALID_TRANSITION", { from: tenant.status, to });
     }
@@ -218,20 +306,57 @@ export class TenantService {
     return this.transition(tenantId, accountId, "pending_review", "tenant:settings");
   }
 
-  /** Activation is an ops decision in production; permission gate lives here. */
-  activate(tenantId: string, accountId: string): Promise<TenantView> {
-    return this.transition(tenantId, accountId, "active", "tenant:settings");
+  /**
+   * Platform-only transition (SEC-11). The permission is checked
+   * before the tenant is loaded, so a non-platform caller cannot even
+   * probe existence; tenant membership confers no platform power, so
+   * an owner/admin can neither activate nor un-suspend their tenant.
+   */
+  private async platformTransition(
+    tenantId: string,
+    actor: PlatformActor,
+    to: TenantStatus | "restore",
+    permission: string,
+  ): Promise<TenantView> {
+    if (
+      !actor || typeof actor.accountId !== "string" ||
+      actor.accountId.trim().length === 0 ||
+      !Array.isArray(actor.permissions) ||
+      !actor.permissions.includes(permission)
+    ) {
+      throw new TenantError("PERMISSION_DENIED", { permission });
+    }
+    const tenant = await this.repo.findTenantById(tenantId);
+    if (!tenant || tenant.status === "closed") {
+      throw new TenantError("TENANT_NOT_FOUND");
+    }
+    const target = to === "restore" ? (tenant.suspendedFrom ?? "draft") : to;
+    if (!TENANT_TRANSITIONS[tenant.status].includes(target)) {
+      throw new TenantError("INVALID_TRANSITION", { from: tenant.status, to: target });
+    }
+    if (target === "suspended") tenant.suspendedFrom = tenant.status;
+    if (tenant.status === "suspended" && target !== "closed") {
+      tenant.suspendedFrom = undefined;
+    }
+    tenant.status = target;
+    tenant.updatedAt = this.iso(this.now());
+    await this.repo.updateTenant(tenant);
+    return this.view(tenant);
+  }
+
+  /** Review approval is a platform decision, never the tenant's own. */
+  activate(tenantId: string, actor: PlatformActor): Promise<TenantView> {
+    return this.platformTransition(tenantId, actor, "active", PLATFORM_TENANT_REVIEW);
   }
 
   /** Suspension preserves all data and memberships; nothing is deleted. */
-  suspend(tenantId: string, accountId: string): Promise<TenantView> {
-    return this.transition(tenantId, accountId, "suspended", "tenant:suspend");
+  suspend(tenantId: string, actor: PlatformActor): Promise<TenantView> {
+    return this.platformTransition(tenantId, actor, "suspended", PLATFORM_TENANT_SUSPEND);
   }
 
-  async reactivate(tenantId: string, accountId: string): Promise<TenantView> {
-    const { tenant } = await this.requireMembership(tenantId, accountId);
-    const target = tenant.suspendedFrom ?? "draft";
-    return this.transition(tenantId, accountId, target, "tenant:suspend");
+  /** Only platform ops lifts a suspension — not the suspended owner. */
+  reactivate(tenantId: string, actor: PlatformActor): Promise<TenantView> {
+    return this.platformTransition(tenantId, actor, "restore", PLATFORM_TENANT_SUSPEND);
   }
 
   close(tenantId: string, accountId: string): Promise<TenantView> {
@@ -245,6 +370,7 @@ export class TenantService {
   ): Promise<TenantView> {
     const { tenant, membership } = await this.requireMembership(tenantId, accountId);
     this.requirePermission(membership, "tenant:settings");
+    this.requireNotSuspended(tenant);
     const settings = { ...tenant.settings };
     if (patch.displayName !== undefined) {
       if (
@@ -301,14 +427,36 @@ export class TenantService {
     return raw as TenantRole;
   }
 
-  async addMember(
+  private inviteView(invite: TenantInvite): TenantInviteView {
+    return {
+      id: invite.id,
+      tenantId: invite.tenantId,
+      accountId: invite.accountId,
+      role: invite.role,
+      status: invite.status,
+      expiresAt: invite.expiresAt,
+      createdAt: invite.createdAt,
+    };
+  }
+
+  /**
+   * Invite an account to join (SEC-11). This creates NO membership:
+   * the invited account must accept for itself (acceptInvite), so
+   * nobody is added to a tenant without their own consent. A fresh
+   * invite supersedes any pending invite for the same account.
+   */
+  async inviteMember(
     tenantId: string,
     actorAccountId: string,
     targetAccountId: string,
     roleRaw: unknown,
-  ): Promise<{ accountId: string; role: TenantRole }> {
+  ): Promise<TenantInviteView> {
+    if (typeof targetAccountId !== "string" || targetAccountId.trim().length === 0) {
+      throw new TenantError("VALIDATION_ERROR", { field: "accountId" });
+    }
     const { tenant, membership: actor } = await this.requireMembership(tenantId, actorAccountId);
     this.requirePermission(actor, "tenant:members:manage");
+    this.requireNotSuspended(tenant);
     const role = this.assertRole(roleRaw);
     if (ROLE_RANK[role] > ROLE_RANK[actor.role]) {
       throw new TenantError("ESCALATION_BLOCKED", { role });
@@ -316,23 +464,139 @@ export class TenantService {
     if (await this.repo.findMembership(tenantId, targetAccountId)) {
       throw new TenantError("MEMBER_DUPLICATE", { accountId: targetAccountId });
     }
+    if (this.accountExists && !(await this.accountExists(targetAccountId))) {
+      throw new TenantError("MEMBER_NOT_FOUND", { accountId: targetAccountId });
+    }
     const members = await this.repo.listMemberships(tenantId);
+    const invites = await this.repo.listInvites(tenantId);
+    const now = this.now();
+    const livePending = invites.filter(
+      (i) => i.status === "pending" && new Date(i.expiresAt) > now &&
+        i.accountId !== targetAccountId,
+    );
+    if (members.length + livePending.length >= tenant.maxMembers) {
+      throw new TenantError("QUOTA_EXCEEDED", {
+        memberCount: members.length,
+        maxMembers: tenant.maxMembers,
+      });
+    }
+    for (const stale of invites) {
+      if (stale.accountId === targetAccountId && stale.status === "pending") {
+        stale.status = "revoked";
+        stale.respondedAt = this.iso(now);
+        await this.repo.updateInvite(stale);
+      }
+    }
+    const invite: TenantInvite = {
+      id: this.newId(),
+      tenantId,
+      accountId: targetAccountId,
+      role,
+      invitedByAccountId: actorAccountId,
+      status: "pending",
+      createdAt: this.iso(now),
+      expiresAt: this.iso(new Date(now.getTime() + this.config.inviteTtlMs)),
+      respondedAt: undefined,
+    };
+    await this.repo.insertInvite(invite);
+    return this.inviteView(invite);
+  }
+
+  /** Pending invites, for members who manage membership. */
+  async listInvites(tenantId: string, accountId: string): Promise<TenantInviteView[]> {
+    const { membership } = await this.requireMembership(tenantId, accountId);
+    this.requirePermission(membership, "tenant:members:manage");
+    const now = this.now();
+    return (await this.repo.listInvites(tenantId))
+      .filter((i) => i.status === "pending" && new Date(i.expiresAt) > now)
+      .map((i) => this.inviteView(i));
+  }
+
+  /**
+   * Accept an invite. Only the invited account, authenticated as
+   * itself, can do this; anyone else sees INVITE_NOT_FOUND. Quota,
+   * tenant status and the inviter's current standing are re-checked
+   * at accept time, so a stale invite cannot smuggle in a role the
+   * inviter no longer holds the rank to grant.
+   */
+  async acceptInvite(
+    inviteId: string,
+    accountId: string,
+  ): Promise<{ accountId: string; role: TenantRole; tenantId: string }> {
+    const invite = await this.repo.findInviteById(inviteId);
+    if (!invite || invite.accountId !== accountId) {
+      throw new TenantError("INVITE_NOT_FOUND");
+    }
+    const now = this.now();
+    if (invite.status !== "pending" || new Date(invite.expiresAt) <= now) {
+      throw new TenantError("INVITE_INVALID");
+    }
+    const tenant = await this.repo.findTenantById(invite.tenantId);
+    if (!tenant || tenant.status === "closed") throw new TenantError("INVITE_INVALID");
+    this.requireNotSuspended(tenant);
+    if (await this.repo.findMembership(invite.tenantId, accountId)) {
+      throw new TenantError("MEMBER_DUPLICATE", { accountId });
+    }
+    const inviter = await this.repo.findMembership(
+      invite.tenantId, invite.invitedByAccountId);
+    if (
+      !inviter ||
+      !ROLE_PERMISSIONS[inviter.role].includes("tenant:members:manage") ||
+      ROLE_RANK[invite.role] > ROLE_RANK[inviter.role]
+    ) {
+      throw new TenantError("INVITE_INVALID");
+    }
+    const members = await this.repo.listMemberships(invite.tenantId);
     if (members.length >= tenant.maxMembers) {
       throw new TenantError("QUOTA_EXCEEDED", {
         memberCount: members.length,
         maxMembers: tenant.maxMembers,
       });
     }
-    const now = this.now();
     await this.repo.insertMembership({
       id: this.newId(),
-      tenantId,
-      accountId: targetAccountId,
-      role,
+      tenantId: invite.tenantId,
+      accountId,
+      role: invite.role,
       createdAt: this.iso(now),
       updatedAt: this.iso(now),
     });
-    return { accountId: targetAccountId, role };
+    invite.status = "accepted";
+    invite.respondedAt = this.iso(now);
+    await this.repo.updateInvite(invite);
+    return { accountId, role: invite.role, tenantId: invite.tenantId };
+  }
+
+  /** Decline an invite addressed to you. */
+  async declineInvite(inviteId: string, accountId: string): Promise<{ declined: true }> {
+    const invite = await this.repo.findInviteById(inviteId);
+    if (!invite || invite.accountId !== accountId) {
+      throw new TenantError("INVITE_NOT_FOUND");
+    }
+    if (invite.status !== "pending") throw new TenantError("INVITE_INVALID");
+    invite.status = "declined";
+    invite.respondedAt = this.iso(this.now());
+    await this.repo.updateInvite(invite);
+    return { declined: true };
+  }
+
+  /** Revoke a pending invite (membership managers only). */
+  async revokeInvite(
+    tenantId: string,
+    actorAccountId: string,
+    inviteId: string,
+  ): Promise<{ revoked: true }> {
+    const { membership: actor } = await this.requireMembership(tenantId, actorAccountId);
+    this.requirePermission(actor, "tenant:members:manage");
+    const invite = await this.repo.findInviteById(inviteId);
+    if (!invite || invite.tenantId !== tenantId) {
+      throw new TenantError("INVITE_NOT_FOUND");
+    }
+    if (invite.status !== "pending") throw new TenantError("INVITE_INVALID");
+    invite.status = "revoked";
+    invite.respondedAt = this.iso(this.now());
+    await this.repo.updateInvite(invite);
+    return { revoked: true };
   }
 
   async changeRole(
@@ -341,8 +605,9 @@ export class TenantService {
     targetAccountId: string,
     roleRaw: unknown,
   ): Promise<{ accountId: string; role: TenantRole }> {
-    const { membership: actor } = await this.requireMembership(tenantId, actorAccountId);
+    const { tenant, membership: actor } = await this.requireMembership(tenantId, actorAccountId);
     this.requirePermission(actor, "tenant:roles:manage");
+    this.requireNotSuspended(tenant);
     const role = this.assertRole(roleRaw);
     // Nobody raises their own access, and nobody grants above their own rank.
     if (actorAccountId === targetAccountId) {
@@ -373,9 +638,12 @@ export class TenantService {
     actorAccountId: string,
     targetAccountId: string,
   ): Promise<{ removed: true }> {
-    const { membership: actor } = await this.requireMembership(tenantId, actorAccountId);
+    const { tenant, membership: actor } = await this.requireMembership(tenantId, actorAccountId);
     const isSelf = actorAccountId === targetAccountId;
-    if (!isSelf) this.requirePermission(actor, "tenant:members:manage");
+    if (!isSelf) {
+      this.requirePermission(actor, "tenant:members:manage");
+      this.requireNotSuspended(tenant);
+    }
     const target = await this.repo.findMembership(tenantId, targetAccountId);
     if (!target) throw new TenantError("MEMBER_NOT_FOUND");
     if (!isSelf && ROLE_RANK[target.role] > ROLE_RANK[actor.role]) {

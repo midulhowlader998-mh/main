@@ -63,15 +63,17 @@ export type TenantPermission =
   | "tenant:members:manage"
   | "tenant:roles:manage"
   | "tenant:export"
-  | "tenant:suspend"
   | "tenant:close";
+// Deliberately no "tenant:suspend": suspension and review activation are
+// platform decisions (SEC-11), never a tenant role's own power. See
+// PlatformActor below.
 
 /** Least privilege: each role holds only what its work needs. */
 export const ROLE_PERMISSIONS: Record<TenantRole, readonly TenantPermission[]> = {
   owner: [
     "tenant:read", "tenant:settings", "tenant:members:read",
     "tenant:members:manage", "tenant:roles:manage", "tenant:export",
-    "tenant:suspend", "tenant:close",
+    "tenant:close",
   ],
   admin: [
     "tenant:read", "tenant:settings", "tenant:members:read",
@@ -112,6 +114,45 @@ export interface Membership {
   updatedAt: string;
 }
 
+/**
+ * A pending invitation to join a tenant (SEC-11). Nobody becomes a
+ * member by being named: the invited account itself must accept while
+ * authenticated as that account. Invites expire and can be declined or
+ * revoked; accepting re-validates quota, tenant status and the
+ * inviter's current rank, so a stale invite grants nothing.
+ */
+export type TenantInviteStatus = "pending" | "accepted" | "declined" | "revoked";
+
+export interface TenantInvite {
+  id: string;
+  tenantId: string;
+  /** The only account that may accept this invite. */
+  accountId: string;
+  role: TenantRole;
+  invitedByAccountId: string;
+  status: TenantInviteStatus;
+  createdAt: string;
+  expiresAt: string;
+  respondedAt: string | undefined;
+}
+
+/**
+ * Platform (ops) actor for review activation and suspension (SEC-11).
+ * The host builds this from the authenticated session + RBAC platform
+ * grants — permissions must never come from a request body or header.
+ * A tenant owner/admin holds no platform permission by virtue of
+ * owning a tenant, so they cannot activate or un-suspend themselves.
+ */
+export interface PlatformActor {
+  accountId: string;
+  permissions: readonly string[];
+}
+
+/** Platform permission that approves a tenant under review. */
+export const PLATFORM_TENANT_REVIEW = "platform.tenant.review";
+/** Platform permission that suspends / reactivates a tenant. */
+export const PLATFORM_TENANT_SUSPEND = "platform.tenant.suspend";
+
 /** Resolved request context; permissions are re-derived on every switch. */
 export interface TenantContext {
   tenantId: string;
@@ -137,22 +178,55 @@ export interface TenantRepository {
   findMembership(tenantId: string, accountId: string): Promise<Membership | undefined>;
   listMemberships(tenantId: string): Promise<Membership[]>;
   listMembershipsForAccount(accountId: string): Promise<Membership[]>;
+
+  insertInvite(invite: TenantInvite): Promise<void>;
+  updateInvite(invite: TenantInvite): Promise<void>;
+  findInviteById(id: string): Promise<TenantInvite | undefined>;
+  listInvites(tenantId: string): Promise<TenantInvite[]>;
 }
 
 export interface TenantConfig {
   /** Root domain tenants live under, e.g. "example.com" -> slug.example.com. */
   rootDomain: string;
+  /** Member cap when no plan resolver is injected (server-side, SEC-11). */
   defaultMaxMembers: number;
+  /** Sanity ceiling no plan answer may exceed. */
+  maxMembersCeiling: number;
+  /** Tenants one account may own at once when no plan resolver answers. */
+  maxTenantsPerAccount: number;
+  /** How long a membership invite stays acceptable. */
+  inviteTtlMs: number;
 }
 
 export const DEFAULT_TENANT_CONFIG: TenantConfig = {
   rootDomain: "localhost",
   defaultMaxMembers: 100,
+  maxMembersCeiling: 1_000_000,
+  maxTenantsPerAccount: 5,
+  inviteTtlMs: 7 * 24 * 60 * 60 * 1000,
 };
+
+/**
+ * Plan limits port (billing owns plans; SEC-11). When injected, the
+ * member cap and the per-account tenant quota come from the owner's
+ * plan — never from client input. An invalid plan answer fails closed.
+ */
+export interface TenantPlanLimits {
+  maxMembersFor(ownerAccountId: string): Promise<number> | number;
+  maxTenantsFor?(ownerAccountId: string): Promise<number> | number;
+}
 
 export interface TenantDeps {
   repo: TenantRepository;
   config?: Partial<TenantConfig>;
+  planLimits?: TenantPlanLimits;
+  /**
+   * Identity existence check for invite targets. When injected, an
+   * invite to a nonexistent/closed account is refused; the host wires
+   * this to the identity module. Without it the invite can still only
+   * be accepted by an authenticated session for that exact account id.
+   */
+  accountExists?: (accountId: string) => Promise<boolean> | boolean;
   now?: () => Date;
   newId?: () => string;
 }
