@@ -1,0 +1,9 @@
+{
+  "description": "Learning module (courses, lessons, enrollment, progress, quizzes, certificates, paths, SRS). Zero runtime dependencies; tests use the Node built-in runner.",
+  "name": "@main/learning-module",
+  "private": true,
+  "scripts": {
+    "test": "node --test \"tests/*.test.ts\""
+  },
+  "type": "module"
+}
