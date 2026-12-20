@@ -18,6 +18,7 @@ import {
   type TenantContext,
   type TenantDeps,
   type TenantInvite,
+  type TenantInviteSource,
   type TenantKind,
   type TenantPermission,
   type TenantRole,
@@ -36,10 +37,22 @@ export interface CreateTenantInput {
   maxMembers?: unknown;
 }
 
+/**
+ * Owner-facing invite row (SEC-37). Account-addressed invites carry
+ * the accountId the inviter themselves named. Identifier-addressed
+ * invites NEVER carry an accountId — only the identifier the inviter
+ * typed — and the row exists with this exact shape whether or not
+ * any account matched, so the list cannot confirm existence,
+ * verification, membership, or an account id. `identifier: null`
+ * marks a pre-SEC-37 row whose addressing is unknown (anonymized
+ * fail-closed until it expires; still revocable by id).
+ */
 export interface TenantInviteView {
   id: string;
   tenantId: string;
-  accountId: string;
+  source: TenantInviteSource;
+  accountId?: string;
+  identifier?: string | null;
   role: TenantRole;
   status: TenantInvite["status"];
   expiresAt: string;
@@ -458,11 +471,44 @@ export class TenantService {
     return raw as TenantRole;
   }
 
+  /**
+   * Sentinel account id for blind identifier invites (SEC-37). The
+   * prefix can never be an identity account id the host resolves, the
+   * suffix is unguessable, and accept/decline/my-invites refuse blind
+   * rows explicitly as well — a blind row delivers nothing to anyone.
+   */
+  private static readonly BLIND_ACCOUNT_PREFIX = "blind-invite:";
+
+  private isBlind(invite: TenantInvite): boolean {
+    return invite.blind === true ||
+      invite.accountId.startsWith(TenantService.BLIND_ACCOUNT_PREFIX);
+  }
+
+  private blindAccountId(): string {
+    return `${TenantService.BLIND_ACCOUNT_PREFIX}${randomUUID()}`;
+  }
+
   private inviteView(invite: TenantInvite): TenantInviteView {
+    if (invite.source === "account") {
+      return {
+        id: invite.id,
+        tenantId: invite.tenantId,
+        source: "account",
+        accountId: invite.accountId,
+        role: invite.role,
+        status: invite.status,
+        expiresAt: invite.expiresAt,
+        createdAt: invite.createdAt,
+      };
+    }
+    // Identifier-addressed (or pre-SEC-37 unknown addressing): the
+    // account id is withheld even when a real account matched. The
+    // blind flag is withheld too — it IS the existence answer.
     return {
       id: invite.id,
       tenantId: invite.tenantId,
-      accountId: invite.accountId,
+      source: "identifier",
+      identifier: invite.identifier ?? null,
       role: invite.role,
       status: invite.status,
       expiresAt: invite.expiresAt,
@@ -483,7 +529,8 @@ export class TenantService {
     roleRaw: unknown,
   ): Promise<TenantInviteView> {
     this.killSwitch.assertEnabled("membership");
-    if (typeof targetAccountId !== "string" || targetAccountId.trim().length === 0) {
+    if (typeof targetAccountId !== "string" || targetAccountId.trim().length === 0 ||
+        targetAccountId.startsWith(TenantService.BLIND_ACCOUNT_PREFIX)) {
       throw new TenantError("VALIDATION_ERROR", { field: "accountId" });
     }
     const { tenant, membership: actor } = await this.requireMembership(tenantId, actorAccountId);
@@ -502,9 +549,17 @@ export class TenantService {
     const members = await this.repo.listMemberships(tenantId);
     const invites = await this.repo.listInvites(tenantId);
     const now = this.now();
+    // Quota counts every live pending row that will still be pending
+    // after this invite. A superseded account-addressed row is
+    // revoked below, so it frees its slot; a superseded
+    // identifier-addressed row is NOT revoked (SEC-37: its anonymized
+    // entry must stay in the owner's list, or inviting a known
+    // account id would reveal that the identifier belonged to it) —
+    // it converts to a blind row and keeps its slot, exactly like
+    // the blind row a nonexistent identifier leaves behind.
     const livePending = invites.filter(
       (i) => i.status === "pending" && new Date(i.expiresAt) > now &&
-        i.accountId !== targetAccountId,
+        !(i.accountId === targetAccountId && i.source === "account"),
     );
     if (members.length + livePending.length >= tenant.maxMembers) {
       throw new TenantError("QUOTA_EXCEEDED", {
@@ -520,8 +575,22 @@ export class TenantService {
         new Date(i.expiresAt) > now);
     for (const stale of invites) {
       if (stale.accountId === targetAccountId && stale.status === "pending") {
-        stale.status = "revoked";
-        stale.respondedAt = this.iso(now);
+        if (stale.source === "account") {
+          stale.status = "revoked";
+          stale.respondedAt = this.iso(now);
+        } else {
+          // Identifier-addressed (or pre-SEC-37): detach it from the
+          // account and leave the anonymized entry standing as a
+          // blind row with its original label/role/expiry. The
+          // invitee's live invite is now the account-addressed one
+          // inserted below; the owner list gains that entry and
+          // loses nothing — identical to the ghost-identifier case.
+          stale.accountId = this.blindAccountId();
+          stale.source = "identifier";
+          stale.blind = true;
+          stale.status = "pending";
+          stale.respondedAt = undefined;
+        }
         await this.repo.updateInvite(stale);
       }
     }
@@ -535,6 +604,9 @@ export class TenantService {
       createdAt: this.iso(now),
       expiresAt: this.iso(new Date(now.getTime() + this.config.inviteTtlMs)),
       respondedAt: undefined,
+      source: "account",
+      identifier: undefined,
+      blind: false,
     };
     await this.repo.insertInvite(invite);
     // Wave 27: notify after the invite exists, never before. The
@@ -555,7 +627,12 @@ export class TenantService {
     return this.inviteView(invite);
   }
 
-  /** Pending invites, for members who manage membership. */
+  /**
+   * Pending invites, for members who manage membership. Identifier-
+   * addressed rows are anonymized (SEC-37, see TenantInviteView):
+   * one entry per identifier the inviter addressed, revocable by id,
+   * with no account id and no hint whether anyone matched.
+   */
   async listInvites(tenantId: string, accountId: string): Promise<TenantInviteView[]> {
     const { membership } = await this.requireMembership(tenantId, accountId);
     this.requirePermission(membership, "tenant:members:manage");
@@ -581,7 +658,7 @@ export class TenantService {
     }
     const now = this.now();
     const mine = (await this.repo.listInvitesForAccount(accountId))
-      .filter((i) => i.accountId === accountId &&
+      .filter((i) => i.accountId === accountId && !this.isBlind(i) &&
         i.status === "pending" && new Date(i.expiresAt) > now)
       .sort((a, b) => a.expiresAt.localeCompare(b.expiresAt) ||
         a.id.localeCompare(b.id))
@@ -619,6 +696,33 @@ export class TenantService {
    * bounded by the server rate-limit bucket for this route.
    * Without a host resolver this fails closed as unavailable rather
    * than pretending an invite was sent.
+   *
+   * SEC-37: the uniform answer was not enough — the owner's invite
+   * list used to show the real invite (with account id) for a
+   * verified target and nothing for a ghost, which is the same
+   * oracle one request later. So every actor-valid attempt now
+   * leaves exactly one identifier-addressed row, shown anonymized
+   * (identifier as typed, role, expiry; never an account id):
+   *   - deliverable (verified, not a member, quota allows, no other
+   *     live invite for that account): the row IS the real invite;
+   *     the invitee finds it in "my invites" and is notified.
+   *   - otherwise (missing / unverified / already a member / at cap
+   *     / account closed since resolution / a live invite for the
+   *     resolved account already exists under another address): the
+   *     row is blind — sentinel account id, delivers nothing, never
+   *     notified, never acceptable.
+   * Both count one pending-quota slot and expire on the same TTL,
+   * and the owner manages either the same way: revoke by the row id
+   * in their list. Re-inviting the same identifier replaces its row
+   * (role/expiry refresh, duplicate-notification guard preserved).
+   * A blind row never becomes deliverable later (member removed,
+   * cap freed, account verified): the owner re-invites, which is
+   * also what a ghost identifier requires — no observable difference.
+   * Honest limit: response TIMING still differs (resolution,
+   * membership/quota checks and the notification hook run only on
+   * the deliverable path); this closes the deterministic list
+   * oracle, not a statistical timing channel. The route rate limit
+   * bounds probing speed either way.
    */
   async inviteByIdentifier(
     tenantId: string,
@@ -650,17 +754,91 @@ export class TenantService {
       throw new TenantError("MODULE_DISABLED", { reason: "invite-lookup-unavailable" });
     }
     const targetAccountId = await this.resolveInviteTarget({ kind, value });
-    if (targetAccountId) {
-      try {
-        await this.inviteMember(tenantId, actorAccountId, targetAccountId, role);
-      } catch (err) {
-        // Target-dependent outcomes stay invisible: already a member,
-        // account closed since resolution, or tenant at cap must look
-        // exactly like "no such account" from the outside.
-        const code = err instanceof TenantError ? err.code : "";
-        if (code !== "MEMBER_DUPLICATE" && code !== "MEMBER_NOT_FOUND" &&
-            code !== "QUOTA_EXCEEDED") throw err;
+    // The label is the inviter's own input, normalized the same way
+    // resolution saw it; showing it back leaks nothing (SEC-37).
+    const label = kind === "email" ? value : `@${value}`;
+    const now = this.now();
+    const invites = await this.repo.listInvites(tenantId);
+    // This identifier's previous row, if any: replaced below in
+    // every case, so re-inviting refreshes one entry, never stacks.
+    const sameLabel = invites.filter(
+      (i) => i.source !== "account" && i.identifier === label &&
+        i.status === "pending");
+    const previousLive = sameLabel.find(
+      (i) => !this.isBlind(i) && new Date(i.expiresAt) > now);
+    // Deliverable only when a real invite may be created. Every
+    // target-dependent "no" folds into the blind row instead of an
+    // error or a missing list entry.
+    let deliverable = false;
+    if (targetAccountId &&
+        !targetAccountId.startsWith(TenantService.BLIND_ACCOUNT_PREFIX)) {
+      const isMember = await this.repo.findMembership(tenantId, targetAccountId);
+      const exists = !this.accountExists ||
+        await this.accountExists(targetAccountId);
+      // A live invite for this account under another address (email
+      // vs handle, or account-addressed) already stands: replacing
+      // or mutating it would collapse two list entries into one and
+      // reveal the addresses belong to the same account. The new
+      // row is blind instead; the standing invite keeps its role.
+      const otherLive = invites.some(
+        (i) => i.accountId === targetAccountId && i.status === "pending" &&
+          new Date(i.expiresAt) > now && !sameLabel.includes(i));
+      const members = await this.repo.listMemberships(tenantId);
+      const livePending = invites.filter(
+        (i) => i.status === "pending" && new Date(i.expiresAt) > now &&
+          !sameLabel.includes(i));
+      deliverable = !isMember && exists && !otherLive &&
+        members.length + livePending.length < tenant.maxMembers;
+    }
+    for (const stale of sameLabel) {
+      stale.status = "revoked";
+      stale.respondedAt = this.iso(now);
+      await this.repo.updateInvite(stale);
+    }
+    if (deliverable && targetAccountId) {
+      // Expired pendings for the account (invisible in every list)
+      // must clear the one-pending index before the insert.
+      for (const stale of invites) {
+        if (stale.accountId === targetAccountId &&
+            stale.status === "pending" && !sameLabel.includes(stale)) {
+          stale.status = "revoked";
+          stale.respondedAt = this.iso(now);
+          await this.repo.updateInvite(stale);
+        }
       }
+    }
+    const invite: TenantInvite = {
+      id: this.newId(),
+      tenantId,
+      accountId: deliverable && targetAccountId
+        ? targetAccountId : this.blindAccountId(),
+      role,
+      invitedByAccountId: actorAccountId,
+      status: "pending",
+      createdAt: this.iso(now),
+      expiresAt: this.iso(new Date(now.getTime() + this.config.inviteTtlMs)),
+      respondedAt: undefined,
+      source: "identifier",
+      identifier: label,
+      blind: !deliverable,
+    };
+    await this.repo.insertInvite(invite);
+    if (deliverable) {
+      // Notify after the invite exists, never before (Wave 27);
+      // blind rows never notify — nobody exists to notify, and the
+      // hook firing would be observable only through its absence.
+      await this.onInviteCreated?.({
+        invite: structuredClone(invite),
+        tenant: {
+          id: tenant.id,
+          slug: tenant.slug,
+          displayName: tenant.settings.displayName,
+          locale: tenant.settings.locale,
+        },
+        previousLiveInvite: previousLive
+          ? { id: previousLive.id, role: previousLive.role }
+          : null,
+      });
     }
     return { inviteSent: true };
   }
@@ -677,7 +855,7 @@ export class TenantService {
     accountId: string,
   ): Promise<{ accountId: string; role: TenantRole; tenantId: string }> {
     const invite = await this.repo.findInviteById(inviteId);
-    if (!invite || invite.accountId !== accountId) {
+    if (!invite || this.isBlind(invite) || invite.accountId !== accountId) {
     this.killSwitch.assertEnabled("membership");
       throw new TenantError("INVITE_NOT_FOUND");
     }
@@ -721,16 +899,33 @@ export class TenantService {
     return { accountId, role: invite.role, tenantId: invite.tenantId };
   }
 
-  /** Decline an invite addressed to you. */
+  /**
+   * Decline an invite addressed to you. An identifier-addressed
+   * invite converts to a blind row instead of "declined" (SEC-37):
+   * if the owner's anonymized entry vanished on decline, its
+   * disappearance would prove the account exists. The entry stands
+   * until expiry or owner revoke, exactly like a ghost identifier's;
+   * it is detached from the declining account, so it leaves their
+   * "my invites" and can never be accepted. Re-inviting the same
+   * identifier replaces it with a fresh deliverable invite.
+   */
   async declineInvite(inviteId: string, accountId: string): Promise<{ declined: true }> {
     const invite = await this.repo.findInviteById(inviteId);
-    if (!invite || invite.accountId !== accountId) {
+    if (!invite || this.isBlind(invite) || invite.accountId !== accountId) {
     this.killSwitch.assertEnabled("membership");
       throw new TenantError("INVITE_NOT_FOUND");
     }
     if (invite.status !== "pending") throw new TenantError("INVITE_INVALID");
-    invite.status = "declined";
-    invite.respondedAt = this.iso(this.now());
+    if (invite.source === "account") {
+      invite.status = "declined";
+      invite.respondedAt = this.iso(this.now());
+    } else {
+      invite.accountId = this.blindAccountId();
+      invite.source = "identifier";
+      invite.blind = true;
+      invite.status = "pending";
+      invite.respondedAt = undefined;
+    }
     await this.repo.updateInvite(invite);
     return { declined: true };
   }

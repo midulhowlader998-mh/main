@@ -191,7 +191,10 @@ export function tenantRoutes(service: TenantService): TenantRoute[] {
       // requests — existing, already-member and nonexistent targets
       // are indistinguishable, and no account/invite id is returned,
       // so this is not an existence oracle. The invited account
-      // finds the invite via GET /tenants/my-invites.
+      // finds the invite via GET /tenants/my-invites. SEC-37: the
+      // owner's GET /:id/invites likewise shows one anonymized
+      // entry (identifier as typed, no accountId) in every case,
+      // revocable by that entry's id via DELETE /:id/invites/:id.
       method: "POST",
       path: "/api/v1/tenants/:id/members/invite",
       permission: "authenticated",

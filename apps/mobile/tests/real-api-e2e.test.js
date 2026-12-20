@@ -43,8 +43,11 @@ import {
 } from "../src/tenant-members.js";
 import { checkSession } from "../src/session.js";
 import {
-  notificationsScreen, screenForRoute,
+  notificationsScreen, opsSummaryScreen, screenForRoute,
 } from "../src/screens.js";
+import {
+  OPS_SUMMARY_UNKNOWN, loadOpsSummary, opsSummaryCounts,
+} from "../src/ops-summary.js";
 
 /** Minimal platform-jar stand-in: stores Set-Cookie, sends Cookie. */
 function cookieJarFetch() {
@@ -928,14 +931,28 @@ test("real API: invite by email/handle uniform + notification->my-invites path",
       === JSON.stringify(outcomes[0])));
     assert.deepEqual(outcomes[0][0], { inviteSent: true });
 
-    // Server truth on re-read: exactly one pending invite (the
-    // invitee, superseded once); the nonexistent and
-    // already-member targets created nothing.
+    // Server truth on re-read (SEC-37 shape): every identifier
+    // attempt leaves exactly one anonymized row carrying only the
+    // typed identifier — deliverable, already-member, unverified
+    // and nonexistent targets are indistinguishable in the list,
+    // and no row carries an accountId. 7 attempts, 7 distinct
+    // labels, 7 rows with identical key sets.
     owner = (await loadOwner(owner, true)).state;
     assert.equal(owner.invitesStale, false);
-    assert.equal(owner.invites.length, 1);
-    assert.equal(owner.invites[0].accountId, inviteeId);
-    assert.equal(owner.invites[0].status, "pending");
+    assert.equal(owner.invites.length, 7);
+    assert.deepEqual(owner.invites.map((i) => i.identifier).sort(), [
+      "@ident_invitee", "@ident_stranger", "@no_such_handle",
+      "ident_invitee@example.com", "ident_owner@example.com",
+      "ident_stranger@example.com", "nobody-here@example.com",
+    ]);
+    for (const row of owner.invites) {
+      assert.equal(row.source, "identifier");
+      assert.equal(row.accountId, null);
+      assert.equal(row.anonymized, true);
+      assert.equal(row.status, "pending");
+      assert.deepEqual(Object.keys(row).sort(),
+        Object.keys(owner.invites[0]).sort());
+    }
     assert.equal(owner.members.length, 1);
 
     assert.deepEqual((await loadMyTenantInvites(
@@ -975,7 +992,11 @@ test("real API: invite by email/handle uniform + notification->my-invites path",
     const myList = await loadMyTenantInvites(inviteeApi, MEMBERS_UNKNOWN);
     assert.equal(myList.error, null, JSON.stringify(myList.error));
     assert.equal(myList.state.myInvites.length, 1);
-    assert.equal(myList.state.myInvites[0].id, owner.invites[0].id);
+    // The deliverable row is the email-addressed one; the owner
+    // list itself never said so (SEC-37) — only the invitee's own
+    // list names the tenant.
+    assert.equal(myList.state.myInvites[0].id, owner.invites.find(
+      (i) => i.identifier === "ident_invitee@example.com").id);
     assert.equal(myList.state.myInvites[0].tenantName,
       "Mobile Ident School");
     const accepted = await acceptMyTenantInvite(inviteeApi,
@@ -1005,6 +1026,88 @@ test("real API: invite by email/handle uniform + notification->my-invites path",
       JSON.stringify(refused.error));
     assert.equal(refused.error?.code, "PERMISSION_DENIED");
     assert.equal(refused.state.notice, null);
+  } finally {
+    await app.close();
+  }
+});
+
+test("real API: ops summary behind platform gate (readiness + module state)", async () => {
+  const app = await createWiredApp({ loadModuleCode: false, rateLimit: false });
+  const { port } = await app.start(0);
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const opsApi = createMobileApiClient({
+      base, dev: true, fetchImpl: cookieJarFetch() });
+    const memberApi = createMobileApiClient({
+      base, dev: true, fetchImpl: cookieJarFetch() });
+    for (const [api, handle] of [[opsApi, "ops_sum_ops"],
+        [memberApi, "ops_sum_member"]]) {
+      const reg = await submitRegistration(api, TERMS_UNKNOWN, {
+        email: `${handle}@example.com`, displayName: handle, handle,
+        password: PASSWORD, dateOfBirth: "2000-01-15",
+        termsAccepted: true, locale: "bn",
+      });
+      assert.equal(reg.error, null, JSON.stringify(reg.error));
+    }
+    const opsLogin = await opsApi.login(
+      { email: "ops_sum_ops@example.com", password: PASSWORD });
+    await memberApi.login(
+      { email: "ops_sum_member@example.com", password: PASSWORD });
+    // Host-bootstrap fixture, as in the Wave 24 ops test: platform
+    // super-admin is granted by the host only, never over HTTP.
+    app.services.rbac.bootstrapPlatformSuperAdmin(opsLogin.accountId,
+      { by: "host", reason: "wave28 mobile ops summary e2e" });
+
+    // Member: model gate forbids and shows nothing; even a raw
+    // client read gets only the public shape from the server
+    // (SEC-19) — pass/fail flags and counts, no detail, no names.
+    const memberSummary = await loadOpsSummary(
+      memberApi, OPS_SUMMARY_UNKNOWN);
+    assert.equal(memberSummary.state.phase, "forbidden");
+    assert.equal(memberSummary.state.readiness, null);
+    assert.equal(memberSummary.state.modules, null);
+    const publicReady = await memberApi.opsReadiness();
+    assert.equal(publicReady.detailLevel, "public");
+    assert.ok(publicReady.checks.every(
+      (c) => Object.keys(c.detail).length === 0));
+    const publicModules = await memberApi.modules();
+    assert.equal(publicModules.summary.detailLevel, "public");
+    assert.equal(publicModules.summary.wiredNames, null);
+    assert.equal(publicModules.total, 39);
+
+    // Ops: full detail. This in-memory boot is honestly NOT ready
+    // (persistence gate fails; placeholder terms too) — the model
+    // must say so and name the failing gates, never green-wash.
+    const loaded = await loadOpsSummary(opsApi, OPS_SUMMARY_UNKNOWN);
+    assert.equal(loaded.state.phase, "ready",
+      JSON.stringify(loaded.state.error));
+    assert.equal(loaded.state.readiness.detailLevel, "ops");
+    assert.equal(loaded.state.readiness.ready, false);
+    const counts = opsSummaryCounts(loaded.state);
+    assert.ok(counts.failedChecks.includes("persistence"),
+      JSON.stringify(counts.failedChecks));
+    assert.equal(counts.checksOk + counts.failedChecks.length,
+      counts.checksTotal);
+    assert.equal(counts.modules.reportedTotal, 39);
+    assert.equal(counts.modules.catalogTotal, 39);
+    assert.equal(counts.modules.wired.length
+      + counts.modules.notWired.length
+      + counts.modules.loadFailed.length
+      + counts.modules.notReported.length, 39);
+    assert.deepEqual(counts.modules.unknownNames, []);
+    assert.ok(counts.modules.wired.includes("identity"));
+    assert.ok(counts.modules.wired.includes("tenant"));
+    assert.equal(loaded.state.modules.summary.detailLevel, "ops");
+    assert.ok(loaded.state.modules.summary.wiredNames.includes("identity"));
+    assert.equal(loaded.state.modules.summary.discovered, 39);
+
+    const screen = opsSummaryScreen({ locale: "bn",
+      session: { status: "signedIn", accountId: opsLogin.accountId },
+      opsSummaryState: loaded.state });
+    assert.equal(screen.header.toggle.id, "language-toggle");
+    assert.equal(screen.readiness.ready, false);
+    assert.match(screen.readiness.readyLabel, /প্রস্তুত নয়/);
+    assert.ok(screen.readiness.failedChecks.includes("persistence"));
   } finally {
     await app.close();
   }

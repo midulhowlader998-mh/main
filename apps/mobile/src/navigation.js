@@ -46,6 +46,9 @@ export const ROUTES = Object.freeze({
   // Platform kill-switch: signed-in only here; the screen/model
   // additionally require platform.audit.read before any state shows.
   "kill-switch": Object.freeze({ authRequired: true, tab: "profile" }),
+  // Ops summary (Wave 28): signed-in only here; the screen/model
+  // additionally require platform.audit.read before any state shows.
+  "ops-summary": Object.freeze({ authRequired: true, tab: "profile" }),
   "terms": Object.freeze({ authRequired: false, tab: "settings" }),
   // Second login step: no session exists yet, so it cannot be
   // auth-required; the screen itself shows an honest no-challenge

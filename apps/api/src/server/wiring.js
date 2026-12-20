@@ -563,7 +563,10 @@ export async function createWiredApp({
       : {}),
     ...identityDeps,
   });
-  // Wave 27: invite -> in-app notification. The notifications
+  // Wave 27: invite -> in-app notification. SEC-37: blind
+  // identifier invites (ghost/unverified/member/at-cap) never reach
+  // this hook, so a notification exists only for a deliverable
+  // invite and its absence tells the inviter nothing. The notifications
   // service is built later by registerCommsModules, so the hook
   // closes over a holder filled before createWiredApp returns (no
   // request is served before then). A caller-injected
@@ -627,7 +630,9 @@ export async function createWiredApp({
     repo: new InMemoryTenantRepository(),
     // Wave 26: invite-by-email/handle resolution. Host-only; the
     // tenant endpoint answers one uniform shape either way, so this
-    // never becomes an existence oracle. Works in PG mode too: only
+    // never becomes an existence oracle (SEC-37: the owner's invite
+    // list likewise shows one anonymized entry per attempt). Works
+    // in PG mode too: only
     // the repo is injected there, the service is built here where
     // the (possibly PG-backed) identity service exists.
     resolveInviteTarget: ({ kind, value }) =>

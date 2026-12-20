@@ -115,6 +115,32 @@
  *            no reputation credential secret, developer API keys
  *            are not an auth path, search reputation derived.
  *
+ * Wave 28 Dev2 batch (93 more operations, same rule — every
+ * sso/ads/automation/analytics route incl. kill-switches):
+ *   sso      routes.js authorize/token param aliases, service.js
+ *            client/consent/token/introspect/userinfo shapes,
+ *            validation.js redirect/PKCE bounds, scopes.js catalog,
+ *            errors.js oauth wire mapping, kill-switch.js flags.
+ *   ads      service.js advertiser/campaign/ad/event/report views
+ *            + state machines, validation.js money/url bounds,
+ *            targeting.js narrow axes + forbidden keys,
+ *            reporting.js recorded-events-only summary, fraud.js
+ *            dedupe/invalid reasons.
+ *   automation service.js workflow/run/template shapes, validation.js
+ *            DAG/cron/step rules, definitions.js catalogue +
+ *            forbidden actions, schema.js field types, engine.js run/
+ *            step statuses, quota.js limits, webhook.js signature.
+ *   analytics service.js ingest/aggregate/privacy returns,
+ *            validation.js event/property/context bounds, privacy.js
+ *            PII rejection, aggregate.js summary/funnel/retention/
+ *            breakdown, export.js truncation honesty, store.js
+ *            stored-event shape.
+ *   wiring   server/growth-wiring.js picks + forced session facts
+ *            (ads viewer, automation/analytics tenant) + error
+ *            status map and honest defaults (no ads funding, no
+ *            automation handlers/secret resolver/payment verifier,
+ *            no scheduler).
+ *
  * Honesty rules, same as openapi.js: where the server coerces instead
  * of rejecting (locale, rememberMe, deviceLabel) or answers a
  * malformed credential with the generic AUTH_INVALID (login), the
@@ -164,6 +190,10 @@ import { MINIAPPS_OVERRIDES } from "./openapi-overrides/miniapps.js";
 import { DEVELOPER_OVERRIDES } from "./openapi-overrides/developer.js";
 import { SEARCH_OVERRIDES } from "./openapi-overrides/search.js";
 import { REPUTATION_OVERRIDES } from "./openapi-overrides/reputation.js";
+import { SSO_OVERRIDES } from "./openapi-overrides/sso.js";
+import { ADS_OVERRIDES } from "./openapi-overrides/ads.js";
+import { AUTOMATION_OVERRIDES } from "./openapi-overrides/automation.js";
+import { ANALYTICS_OVERRIDES } from "./openapi-overrides/analytics.js";
 
 /** Every override module, in merge order (test/audit surface). */
 export const OVERRIDE_MODULES = Object.freeze([
@@ -193,6 +223,10 @@ export const OVERRIDE_MODULES = Object.freeze([
   Object.freeze({ module: "developer", overrides: DEVELOPER_OVERRIDES }),
   Object.freeze({ module: "search", overrides: SEARCH_OVERRIDES }),
   Object.freeze({ module: "reputation", overrides: REPUTATION_OVERRIDES }),
+  Object.freeze({ module: "sso", overrides: SSO_OVERRIDES }),
+  Object.freeze({ module: "ads", overrides: ADS_OVERRIDES }),
+  Object.freeze({ module: "automation", overrides: AUTOMATION_OVERRIDES }),
+  Object.freeze({ module: "analytics", overrides: ANALYTICS_OVERRIDES }),
 ]);
 
 /**

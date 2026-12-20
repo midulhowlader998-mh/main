@@ -19,7 +19,8 @@
  * envelope from app.js/errors.js
  * ({ data, requestId } / { error: { code, message: {en,bn},
  * details? }, requestId }) with free-form `data`. Real schemas for
- * the core routes live in openapi-overrides.js (read out of the
+ * the core routes live in openapi-overrides/ (one file per module,
+ * merged by openapi-overrides.js; read out of the
  * handlers/services, never guessed) and are passed via `overrides`
  * (keyed "METHOD /path"); an override naming a route that no longer
  * exists throws, and a malformed override throws too, so stale or
@@ -48,9 +49,10 @@ export const OPENAPI_INFO = Object.freeze({
     "checkout/payment-intent/subscription/invoices, payments " +
     "charge/refund/webhook, institution onboarding, exam attempt " +
     "start/submit, fees invoices/collections, community, chat, " +
-    "support, notifications, and the learning/courses/books/shop " +
+    "support, notifications, the learning/courses/books/shop " +
     "core catalog, authoring, enrolment, reading and checkout " +
-    "routes) carry real body " +
+    "routes, and every sso/ads/automation/analytics route) " +
+    "carry real body " +
     "schemas read from the handlers " +
     "(x-schema-status: documented); every other operation is " +
     "envelope-only — the route table does not carry body schemas, " +

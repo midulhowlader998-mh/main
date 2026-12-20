@@ -24,6 +24,9 @@ import { TERMS_UNKNOWN } from "./terms.js";
 import {
   KILL_SWITCH_UNKNOWN, canReadKillSwitch, canToggleKillSwitch,
 } from "./kill-switch.js";
+import {
+  OPS_SUMMARY_UNKNOWN, canReadOpsSummary, opsSummaryCounts,
+} from "./ops-summary.js";
 import { KILL_SWITCH_SYSTEMS } from "./api-client.js";
 
 function header(locale) {
@@ -317,6 +320,11 @@ export function profileScreen({ locale, session, profile = null, error = null, p
         ? [{ id: "kill-switch", label: t(loc, "killSwitch.title"),
             route: { name: "kill-switch", params: {} } }]
         : []),
+      // Ops summary likewise: audit-permission holders only.
+      ...(canReadOpsSummary(platformPermissions)
+        ? [{ id: "ops-summary", label: t(loc, "ops.title"),
+            route: { name: "ops-summary", params: {} } }]
+        : []),
     ] : [],
     logout: session?.status === "signedIn" ? { label: t(loc, "auth.logout") } : null,
   };
@@ -374,7 +382,7 @@ export function screenForRoute(route, context) {
     "learning": learningScreen, "security": securityScreen,
     "payout-destinations": payoutDestinationsScreen,
     "terms": termsScreen, "login-mfa": loginMfaScreen,
-    "kill-switch": killSwitchScreen,
+    "kill-switch": killSwitchScreen, "ops-summary": opsSummaryScreen,
   };
   return { screen: builders[guarded.name](ctx), redirectedFrom };
 }
@@ -570,7 +578,18 @@ export function tenantMembersScreen({
 
   const inviteItems = (state.invites ?? []).map((invite) => ({
     id: invite.id,
-    accountId: invite.accountId,
+    // SEC-37: an anonymized row names no account. targetLabel is
+    // the honest display text either way — never null/undefined,
+    // never the identifier that was typed.
+    accountId: invite.accountId ?? null,
+    source: invite.source
+      ?? (invite.accountId ? "account" : "identifier"),
+    // The identifier is the inviter's own typed text shown back
+    // (SEC-37); null (pre-SEC-37 row) gets the hidden label.
+    identifier: invite.identifier ?? null,
+    anonymized: invite.anonymized === true || !invite.accountId,
+    targetLabel: invite.accountId ?? invite.identifier
+      ?? t(loc, "member.inviteAnonymous"),
     role: invite.role,
     roleLabel: roleLabel(invite.role),
     status: invite.status,
@@ -653,6 +672,9 @@ export function tenantMembersScreen({
       ? errorText(loc, state.invitesError) : null,
     invitesStaleHint: manage && state.invitesStale
       ? t(loc, "member.invitesStaleHint") : null,
+    invitesAnonymousNote: manage
+      && inviteItems.some((i) => i.anonymized)
+      ? t(loc, "member.invitesAnonymousNote") : null,
     // Wave 27: email/handle invite. The lead states the uniform
     // answer plainly — existence is never revealed here.
     inviteByIdentifierForm: manage && state.members !== null ? {
@@ -1198,5 +1220,123 @@ export function killSwitchScreen({ locale, session, killSwitchState, fieldErrors
       ? t(loc, "killSwitch.historyEmpty") : null,
     notice: state.notice ? t(loc, state.notice) : null,
     error: state.error ? errorText(loc, state.error) : null,
+  };
+}
+
+/** Ops summary screen (Wave 28) from ops-summary.js state.
+ * Read-only: readiness gates + counted module state, behind the
+ * platform gate. Forbidden shows no counts at all; a public-shape
+ * answer says the detail was withheld; not-ready names the
+ * failing gates. Exactly one language toggle (header). */
+const OPS_CHECK_KEYS = Object.freeze({
+  auth: "ops.check.auth", rbac: "ops.check.rbac",
+  csrf: "ops.check.csrf", rateLimit: "ops.check.rateLimit",
+  modulesLoaded: "ops.check.modulesLoaded",
+  modulesWired: "ops.check.modulesWired",
+  persistence: "ops.check.persistence", terms: "ops.check.terms",
+  mail: "ops.check.mail", database: "ops.check.database",
+  databaseRoles: "ops.check.databaseRoles",
+});
+
+function opsDetailLines(detail) {
+  return Object.entries(detail ?? {}).map(([key, value]) => ({
+    key,
+    value: Array.isArray(value) ? value.join(", ") : String(value),
+  }));
+}
+
+export function opsSummaryScreen({ locale, session, opsSummaryState }) {
+  const loc = normalizeLocale(locale);
+  const state = opsSummaryState ?? OPS_SUMMARY_UNKNOWN;
+  const base = {
+    name: "ops-summary",
+    header: header(loc),
+    tabs: tabBar(loc, "profile", session?.status),
+    title: t(loc, "ops.title"),
+    lead: t(loc, "ops.lead"),
+    phase: state.phase,
+    busy: state.phase === "loading",
+  };
+  if (state.phase === "forbidden"
+      || (state.platformPermissions !== null
+        && !canReadOpsSummary(state.platformPermissions))) {
+    return { ...base, state: "forbidden", readiness: null,
+      modules: null, emptyLabel: t(loc, "ops.forbidden"),
+      error: null };
+  }
+  const counts = opsSummaryCounts(state);
+  const readiness = state.readiness === null ? null : {
+    ready: state.readiness.ready,
+    readyLabel: t(loc, state.readiness.ready
+      ? "ops.ready" : "ops.notReady"),
+    detailLevel: state.readiness.detailLevel,
+    detailWithheldLabel: state.readiness.detailLevel === "public"
+      ? t(loc, "ops.detailWithheld") : null,
+    checksTotal: counts.checksTotal,
+    checksOk: counts.checksOk,
+    failedChecks: counts.failedChecks,
+    checks: state.readiness.checks.map((check) => ({
+      name: check.name,
+      label: OPS_CHECK_KEYS[check.name]
+        ? t(loc, OPS_CHECK_KEYS[check.name]) : check.name,
+      ok: check.ok,
+      statusLabel: t(loc, check.ok ? "ops.checkOk" : "ops.checkFailed"),
+      detail: opsDetailLines(check.detail),
+    })),
+  };
+  const moduleGroup = (key, slugs) => ({
+    id: key, label: t(loc, key), count: slugs.length,
+    items: slugs.map((slug) => {
+      const mod = moduleBySlug(slug);
+      return { slug, title: mod ? moduleTitle(loc, mod) : slug };
+    }),
+  });
+  const summary = counts.modules?.summary ?? null;
+  const modules = counts.modules === null ? null : {
+    reportedTotal: counts.modules.reportedTotal,
+    catalogTotal: counts.modules.catalogTotal,
+    groups: [
+      moduleGroup("ops.modulesWired", counts.modules.wired),
+      moduleGroup("ops.modulesNotWired", counts.modules.notWired),
+      moduleGroup("ops.modulesLoadFailed", counts.modules.loadFailed),
+      moduleGroup("ops.modulesNotReported", counts.modules.notReported),
+      moduleGroup("ops.modulesUnknown", counts.modules.unknownNames),
+    ],
+    // Server summary verbatim counts; name lists only when the
+    // server sent them (ops detail), null when withheld.
+    summary: summary === null ? null : {
+      detailLevel: summary.detailLevel,
+      rows: [
+        ["ops.summaryDiscovered", summary.discovered],
+        ["ops.summaryLoaded", summary.loaded],
+        ["ops.summaryNotLoaded", summary.notLoaded],
+        ["ops.modulesWired", summary.wiredCount],
+        ["ops.modulesLoadFailed", summary.loadFailedCount],
+        ["ops.summaryWiredRoutes", summary.wiredRoutes],
+      ].map(([key, value]) => ({ label: t(loc, key), value })),
+      loadFailedNames: summary.loadFailedNames,
+      noEntryNames: summary.noEntryNames,
+      wiredNames: summary.wiredNames,
+    },
+  };
+  return {
+    ...base,
+    state: state.phase === "error" ? "error"
+      : readiness !== null || modules !== null ? "ready" : "loading",
+    readinessTitle: t(loc, "ops.readinessTitle"),
+    readiness,
+    readinessError: state.readinessError
+      ? errorText(loc, state.readinessError) : null,
+    modulesTitle: t(loc, "ops.modulesTitle"),
+    modules,
+    modulesError: state.modulesError
+      ? errorText(loc, state.modulesError) : null,
+    emptyLabel: readiness === null && modules === null
+      ? t(loc, "ops.unknown") : null,
+    loadingLabel: state.phase === "loading"
+      && readiness === null && modules === null
+      ? t(loc, "common.loading") : null,
+    error: state.error ? errorText(loc, state.error) : null,
+    retryLabel: state.phase === "error" ? t(loc, "common.retry") : null,
   };
 }

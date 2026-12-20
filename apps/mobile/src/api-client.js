@@ -182,7 +182,7 @@ export function createMobileApiClient({ base = "", dev = false, fetchImpl = null
   const doFetch = fetchImpl ?? ((...args) => globalThis.fetch(...args));
   let csrfToken = null; // memory only; bound to the session server-side
 
-  async function request(method, path, { body = undefined, csrf = false, envelope = true } = {}) {
+  async function request(method, path, { body = undefined, csrf = false, envelope = true, allowStatuses = [] } = {}) {
     assertRelativeApiPath(path);
     if (apiBase === null) throw new ApiError({ kind: "config", code: configError });
     const headers = { accept: "application/json" };
@@ -207,6 +207,15 @@ export function createMobileApiClient({ base = "", dev = false, fetchImpl = null
     }
     let payload = null;
     try { payload = await res.json(); } catch { payload = null; }
+    // Wave 28: /health/ready answers 503 with a real { ready:false,
+    // checks } body when a gate fails — that is an answer to render,
+    // not a transport/server error. Only allowlisted statuses with a
+    // data object take this path; every other non-2xx stays an error.
+    if (!res.ok && allowStatuses.includes(res.status)
+        && payload !== null && typeof payload === "object"
+        && payload.data !== null && typeof payload.data === "object") {
+      return payload.data;
+    }
     if (res.ok) {
       if (!envelope) {
         if (payload === null || typeof payload !== "object") {
@@ -309,17 +318,130 @@ export function createMobileApiClient({ base = "", dev = false, fetchImpl = null
     return { accountId: data.accountId, role: data.role, joinedAt: data.joinedAt };
   }
 
-  /** Invite view (tenant service inviteView): picked fields only.
-   * An unknown status is bad_response — never rendered pending. */
+  /** Invite view (tenant service inviteView, SEC-37 shape):
+   * picked fields only. An unknown status is bad_response —
+   * never rendered pending.
+   *  - source "account": the inviter named an accountId they
+   *    already knew; the row carries it back.
+   *  - source "identifier": invited by email/handle. The row
+   *    carries ONLY the identifier the inviter typed (normalized,
+   *    "@handle" for handles; null on a pre-SEC-37 row) and never
+   *    an accountId — the same shape whether a real account
+   *    matched, was already a member, or does not exist (blind
+   *    rows included), so the list is not an existence oracle.
+   *    An identifier row that nevertheless carries an accountId
+   *    is a leaking answer: bad_response, never rendered.
+   *  - source absent (pre-SEC-37 server): inferred from the row
+   *    itself — accountId named means account, otherwise
+   *    identifier with identifier null. Nothing is guessed from
+   *    what the inviter typed into a form. */
   function expectInvite(data) {
     if (!data || typeof data !== "object"
-        || !isStr(data.id) || !isStr(data.tenantId) || !isStr(data.accountId)
+        || !isStr(data.id) || !isStr(data.tenantId)
+        || !(data.source === undefined
+          || data.source === "account" || data.source === "identifier")
+        || !(data.accountId === null || data.accountId === undefined
+          || isStr(data.accountId))
+        || !(data.identifier === null || data.identifier === undefined
+          || (isStr(data.identifier) && data.identifier.length <= 255
+            && !/[\s\u0000-\u001f\u007f]/.test(data.identifier)))
         || !TENANT_ROLES.includes(data.role)
         || !TENANT_INVITE_STATUSES.includes(data.status)
         || !isStr(data.expiresAt) || !isStr(data.createdAt)) badResponse();
-    return { id: data.id, tenantId: data.tenantId, accountId: data.accountId,
+    const source = data.source
+      ?? (isStr(data.accountId) ? "account" : "identifier");
+    if (source === "account" && !isStr(data.accountId)) badResponse();
+    if (source === "identifier" && isStr(data.accountId)) badResponse();
+    return { id: data.id, tenantId: data.tenantId, source,
+      accountId: source === "account" ? data.accountId : null,
+      identifier: source === "identifier"
+        ? (data.identifier ?? null) : null,
+      anonymized: source === "identifier",
       role: data.role, status: data.status,
       expiresAt: data.expiresAt, createdAt: data.createdAt };
+  }
+
+/** Module summary (server health.js /health/modules): the public
+   * shape carries COUNTS (loadFailed/noEntry/wired as numbers); a
+   * verified ops caller (platform.audit.read) gets the name LISTS.
+   * Normalized to counts always + names only when the server sent
+   * them (null = withheld, never an invented empty list), with
+   * detailLevel saying which shape actually arrived. A missing
+   * summary is null (unknown); a malformed one is bad_response. */
+  function expectModuleSummary(data) {
+    if (data === null || data === undefined) return null;
+    const count = (v) => Number.isInteger(v) && v >= 0;
+    const names = (v) => Array.isArray(v)
+      && v.every((x) => typeof x === "string" && x.length > 0);
+    if (!data || typeof data !== "object"
+        || !count(data.discovered) || !count(data.loaded)
+        || !count(data.notLoaded) || !count(data.wiredRoutes)
+        || !(count(data.loadFailed) || names(data.loadFailed))
+        || !(count(data.noEntry) || names(data.noEntry))
+        || !(count(data.wired) || names(data.wired))) badResponse();
+    const part = (v) => Array.isArray(v)
+      ? { count: v.length, names: [...v] } : { count: v, names: null };
+    const loadFailed = part(data.loadFailed);
+    const noEntry = part(data.noEntry);
+    const wired = part(data.wired);
+    return {
+      discovered: data.discovered, loaded: data.loaded,
+      notLoaded: data.notLoaded, wiredRoutes: data.wiredRoutes,
+      loadFailedCount: loadFailed.count, loadFailedNames: loadFailed.names,
+      noEntryCount: noEntry.count, noEntryNames: noEntry.names,
+      wiredCount: wired.count, wiredNames: wired.names,
+      detailLevel: [loadFailed, noEntry, wired].some((x) => x.names !== null)
+        ? "ops" : "public",
+    };
+  }
+
+  /** One readiness check detail value, sanitized for display:
+   * scalars and string lists only (capped). Nested objects are
+   * dropped, never rendered — ops detail must not become a pipe
+   * for whatever a future check happens to attach. */
+  function sanitizeCheckDetail(check) {
+    const detail = {};
+    for (const [key, value] of Object.entries(check)) {
+      if (key === "ok" || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(key)) continue;
+      if (typeof value === "boolean" || value === null
+          || (typeof value === "number" && Number.isFinite(value))) {
+        detail[key] = value;
+      } else if (typeof value === "string") {
+        detail[key] = value.slice(0, 300);
+      } else if (Array.isArray(value)
+          && value.every((x) => typeof x === "string")) {
+        detail[key] = value.slice(0, 200).map((x) => x.slice(0, 128));
+      }
+    }
+    return detail;
+  }
+
+  /** Readiness answer (server health.js): { ready, checks } where
+   * every check carries a boolean ok. Public callers see ok flags
+   * only; a verified ops caller sees the detail behind each gate.
+   * ready must agree with the checks — a ready:true beside a
+   * failing check (or the reverse) is bad_response, never rendered
+   * as ready. detailLevel reports which shape actually arrived. */
+  function expectReadiness(data) {
+    if (!data || typeof data !== "object"
+        || typeof data.ready !== "boolean"
+        || !data.checks || typeof data.checks !== "object"
+        || Array.isArray(data.checks)
+        || Object.keys(data.checks).length === 0) badResponse();
+    const checks = [];
+    for (const [name, check] of Object.entries(data.checks)) {
+      if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(name)
+          || !check || typeof check !== "object"
+          || typeof check.ok !== "boolean") badResponse();
+      checks.push({ name, ok: check.ok, detail: sanitizeCheckDetail(check) });
+    }
+    if (data.ready !== checks.every((c) => c.ok)) badResponse();
+    return {
+      ready: data.ready,
+      checks,
+      detailLevel: checks.some((c) => Object.keys(c.detail).length > 0)
+        ? "ops" : "public",
+    };
   }
 
   /** My-invite view (tenant service MyTenantInviteView, Wave 26):
@@ -444,10 +566,12 @@ export function createMobileApiClient({ base = "", dev = false, fetchImpl = null
     /** GET /health/modules — follow pagination until the reported
      * total is collected; a short/partial answer is a bad_response,
      * never presented as the whole truth.
-     * Returns { records: Map<name, record>, total }. */
+     * Returns { records: Map<name, record>, total, summary } where
+     * summary is the normalized server summary (Wave 28). */
     async modules() {
       const records = new Map();
       let total = null;
+      let summary = null;
       for (let page = 0; page < 20; page++) {
         const payload = await request(
           "GET", `/health/modules?limit=100&offset=${records.size}`, { envelope: false });
@@ -457,13 +581,26 @@ export function createMobileApiClient({ base = "", dev = false, fetchImpl = null
           throw new ApiError({ kind: "bad_response", status: 200 });
         }
         total = payload.pagination.total;
+        // Wave 28: keep the server summary (counts publicly, name
+        // lists for a verified ops caller) beside the records.
+        if (summary === null) summary = expectModuleSummary(payload.summary);
         for (const record of payload.modules) {
           if (record && typeof record.name === "string") records.set(record.name, record);
         }
-        if (records.size >= total) return { records, total };
+        if (records.size >= total) return { records, total, summary };
         if (payload.modules.length === 0) break;
       }
       throw new ApiError({ kind: "bad_response", status: 200 });
+    },
+    /** GET /health/ready (Wave 28, ops summary): 200 when every
+     * gate passes, 503 with the same { ready, checks } body when
+     * one fails — both are answers, parsed identically. Detail
+     * behind each check is ops-only server-side (SEC-19); a public
+     * shape is reported as detailLevel "public", never upgraded. */
+    async opsReadiness() {
+      const data = await request("GET", "/health/ready",
+        { envelope: false, allowStatuses: [503] });
+      return expectReadiness(data);
     },
     notificationsInbox() {
       return request("GET", "/api/v1/notifications/inbox?limit=50").then(expectItems);
@@ -575,7 +712,15 @@ export function createMobileApiClient({ base = "", dev = false, fetchImpl = null
       const data = await request("GET",
         `/api/v1/tenants/${encodeURIComponent(tenantId)}/invites`);
       if (!data || !Array.isArray(data.invites)) badResponse();
-      return { invites: data.invites.map(expectInvite) };
+      const invites = data.invites.map(expectInvite);
+      if (new Set(invites.map((i) => i.id)).size !== invites.length) {
+        badResponse();
+      }
+      // Counted from the rows actually sent (SEC-37 anonymized
+      // rows included); rows the server withholds are not counted
+      // or claimed — absence here proves nothing about a target.
+      return { invites,
+        anonymizedCount: invites.filter((i) => i.anonymized).length };
     },
     /** GET /api/v1/tenants/my-invites — pending invites addressed
      * to me, server order verbatim (soonest expiry first). A

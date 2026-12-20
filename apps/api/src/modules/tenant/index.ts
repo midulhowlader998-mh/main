@@ -26,6 +26,7 @@ export type {
   Tenant,
   TenantInvite,
   TenantInviteCreatedEvent,
+  TenantInviteSource,
   TenantInviteStatus,
   TenantPlanLimits,
   TenantConfig,

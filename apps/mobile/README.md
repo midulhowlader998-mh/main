@@ -1,4 +1,4 @@
-# MAIN Mobile (Wave 20 Dev2, Wave 22 Dev3, Wave 23 Dev5, Wave 24 Dev5, Wave 25 Dev5, Wave 26 Dev5, Wave 27 Dev5) — code only, no APK
+# MAIN Mobile (Wave 20 Dev2, Wave 22 Dev3, Wave 23 Dev5, Wave 24 Dev5, Wave 25 Dev5, Wave 26 Dev5, Wave 27 Dev5, Wave 28 Dev5) — code only, no APK
 
 Mobile app **code structure** for the MAIN platform. This folder contains
 **no APK, AAB or IPA**, no `android/`/`ios/` native projects, no signing
@@ -20,12 +20,14 @@ apps/mobile/
     navigation.js       5 tabs, routes, auth guard, deep-link allowlist
     session.js          session state reducer (+ server tenantId) + preference allowlist
     tenant.js           tenant picker state/flows, switch confirmation, scoped cache/loaders
-    tenant-members.js   tenant member/invite + my-invites state/flows (Wave 25/26/27)
+    tenant-members.js   tenant member/invite + my-invites state/flows (Wave 25/26/27/28)
     security.js         step-up/MFA state/flows (secret + backup codes shown once)
                         + MFA login challenge flow (SEC-35)
     payout.js           payout destination state/flows (SEC-03, step-up prompt)
     terms.js            terms version/placeholder + acceptance + registration submit
     kill-switch.js      platform kill-switch state/flows (audit/toggle gate)
+    ops-summary.js      ops summary state/flow: readiness + module state
+                        behind the platform.audit.read gate (Wave 28)
     screens.js          pure screen models the shell renders (no JSX)
     index.js            public surface for the shell
   tests/                api-client / i18n-navigation-session / screens-structure /
@@ -339,7 +341,7 @@ cd apps/mobile && npm test   # Node >= 22.18, no install needed
   wired server: seven identifier targets (existing by email,
   same by `@handle`, already-member, nonexistent email/handle,
   unverified email/handle) answer byte-identically through the
-  model; server truth on re-read is exactly one pending invite;
+  model; server truth on re-read is the SEC-37 anonymized list (Wave 28);
   the unverified stranger's my-invites is empty; the invitee
   walks notifications (tenant-less) → my-invites route → list →
   accept; a plain member's identifier invite is the server's
@@ -350,3 +352,40 @@ cd apps/mobile && npm test   # Node >= 22.18, no install needed
   the identity repo fixture, standing in for the mailed-token
   flow (as the server's own Wave 26 test does) — that proves
   the client contract, not mail delivery or device behaviour.
+
+## SEC-37 invite list + ops summary (Wave 28)
+
+- Invite list, new server shape: account-addressed rows carry
+  `source:"account"` + the accountId the inviter named;
+  identifier-addressed rows carry `source:"identifier"` + only
+  the identifier the inviter typed (`identifier`, `@handle` for
+  handles, `null` on a pre-SEC-37 row) and **never** an
+  accountId — deliverable, already-member, unverified and
+  nonexistent targets leave identical rows (blind rows
+  included), so the list is no longer an existence oracle. The
+  client parses exactly that (`anonymized` derived from
+  `source`, counted `anonymizedCount`), refuses a leaking
+  identifier row that carries an accountId as `bad_response`,
+  renders the typed identifier (or the hidden-identity label
+  when null) with revoke by row id, and an anonymized upsert
+  never wipes other anonymized rows. Absence/presence of a row
+  is never read as an existence answer in the UI copy.
+- Ops summary (`src/ops-summary.js`, route `ops-summary`,
+  profile entry for audit holders only, deep link
+  `main://ops-summary`): read-only readiness gates
+  (`GET /health/ready`; 503-with-body is the not-ready answer,
+  parsed identically, `ready` cross-checked against every
+  check's `ok`) + counted module state (`GET /health/modules`
+  records vs the 39-module catalog, server summary counts
+  publicly / name lists for ops). Behind the platform gate:
+  own permissions are read first and without
+  `platform.audit.read` the phase is `forbidden` with zero
+  health calls and no counts shown. If the server still answers
+  in the public shape (SEC-19), `detailLevel:"public"` is stated
+  as withheld detail, never upgraded. Partial failure keeps the
+  other section standing with its verbatim error. Nothing here
+  writes; kill-switch stays its own gated screen.
+- Tests: `tests/ops-summary-invite-anon.test.js` (8) plus a
+  real-server E2E (member forbidden + public shape only; ops
+  detail, honestly not-ready in-memory boot naming the failing
+  gates, 39/39 modules counted). Mobile suite 101/101.

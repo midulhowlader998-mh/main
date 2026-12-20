@@ -50,6 +50,13 @@
  *    Actor-side refusals (permission/rank/suspended/rate limit)
  *    are verbatim. The identifier itself is never stored in
  *    state — it leaves in the request body only.
+ *  - Invite list shape (Wave 28, SEC-37): identifier-created
+ *    invites must not make this list an existence oracle, so a
+ *    row may arrive anonymized (accountId null, invite id as the
+ *    revoke handle) or be withheld from the list entirely. The
+ *    model renders exactly the rows sent, never fills an
+ *    anonymized row's identity from the identifier that was
+ *    typed, and never reads absence as "no such account".
  *  - Notification -> my-invites (Wave 27): creating an invite
  *    enqueues a tenant_invite in-app notification (server
  *    wiring; in-app only, no mail/SMS/push claimed), readable
@@ -170,9 +177,13 @@ export function membersReducer(state, event) {
         return { ...state, phase: state.members !== null ? "ready" : state.phase,
           notice: "member.inviteSentNotice", error: null, fieldErrors: {} };
       }
+      // Supersede by account only when the server named one: an
+      // anonymized invite (accountId null, SEC-37) must not wipe
+      // every other anonymized row from the list.
       const rest = state.invites.filter(
         (i) => i.id !== event.invite.id
-          && i.accountId !== event.invite.accountId);
+          && (event.invite.accountId === null
+            || i.accountId !== event.invite.accountId));
       return { ...state, phase: "ready",
         invites: [...rest, event.invite],
         notice: "member.inviteSentNotice", error: null, fieldErrors: {} };

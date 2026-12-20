@@ -123,10 +123,25 @@ export interface Membership {
  */
 export type TenantInviteStatus = "pending" | "accepted" | "declined" | "revoked";
 
+/**
+ * How the invite was addressed (SEC-37). "account": the inviter named
+ * an account id they already knew, so the owner list may show that id.
+ * "identifier": the inviter named an email/handle and must learn
+ * nothing back — not whether an account exists, is verified, is
+ * already a member, or what its account id is. Absent on rows written
+ * before SEC-37; the service treats an absent source as "identifier"
+ * (fail closed: anonymized in the owner list until it expires).
+ */
+export type TenantInviteSource = "account" | "identifier";
+
 export interface TenantInvite {
   id: string;
   tenantId: string;
-  /** The only account that may accept this invite. */
+  /**
+   * The only account that may accept this invite. For a blind
+   * identifier invite (below) this is an unguessable sentinel that no
+   * account can authenticate as, never a real account id.
+   */
   accountId: string;
   role: TenantRole;
   invitedByAccountId: string;
@@ -134,6 +149,27 @@ export interface TenantInvite {
   createdAt: string;
   expiresAt: string;
   respondedAt: string | undefined;
+  source?: TenantInviteSource | undefined;
+  /**
+   * Identifier invites only: the normalized identifier exactly as the
+   * inviter addressed it (email, or "@handle"). This is data the
+   * inviter themselves supplied, so showing it back in their own
+   * invite list leaks nothing about any account.
+   */
+  identifier?: string | undefined;
+  /**
+   * Identifier invites only (SEC-37): true when this row delivers
+   * nothing — the identifier matched no invitable account (missing,
+   * unverified, already a member, tenant at cap, or a live invite for
+   * the resolved account already exists under another address). A
+   * blind row exists so the owner's invite list has exactly the same
+   * shape in every case; it can never be accepted or declined, never
+   * appears in anyone's "my invites", and is never notified. It
+   * counts toward the pending-invite quota like a real invite, so
+   * quota answers stay uniform too, and the owner frees the slot by
+   * revoking it (or it expires with the usual TTL).
+   */
+  blind?: boolean | undefined;
 }
 
 /**
@@ -222,8 +258,10 @@ export interface TenantPlanLimits {
 /**
  * Invite-created event for the host's notification wiring (Wave 27).
  * Fired AFTER the invite row is inserted (a notification must never
- * reference a phantom invite), for both invite paths —
- * inviteByIdentifier funnels through inviteMember. A fresh invite
+ * reference a phantom invite), for both invite paths. A blind
+ * identifier invite (SEC-37, see TenantInvite.blind) never fires it:
+ * there is no account to notify, and firing would be the oracle.
+ * A fresh invite
  * supersedes any pending invite for the same account;
  * previousLiveInvite names that superseded invite when it was still
  * live (pending + unexpired), so the host can avoid notifying twice
@@ -257,9 +295,11 @@ export interface TenantDeps {
    * Returns the account id for an exact, already-normalized identifier,
    * or undefined. The result NEVER reaches the caller: the invite
    * endpoint answers one uniform shape whether the account exists,
-   * is already a member, or does not exist, so it cannot be used as
-   * an existence oracle. The host wires this to the identity module,
-   * which owns normalization and which accounts are invitable.
+   * is already a member, or does not exist, and (SEC-37) the owner's
+   * invite list shows one anonymized entry in every case, so neither
+   * can be used as an existence oracle. The host wires this to the
+   * identity module, which owns normalization and which accounts are
+   * invitable.
    */
   resolveInviteTarget?: (
     identifier: { kind: "email" | "handle"; value: string },

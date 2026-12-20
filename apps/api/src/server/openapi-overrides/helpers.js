@@ -201,3 +201,48 @@ export const miniSlugField = (description) => str({
   minLength: 3, maxLength: 40, pattern: "^[a-z][a-z0-9-]{2,39}$",
   description,
 });
+
+// ---- growth modules kill-switch (Wave 28: sso/ads/automation/analytics) --
+// Read from server/growth-wiring.js killRoutes + each module's
+// kill-switch.js: GET snapshot { flags, history }, POST
+// { flag, enabled, reason } -> the history record. Disabling
+// without a truthy reason is 400 REASON_REQUIRED in every module;
+// an unknown flag is 400 UNKNOWN_FLAG; a non-boolean enabled is
+// 400 INVALID_FIELD at the wiring layer.
+export const killSwitchSnapshot = (flags) => obj(["flags", "history"], {
+  flags: obj(flags, Object.fromEntries(flags.map((f) => [f, bool()]))),
+  history: arr(obj(["flag", "value", "by", "reason", "at"], {
+    flag: enumOf(flags),
+    value: bool(),
+    by: str({ description: "Session account that made the change." }),
+    reason: {
+      description:
+        "Reason as sent (any truthy JSON value is stored verbatim); " +
+        "null when enabling without one.",
+    },
+    at: dateTime(),
+  })),
+});
+export const killSwitchBody = (flags) => jsonBody({
+  type: "object",
+  required: ["flag", "enabled"],
+  properties: {
+    flag: enumOf(flags),
+    enabled: bool({
+      description: "Must be a JSON boolean; anything else is 400 INVALID_FIELD.",
+    }),
+    reason: {
+      description:
+        "Required (truthy) when disabling — absent/null/empty is " +
+        "400 REASON_REQUIRED; stored as sent.",
+    },
+  },
+});
+export const killSwitchRecord = (flags) => obj(
+  ["flag", "value", "by", "reason", "at"], {
+    flag: enumOf(flags),
+    value: bool(),
+    by: str({ description: "The session account; never body-supplied." }),
+    reason: { description: "Reason as sent; null when absent." },
+    at: dateTime(),
+  });

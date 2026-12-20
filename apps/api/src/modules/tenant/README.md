@@ -20,6 +20,8 @@ Run: `node --test tenant.test.ts migrations.test.ts postgres-repository.test.ts`
 | `memory-repository.ts` | In-memory `TenantRepository` (clones in/out) for tests and local development |
 | `postgres-repository.ts` | PostgreSQL `TenantRepository` over packages/db: `withTenant` RLS context for tenant-known ops, pre-context slug/account/invite lookups plain, DB backstops mapped to port errors |
 | `migrations/0002_tenant_invites.sql` | Invite table 0001 lacked (SEC-11): one-pending partial unique index + tenant RLS |
+| `migrations/0005_tenant_invite_blind.sql` | SEC-37: `source`/`identifier`/`blind` columns for anonymized identifier invites |
+| `invite-sec37.test.ts` | SEC-37 probe: verified/ghost/unverified/member owner lists identical, no accountId |
 | `errors.ts` | 20 stable error codes with HTTP status and English/Bangla messages |
 | `index.ts` | Public exports |
 | `tenant.test.ts` | 23 tests: kinds, reserved slugs, isolation, state machine, suspension, quota, escalation, last owner, context revalidation, settings, host routing, export, routes, blank account ids |
@@ -56,6 +58,58 @@ Behaviour that is implemented and test-covered:
   comes from the owner's plan (`planLimits` port) or server config;
   a client-supplied value is refused. Tenant creation is quota-bound
   per account (default 5 owned tenants, plan-overridable).
+
+## Invite addressing and the owner list (SEC-37)
+
+Design decision: **one anonymized row per identifier attempt.**
+Invite-by-email/handle already answered a uniform
+`{ inviteSent: true }`, but the owner's invite list then showed the
+real invite with the true `accountId` for a verified target and an
+empty list for a ghost/unverified/already-member target — the same
+existence oracle, one request later. Hiding identifier invites from
+the list entirely was rejected: the owner could no longer see or
+revoke what they sent. Instead, every actor-valid identifier attempt
+leaves exactly one `source: "identifier"` row, listed as
+`{ id, tenantId, source, identifier, role, status, expiresAt,
+createdAt }` — the identifier exactly as the inviter typed it (their
+own input, so no leak), **never an `accountId`**, in all four cases
+(verified / ghost / unverified / already a member), byte-identical
+for the same input. The owner manages it like any invite: revoke by
+the entry id (`DELETE /tenants/:id/invites/:inviteId`).
+
+- Deliverable (verified, not a member, quota allows, no other live
+  invite for that account): the row *is* the real invite — invitee
+  sees it in "my invites", notification fires, accept works.
+- Otherwise the row is **blind**: sentinel `accountId`, delivers
+  nothing, never notified, never acceptable/declinable, in nobody's
+  "my invites". It holds one pending-quota slot and expires on the
+  same TTL as a real invite, so quota answers and list ageing stay
+  uniform; the owner frees the slot by revoking. Tradeoff: ghost
+  invites consume quota until revoked/expired (bounded by the route
+  rate limit), and a blind row never turns deliverable later
+  (member removed, cap freed, account verified) — re-inviting the
+  same identifier replaces the row, which is also what a ghost
+  requires, so there is no observable difference.
+- Declining an identifier invite converts it to a blind row instead
+  of vanishing (disappearance would prove existence); re-inviting
+  delivers and notifies again. Accepting reveals the member through
+  the member list — that is the invitee's consent, by design.
+- Cross-address correlation is closed the same way: email-then-handle
+  for one account leaves two entries (the standing invite keeps its
+  role; the second row is blind), and an account-addressed invite to
+  someone previously identifier-invited leaves the anonymized entry
+  standing beside the new account entry. Account-addressed invites
+  themselves are unchanged: the owner named that account id, so the
+  list shows it.
+- Rows written before SEC-37 have unknown addressing (`source` NULL)
+  and are anonymized fail-closed (`identifier: null`) until expiry;
+  still revocable by id.
+
+Honest limit: **timing**. Resolution, membership/quota checks and
+the notification hook run only on the deliverable path, so response
+time still differs statistically. This closes the deterministic
+list oracle, not a timing channel; the invite route's rate-limit
+bucket bounds probing speed. No constant-time padding is claimed.
 
 ## Honest limits — what does not exist yet
 

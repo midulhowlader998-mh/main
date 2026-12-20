@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFile, readdir } from "node:fs/promises";
+import { readFile, readdir, stat } from "node:fs/promises";
 import {
   createApp,
   buildOpenApiDocument,
@@ -11,7 +11,9 @@ import {
   toOpenApiPath,
 } from "../index.js";
 import { createWiredApp } from "../wiring.js";
-import { CORE_SCHEMA_OVERRIDES } from "../openapi-overrides.js";
+import {
+  CORE_SCHEMA_OVERRIDES, OVERRIDE_MODULES, mergeOverrideModules,
+} from "../openapi-overrides.js";
 
 const SAMPLE = [
   { method: "GET", path: "/health", permission: "public", module: "server" },
@@ -238,7 +240,7 @@ test("drift: committed docs/api/parts match the wired route table", async () => 
   assert.ok(doc.tags.length >= 40, `expected >=40 module tags, got ${doc.tags.length}`);
 });
 
-test("core overrides: 269 documented operations with real fields, rest envelope-only", async () => {
+test("core overrides: 362 documented operations with real fields, rest envelope-only", async () => {
   const app = await createWiredApp({ rateLimit: { enabled: false } });
   let doc;
   try {
@@ -251,15 +253,15 @@ test("core overrides: 269 documented operations with real fields, rest envelope-
     for (const [method, op] of Object.entries(item)) ops.push([method.toUpperCase(), path, op]);
   }
   const documented = ops.filter(([, , op]) => op["x-schema-status"] === "documented");
-  assert.equal(documented.length, 269,
+  assert.equal(documented.length, 362,
     "auth 9 + tenant 2 + wallet destinations 5 + wallet 10 + billing 6 + " +
     "payments 4 + institution 2 + exam 2 + fees 9 + community 12 + " +
     "chat 10 + support 10 + notifications 9 + learning 11 + courses 11 + " +
     "books 11 + shop 12 + freelance 12 + creator 13 + portfolio 12 + " +
     "jobs 12 + booking 13 + site-builder 16 + miniapps 14 + " +
     "developer 15 + search 8 + reputation 14 + tenant invites 2 + " +
-    "terms versions 3");
-  assert.equal(Object.keys(CORE_SCHEMA_OVERRIDES).length, 269);
+    "terms versions 3 + sso 18 + ads 37 + automation 22 + analytics 16");
+  assert.equal(Object.keys(CORE_SCHEMA_OVERRIDES).length, 362);
   for (const [, , op] of ops) {
     if (op["x-schema-status"] !== "documented") {
       assert.equal(op["x-schema-status"], "envelope-only");
@@ -706,6 +708,52 @@ test("core overrides: 269 documented operations with real fields, rest envelope-
   assert.ok("422" in termsCreate.responses &&
     "409" in termsCreate.responses);
 
+  // Wave 28 growth batch spot checks: honest limits documented.
+  const ssoToken = doc.paths["/api/v1/sso/token"].post;
+  assert.deepEqual(
+    ssoToken.requestBody.content["application/json"].schema
+      .properties.grant_type.enum,
+    ["authorization_code", "refresh_token"],
+    "no password grant exists");
+  assert.match(ssoToken.requestBody.description, /form-encoded/,
+    "JSON-only token endpoint is documented, not implied OAuth-form");
+  const authorize = doc.paths["/api/v1/sso/authorize"].get;
+  assert.ok(authorize.parameters.some((p) => p.name === "state"),
+    "mandatory state parameter documented");
+  assert.ok("503" in doc.paths["/api/v1/sso/userinfo"].get.responses,
+    "kill-switch userinfo refusal documented");
+  const eligible = doc.paths["/api/v1/ads/eligible"].get;
+  assert.deepEqual(eligible.security, [], "serving is public");
+  assert.ok("403" in eligible.responses,
+    "sensitive context attribute refusal documented");
+  const impression = doc.paths["/api/v1/ads/events/impression"].post;
+  assert.ok("200" in impression.responses && "201" in impression.responses,
+    "idempotent redelivery 200 vs recorded 201 documented");
+  assert.match(impression.requestBody.description, /never read/,
+    "server-derived viewer identity documented");
+  const autoWebhook =
+    doc.paths["/api/v1/automation/tenants/{tenantId}/workflows/{id}/webhook"].post;
+  assert.ok(autoWebhook.parameters.some(
+    (p) => p.name === "x-automation-signature"),
+    "webhook signature header documented");
+  assert.match(autoWebhook.responses["503"].description, /NO_HANDLER/,
+    "unconfigured secret resolver documented, not fake-verified");
+  const install =
+    doc.paths["/api/v1/automation/templates/{id}/install"].post;
+  assert.ok("402" in install.responses,
+    "paid install without verifier stays 402, documented");
+  const ingest = doc.paths["/api/v1/analytics/events"].post;
+  assert.ok("422" in ingest.responses && "200" in ingest.responses,
+    "PII rejection and duplicate/opt-out 200 documented");
+  for (const mod of ["sso", "ads", "automation", "analytics"]) {
+    assert.equal(
+      doc.paths[`/api/v1/${mod}/kill-switch`].get["x-schema-status"],
+      "documented", `${mod} kill-switch documented`);
+    assert.equal(
+      doc.paths[`/api/v1/${mod}/kill-switch`].post["x-schema-status"],
+      "documented", `${mod} kill-switch toggle documented`);
+  }
+
   assert.deepEqual(validateOpenApiDocument(doc), []);
 });
 
@@ -887,7 +935,7 @@ test("live wired openapi.json serves the same CORE overrides as docs/api", async
     const documented = Object.values(live.paths)
       .flatMap((item) => Object.values(item))
       .filter((op) => op["x-schema-status"] === "documented");
-    assert.equal(documented.length, 269);
+    assert.equal(documented.length, 362);
     const payout = live.paths["/api/v1/wallet/payouts"].post;
     assert.equal(payout["x-schema-status"], "documented");
     assert.deepEqual(
@@ -896,4 +944,29 @@ test("live wired openapi.json serves the same CORE overrides as docs/api", async
   } finally {
     await app.close();
   }
+});
+
+test("override split: per-module files stay pushable, merge fails on duplicates", async () => {
+  // Wave 28: the single overrides file outgrew the auto-push
+  // per-file limit (tools/auto_push.py MAX_FILE_BYTES = 450 KiB)
+  // and was skipped. Every module file plus the aggregator must
+  // stay under it, or the push silently drops documentation again.
+  const dir = new URL("../openapi-overrides/", import.meta.url);
+  const names = (await readdir(dir)).filter((n) => n.endsWith(".js")).sort();
+  assert.equal(names.length, OVERRIDE_MODULES.length + 1,
+    "one file per override module plus helpers.js");
+  for (const name of names) {
+    const { size } = await stat(new URL(name, dir));
+    assert.ok(size < 450 * 1024, `${name} is ${size} bytes, over the push limit`);
+  }
+  const agg = await stat(new URL("../openapi-overrides.js", import.meta.url));
+  assert.ok(agg.size < 450 * 1024, `aggregator is ${agg.size} bytes`);
+  const total = OVERRIDE_MODULES
+    .reduce((n, m) => n + Object.keys(m.overrides).length, 0);
+  assert.equal(total, Object.keys(CORE_SCHEMA_OVERRIDES).length,
+    "module counts sum to the merged total (no shadowing)");
+  assert.throws(() => mergeOverrideModules([
+    { module: "a", overrides: { "GET /x": {} } },
+    { module: "b", overrides: { "GET /x": {} } },
+  ]), /duplicate OpenAPI override for "GET \/x" in modules "a" and "b"/);
 });

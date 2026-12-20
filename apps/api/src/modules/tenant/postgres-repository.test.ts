@@ -56,13 +56,17 @@ const membership = { id: "mem_1", tenantId: "ten_1", accountId: "acc_1",
   role: "owner" as const, createdAt: NOW, updatedAt: NOW };
 const membershipRow = { id: "mem_1", tenant_id: "ten_1", account_id: "acc_1",
   role: "owner", created_at: NOW, updated_at: NOW };
-const invite = { id: "inv_1", tenantId: "ten_1", accountId: "acc_2",
+// SEC-37: identifier-addressed blind invite — source/identifier/blind
+// round-trip through the adapter like every other invite field.
+const invite = { id: "inv_1", tenantId: "ten_1", accountId: "blind-invite:xyz",
   role: "member" as const, invitedByAccountId: "acc_1",
   status: "pending" as const, createdAt: NOW,
-  expiresAt: "2026-12-27T00:00:00.000Z", respondedAt: undefined };
-const inviteRow = { id: "inv_1", tenant_id: "ten_1", account_id: "acc_2",
+  expiresAt: "2026-12-27T00:00:00.000Z", respondedAt: undefined,
+  source: "identifier" as const, identifier: "rahim@example.com", blind: true };
+const inviteRow = { id: "inv_1", tenant_id: "ten_1", account_id: "blind-invite:xyz",
   role: "member", invited_by_account_id: "acc_1", status: "pending",
-  created_at: NOW, expires_at: "2026-12-27T00:00:00.000Z", responded_at: null };
+  created_at: NOW, expires_at: "2026-12-27T00:00:00.000Z", responded_at: null,
+  source: "identifier", identifier: "rahim@example.com", blind: true };
 
 test("constructor refuses a missing packages/db adapter", () => {
   assert.throws(() => new PostgresTenantRepository(null as any), TypeError);

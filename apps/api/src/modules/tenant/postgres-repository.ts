@@ -14,7 +14,8 @@ import type {
  *   import { createPostgresAdapter } from ".../packages/db/src/index.js";
  *   const repo = new PostgresTenantRepository(
  *     createPostgresAdapter({ env: process.env }));
- * Requires migrations 0001 + 0002 (invites) applied.
+ * Requires migrations 0001 + 0002 (invites) + 0005 (SEC-37 blind
+ * identifier invites) applied.
  *
  * RLS: tenant_tenants / tenant_memberships / tenant_invites carry the
  * tenant_isolation policy keyed on app.tenant_id. Every operation that
@@ -47,7 +48,7 @@ const TENANT_COLS =
 const MEMBERSHIP_COLS = "id, tenant_id, account_id, role, created_at, updated_at";
 const INVITE_COLS =
   "id, tenant_id, account_id, role, invited_by_account_id, status, " +
-  "created_at, expires_at, responded_at";
+  "created_at, expires_at, responded_at, source, identifier, blind";
 
 function iso(value: unknown): string {
   if (value instanceof Date) return value.toISOString();
@@ -87,6 +88,11 @@ function toInvite(r: any): TenantInvite {
     invitedByAccountId: r.invited_by_account_id, status: r.status,
     createdAt: iso(r.created_at), expiresAt: iso(r.expires_at),
     respondedAt: isoOpt(r.responded_at),
+    // SEC-37: source/identifier NULL on pre-0005 rows stays undefined
+    // (service anonymizes fail-closed); blind defaults false in SQL.
+    source: r.source ?? undefined,
+    identifier: r.identifier ?? undefined,
+    blind: r.blind ?? undefined,
   };
 }
 
@@ -219,19 +225,25 @@ export class PostgresTenantRepository implements TenantRepository {
 
   async insertInvite(invite: TenantInvite): Promise<void> {
     await this.scoped(invite.tenantId, (q) => q.query(
-      `INSERT INTO tenant_invites (${INVITE_COLS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      `INSERT INTO tenant_invites (${INVITE_COLS}) ` +
+        "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
       [invite.id, invite.tenantId, invite.accountId, invite.role,
         invite.invitedByAccountId, invite.status, invite.createdAt,
-        invite.expiresAt, invite.respondedAt ?? null]));
+        invite.expiresAt, invite.respondedAt ?? null,
+        invite.source ?? null, invite.identifier ?? null,
+        invite.blind ?? false]));
   }
   async updateInvite(invite: TenantInvite): Promise<void> {
     await this.scoped(invite.tenantId, (q) => q.query(
       "UPDATE tenant_invites SET tenant_id = $2, account_id = $3, role = $4, " +
         "invited_by_account_id = $5, status = $6, created_at = $7, " +
-        "expires_at = $8, responded_at = $9 WHERE id = $1",
+        "expires_at = $8, responded_at = $9, source = $10, " +
+        "identifier = $11, blind = $12 WHERE id = $1",
       [invite.id, invite.tenantId, invite.accountId, invite.role,
         invite.invitedByAccountId, invite.status, invite.createdAt,
-        invite.expiresAt, invite.respondedAt ?? null]));
+        invite.expiresAt, invite.respondedAt ?? null,
+        invite.source ?? null, invite.identifier ?? null,
+        invite.blind ?? false]));
   }
   async findInviteById(id: string): Promise<TenantInvite | undefined> {
     // Pre-context: the invitee is not a member yet (see header).
