@@ -3,7 +3,7 @@
   "info": {
     "title": "MAIN API",
     "version": "1.0.0",
-    "description": "Generated from the live route table (router.list()) by apps/api/src/server/openapi.js — do not hand-edit; regenerate with `npm run openapi:generate` and verify with `npm run openapi:check`. Every response uses the envelope { data, requestId } on success and { error: { code, message: { en, bn }, details? }, requestId } on error. Core routes (auth, tenant create/context, wallet payout destinations) carry real body schemas read from the handlers (x-schema-status: documented); every other operation is envelope-only — the route table does not carry body schemas, so none are invented. Authentication is the session cookie only (no bearer tokens in the wired app); cookie-authenticated writes must also send the x-csrf-token header. x-permission is the exact gate the server enforces: \"public\" needs no session, \"public:signature-verified\" is a webhook whose handler verifies the provider signature, \"authenticated\" needs any verified session, and a dotted code additionally needs that RBAC grant (deny-by-default)."
+    "description": "Generated from the live route table (router.list()) by apps/api/src/server/openapi.js — do not hand-edit; regenerate with `npm run openapi:generate` and verify with `npm run openapi:check`. Every response uses the envelope { data, requestId } on success and { error: { code, message: { en, bn }, details? }, requestId } on error. Core routes (auth, tenant create/context, wallet account/balance/top-up/payout/points and payout destinations, billing checkout/payment-intent/subscription/invoices, payments charge/refund/webhook, institution onboarding, exam attempt start/submit, fees invoices/collections) carry real body schemas read from the handlers (x-schema-status: documented); every other operation is envelope-only — the route table does not carry body schemas, so none are invented. Authentication is the session cookie only (no bearer tokens in the wired app); cookie-authenticated writes must also send the x-csrf-token header. x-permission is the exact gate the server enforces: \"public\" needs no session, \"public:signature-verified\" is a webhook whose handler verifies the provider signature, \"authenticated\" needs any verified session, and a dotted code additionally needs that RBAC grant (deny-by-default)."
   },
   "servers": [
     {
@@ -103,7 +103,7 @@
     },
     {
       "name": "identity",
-      "description": "24 operation(s) registered by the \"identity\" module."
+      "description": "30 operation(s) registered by the \"identity\" module."
     },
     {
       "name": "institution",
@@ -6527,6 +6527,43 @@
         }
       }
     },
+    "/api/v1/auth/login/mfa": {
+      "post": {
+        "operationId": "identity_post_api_v1_auth_login_mfa",
+        "summary": "POST /api/v1/auth/login/mfa",
+        "description": "Public: no session required.",
+        "tags": [
+          "identity"
+        ],
+        "x-module": "identity",
+        "x-permission": "public",
+        "x-schema-status": "envelope-only",
+        "security": [],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
     "/api/v1/auth/logout": {
       "post": {
         "operationId": "identity_post_api_v1_auth_logout",
@@ -8550,31 +8587,196 @@
     "/api/v1/billing/checkout-sessions": {
       "post": {
         "operationId": "billing_post_api_v1_billing_checkout_sessions",
-        "summary": "POST /api/v1/billing/checkout-sessions",
+        "summary": "Create a checkout session at the server-computed price total",
         "description": "Verified session plus the RBAC grant `tenant.billing.write` (deny-by-default; tenant.* codes also need a session-bound tenant).",
         "tags": [
           "billing"
         ],
         "x-module": "billing",
         "x-permission": "tenant.billing.write",
-        "x-schema-status": "envelope-only",
+        "x-schema-status": "documented",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Alternative to the body's idempotencyKey (header wins when both are strings). One of the two is required on this money write.",
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 200
+            }
           }
         ],
         "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
+          "required": true,
+          "description": "The total is computed server-side from the price (tax included per the price); any client-sent amount is ignored.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "priceId"
+                ],
+                "properties": {
+                  "priceId": {
+                    "type": "string",
+                    "description": "Active price in this tenant. A missing/non-string value is treated as \"\" and answers 404 PRICE_NOT_FOUND."
+                  },
+                  "subscriptionId": {
+                    "type": "string",
+                    "description": "Optional subscription this checkout pays for; an empty or non-string value means none. It must be the buyer's own subscription on the same price."
+                  },
+                  "idempotencyKey": {
+                    "type": "string",
+                    "minLength": 8,
+                    "maxLength": 200,
+                    "description": "Idempotency key: 8-200 chars, at least 8 non-whitespace. Send it in the Idempotency-Key header or this body field (header wins); one of the two is required. Same key + same payload replays the original record; same key + different payload is 409 IDEMPOTENCY_CONFLICT."
+                  }
+                }
+              }
+            }
+          }
         },
         "responses": {
+          "201": {
+            "description": "Open checkout session (an idempotent replay returns it in its current state).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "tenantId",
+                        "buyerAccountId",
+                        "priceId",
+                        "subscriptionId",
+                        "currency",
+                        "subtotalMinor",
+                        "taxMinor",
+                        "totalMinor",
+                        "status",
+                        "expiresAt",
+                        "createdAt",
+                        "updatedAt"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "tenantId": {
+                          "type": "string"
+                        },
+                        "buyerAccountId": {
+                          "type": "string"
+                        },
+                        "priceId": {
+                          "type": "string"
+                        },
+                        "subscriptionId": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "currency": {
+                          "type": "string",
+                          "pattern": "^[A-Z]{3}$",
+                          "description": "Uppercase ISO-4217 alphabetic code (shape only; e.g. \"BDT\"). Lowercase is refused, never uppercased."
+                        },
+                        "subtotalMinor": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "taxMinor": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "totalMinor": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Server-computed from the price snapshot; a client-sent amount is never read."
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "open",
+                            "completed",
+                            "expired",
+                            "cancelled"
+                          ]
+                        },
+                        "expiresAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "description": "Server TTL (30 minutes by default)."
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "description": "400 IDEMPOTENCY_KEY_REQUIRED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "description": "404 PRICE_NOT_FOUND — unknown, other-tenant or inactive price.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409 CHECKOUT_INVALID (subscription unknown/not the buyer's, or subscription price mismatch) or IDEMPOTENCY_CONFLICT.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -8588,8 +8790,15 @@
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
+          "503": {
+            "description": "503 BILLING_DISABLED — billing kill-switch is off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           }
         }
       }
@@ -8597,15 +8806,205 @@
     "/api/v1/billing/invoices": {
       "get": {
         "operationId": "billing_get_api_v1_billing_invoices",
-        "summary": "GET /api/v1/billing/invoices",
+        "summary": "List invoices (own; ops see the tenant's)",
         "description": "Verified session plus the RBAC grant `tenant.billing.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
         "tags": [
           "billing"
         ],
         "x-module": "billing",
         "x-permission": "tenant.billing.read",
-        "x-schema-status": "envelope-only",
+        "x-schema-status": "documented",
         "responses": {
+          "200": {
+            "description": "One page of invoices.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "items",
+                        "nextCursor"
+                      ],
+                      "properties": {
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "id",
+                              "tenantId",
+                              "accountId",
+                              "number",
+                              "subscriptionId",
+                              "checkoutSessionId",
+                              "paymentIntentId",
+                              "currency",
+                              "lines",
+                              "subtotalMinor",
+                              "taxMinor",
+                              "totalMinor",
+                              "amountPaidMinor",
+                              "amountRefundedMinor",
+                              "status",
+                              "issuedAt",
+                              "voidReason",
+                              "replacesInvoiceId",
+                              "createdAt",
+                              "updatedAt"
+                            ],
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "tenantId": {
+                                "type": "string"
+                              },
+                              "accountId": {
+                                "type": "string"
+                              },
+                              "number": {
+                                "type": "string",
+                                "pattern": "^INV-[0-9]{6}$",
+                                "description": "Sequential per tenant, e.g. INV-000001."
+                              },
+                              "subscriptionId": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "checkoutSessionId": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "paymentIntentId": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "currency": {
+                                "type": "string",
+                                "pattern": "^[A-Z]{3}$",
+                                "description": "Uppercase ISO-4217 alphabetic code (shape only; e.g. \"BDT\"). Lowercase is refused, never uppercased."
+                              },
+                              "lines": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "required": [
+                                    "description",
+                                    "amountMinor"
+                                  ],
+                                  "properties": {
+                                    "description": {
+                                      "type": "string"
+                                    },
+                                    "amountMinor": {
+                                      "type": "integer",
+                                      "minimum": 0
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                }
+                              },
+                              "subtotalMinor": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "taxMinor": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "totalMinor": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "amountPaidMinor": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "amountRefundedMinor": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "draft",
+                                  "open",
+                                  "paid",
+                                  "void",
+                                  "uncollectible"
+                                ]
+                              },
+                              "issuedAt": {
+                                "type": "string",
+                                "format": "date-time"
+                              },
+                              "voidReason": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "replacesInvoiceId": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "createdAt": {
+                                "type": "string",
+                                "format": "date-time"
+                              },
+                              "updatedAt": {
+                                "type": "string",
+                                "format": "date-time"
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "nextCursor": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Offset for the next page; null when exhausted."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400 VALIDATION_FAILED — cursor is negative or non-numeric.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
           },
@@ -8617,24 +9016,41 @@
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size as an integer string (parseInt; trailing junk is ignored), clamped to 1-100, default 50. A non-numeric value yields an empty page, not an error.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Offset cursor from a previous nextCursor (integer string). A negative or non-numeric cursor is 400 VALIDATION_FAILED.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/api/v1/billing/invoices/{id}": {
       "get": {
         "operationId": "billing_get_api_v1_billing_invoices_by_id",
-        "summary": "GET /api/v1/billing/invoices/:id",
+        "summary": "Get one invoice (own; ops see the tenant's)",
         "description": "Verified session plus the RBAC grant `tenant.billing.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
         "tags": [
           "billing"
         ],
         "x-module": "billing",
         "x-permission": "tenant.billing.read",
-        "x-schema-status": "envelope-only",
+        "x-schema-status": "documented",
         "parameters": [
           {
             "name": "id",
@@ -8646,20 +9062,197 @@
           }
         ],
         "responses": {
+          "200": {
+            "description": "The invoice.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "tenantId",
+                        "accountId",
+                        "number",
+                        "subscriptionId",
+                        "checkoutSessionId",
+                        "paymentIntentId",
+                        "currency",
+                        "lines",
+                        "subtotalMinor",
+                        "taxMinor",
+                        "totalMinor",
+                        "amountPaidMinor",
+                        "amountRefundedMinor",
+                        "status",
+                        "issuedAt",
+                        "voidReason",
+                        "replacesInvoiceId",
+                        "createdAt",
+                        "updatedAt"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "tenantId": {
+                          "type": "string"
+                        },
+                        "accountId": {
+                          "type": "string"
+                        },
+                        "number": {
+                          "type": "string",
+                          "pattern": "^INV-[0-9]{6}$",
+                          "description": "Sequential per tenant, e.g. INV-000001."
+                        },
+                        "subscriptionId": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "checkoutSessionId": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "paymentIntentId": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "currency": {
+                          "type": "string",
+                          "pattern": "^[A-Z]{3}$",
+                          "description": "Uppercase ISO-4217 alphabetic code (shape only; e.g. \"BDT\"). Lowercase is refused, never uppercased."
+                        },
+                        "lines": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "description",
+                              "amountMinor"
+                            ],
+                            "properties": {
+                              "description": {
+                                "type": "string"
+                              },
+                              "amountMinor": {
+                                "type": "integer",
+                                "minimum": 0
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "subtotalMinor": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "taxMinor": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "totalMinor": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "amountPaidMinor": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "amountRefundedMinor": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "draft",
+                            "open",
+                            "paid",
+                            "void",
+                            "uncollectible"
+                          ]
+                        },
+                        "issuedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "voidReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "replacesInvoiceId": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400 VALIDATION_FAILED — id blank or over 128 chars.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "404": {
+            "description": "404 INVOICE_NOT_FOUND — unknown, other-tenant or another account's invoice (indistinguishable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "429": {
             "$ref": "#/components/responses/RateLimited"
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
           }
         }
       }
@@ -8667,31 +9260,182 @@
     "/api/v1/billing/payment-intents": {
       "post": {
         "operationId": "billing_post_api_v1_billing_payment_intents",
-        "summary": "POST /api/v1/billing/payment-intents",
+        "summary": "Create a gateway payment intent for a checkout's total",
         "description": "Verified session plus the RBAC grant `tenant.billing.write` (deny-by-default; tenant.* codes also need a session-bound tenant).",
         "tags": [
           "billing"
         ],
         "x-module": "billing",
         "x-permission": "tenant.billing.write",
-        "x-schema-status": "envelope-only",
+        "x-schema-status": "documented",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Alternative to the body's idempotencyKey (header wins when both are strings). One of the two is required on this money write.",
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 200
+            }
           }
         ],
         "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
+          "required": true,
+          "description": "The amount is the checkout total; nothing unlocks until a signature-verified webhook proves payment of exactly that amount.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "checkoutSessionId",
+                  "gatewayId"
+                ],
+                "properties": {
+                  "checkoutSessionId": {
+                    "type": "string",
+                    "description": "The buyer's own open checkout. A missing/non-string value is treated as \"\" and answers 409 CHECKOUT_INVALID."
+                  },
+                  "gatewayId": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "description": "Registered gateway id (non-blank, <= 128 chars)."
+                  },
+                  "idempotencyKey": {
+                    "type": "string",
+                    "minLength": 8,
+                    "maxLength": 200,
+                    "description": "Idempotency key: 8-200 chars, at least 8 non-whitespace. Send it in the Idempotency-Key header or this body field (header wins); one of the two is required. Same key + same payload replays the original record; same key + different payload is 409 IDEMPOTENCY_CONFLICT."
+                  }
+                }
+              }
+            }
+          }
         },
         "responses": {
+          "201": {
+            "description": "Payment intent in \"processing\" once the gateway accepted it, with redirectUrl/clientSecret only when the gateway returned them on this fresh call (absent on an idempotent replay).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "tenantId",
+                        "checkoutSessionId",
+                        "gatewayId",
+                        "gatewayRef",
+                        "amountMinor",
+                        "currency",
+                        "status",
+                        "createdAt",
+                        "updatedAt"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "tenantId": {
+                          "type": "string"
+                        },
+                        "checkoutSessionId": {
+                          "type": "string"
+                        },
+                        "gatewayId": {
+                          "type": "string"
+                        },
+                        "gatewayRef": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Gateway-side reference; null until the gateway accepts the intent."
+                        },
+                        "amountMinor": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "The checkout's server-computed total; the client never supplies it."
+                        },
+                        "currency": {
+                          "type": "string",
+                          "pattern": "^[A-Z]{3}$",
+                          "description": "Uppercase ISO-4217 alphabetic code (shape only; e.g. \"BDT\"). Lowercase is refused, never uppercased."
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "requires_payment",
+                            "processing",
+                            "succeeded",
+                            "failed",
+                            "cancelled"
+                          ]
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "redirectUrl": {
+                          "type": "string",
+                          "description": "Only on the fresh gateway response when the gateway returns one; absent on an idempotent replay."
+                        },
+                        "clientSecret": {
+                          "type": "string",
+                          "description": "Only on the fresh gateway response when the gateway returns one; absent on an idempotent replay."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "description": "400 VALIDATION_FAILED (gatewayId) or IDEMPOTENCY_KEY_REQUIRED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "description": "409 CHECKOUT_INVALID (checkout unknown, another buyer's, expired or not open) or IDEMPOTENCY_CONFLICT.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -8705,8 +9449,15 @@
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
+          "503": {
+            "description": "503 GATEWAY_UNAVAILABLE — gateway not configured (no merchant account; nothing was charged), or the gateway refused creation (the intent is recorded \"failed\"), or BILLING_DISABLED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           }
         }
       }
@@ -8923,31 +9674,187 @@
     "/api/v1/billing/subscriptions": {
       "post": {
         "operationId": "billing_post_api_v1_billing_subscriptions",
-        "summary": "POST /api/v1/billing/subscriptions",
+        "summary": "Subscribe to a recurring price (trial only from the seller-set price)",
         "description": "Verified session plus the RBAC grant `tenant.billing.write` (deny-by-default; tenant.* codes also need a session-bound tenant).",
         "tags": [
           "billing"
         ],
         "x-module": "billing",
         "x-permission": "tenant.billing.write",
-        "x-schema-status": "envelope-only",
+        "x-schema-status": "documented",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Alternative to the body's idempotencyKey (header wins when both are strings). One of the two is required on this money write.",
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 200
+            }
           }
         ],
         "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
+          "required": true,
+          "description": "Any trialDays in the body is ignored: trial length is the seller-set price trial, granted at most once per account+product.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "priceId"
+                ],
+                "properties": {
+                  "priceId": {
+                    "type": "string",
+                    "description": "Active recurring (month/year) price in this tenant. A missing/non-string value answers 404 PRICE_NOT_FOUND."
+                  },
+                  "idempotencyKey": {
+                    "type": "string",
+                    "minLength": 8,
+                    "maxLength": 200,
+                    "description": "Idempotency key: 8-200 chars, at least 8 non-whitespace. Send it in the Idempotency-Key header or this body field (header wins); one of the two is required. Same key + same payload replays the original record; same key + different payload is 409 IDEMPOTENCY_CONFLICT."
+                  }
+                }
+              }
+            }
+          }
         },
         "responses": {
+          "201": {
+            "description": "Subscription: \"trialing\" when a trial applies, otherwise \"incomplete\" until payment proof. An idempotent replay returns it in its current state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "tenantId",
+                        "accountId",
+                        "priceId",
+                        "status",
+                        "currentPeriodStart",
+                        "currentPeriodEnd",
+                        "trialEndsAt",
+                        "cancelAtPeriodEnd",
+                        "failedRenewals",
+                        "createdAt",
+                        "updatedAt"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "tenantId": {
+                          "type": "string"
+                        },
+                        "accountId": {
+                          "type": "string"
+                        },
+                        "priceId": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "incomplete",
+                            "trialing",
+                            "active",
+                            "past_due",
+                            "cancelled",
+                            "expired"
+                          ],
+                          "description": "A fresh subscription is \"trialing\" only when the seller-set price trial applies (once per account+product), else \"incomplete\" until payment proof activates it."
+                        },
+                        "currentPeriodStart": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "currentPeriodEnd": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "trialEndsAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "cancelAtPeriodEnd": {
+                          "type": "boolean"
+                        },
+                        "failedRenewals": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "description": "400 IDEMPOTENCY_KEY_REQUIRED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "description": "404 PRICE_NOT_FOUND — unknown, other-tenant or inactive price.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409 SUBSCRIPTION_STATE_INVALID (one-time price, or an already entitled subscription for the same product) or IDEMPOTENCY_CONFLICT.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -8961,8 +9868,15 @@
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
+          "503": {
+            "description": "503 BILLING_DISABLED — billing kill-switch is off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           }
         }
       }
@@ -8970,14 +9884,14 @@
     "/api/v1/billing/subscriptions/{id}/cancel": {
       "post": {
         "operationId": "billing_post_api_v1_billing_subscriptions_by_id_cancel",
-        "summary": "POST /api/v1/billing/subscriptions/:id/cancel",
+        "summary": "Cancel a subscription (immediately or at period end)",
         "description": "Verified session plus the RBAC grant `tenant.billing.write` (deny-by-default; tenant.* codes also need a session-bound tenant).",
         "tags": [
           "billing"
         ],
         "x-module": "billing",
         "x-permission": "tenant.billing.write",
-        "x-schema-status": "envelope-only",
+        "x-schema-status": "documented",
         "parameters": [
           {
             "name": "id",
@@ -8992,9 +9906,118 @@
           }
         ],
         "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
+          "required": true,
+          "description": "No idempotency key is read; cancelling twice is a 409, not a replay.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "atPeriodEnd": {
+                    "type": "boolean",
+                    "description": "Only literal true asks for period-end cancellation, and it is honoured only while \"active\"/\"trialing\" (benefit continues to currentPeriodEnd); every other value, and cancelling an \"incomplete\"/\"past_due\" subscription, cancels immediately. Never an error."
+                  }
+                }
+              }
+            }
+          }
         },
         "responses": {
+          "200": {
+            "description": "Subscription after cancellation (status \"cancelled\", or cancelAtPeriodEnd true).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "tenantId",
+                        "accountId",
+                        "priceId",
+                        "status",
+                        "currentPeriodStart",
+                        "currentPeriodEnd",
+                        "trialEndsAt",
+                        "cancelAtPeriodEnd",
+                        "failedRenewals",
+                        "createdAt",
+                        "updatedAt"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "tenantId": {
+                          "type": "string"
+                        },
+                        "accountId": {
+                          "type": "string"
+                        },
+                        "priceId": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "incomplete",
+                            "trialing",
+                            "active",
+                            "past_due",
+                            "cancelled",
+                            "expired"
+                          ],
+                          "description": "A fresh subscription is \"trialing\" only when the seller-set price trial applies (once per account+product), else \"incomplete\" until payment proof activates it."
+                        },
+                        "currentPeriodStart": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "currentPeriodEnd": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "trialEndsAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "cancelAtPeriodEnd": {
+                          "type": "boolean"
+                        },
+                        "failedRenewals": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
@@ -9003,6 +10026,16 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "description": "409 SUBSCRIPTION_STATE_INVALID — unknown, other-tenant or another account's subscription (indistinguishable; not a 404), or already cancelled/expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -9016,8 +10049,15 @@
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
+          "503": {
+            "description": "503 BILLING_DISABLED — billing kill-switch is off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           }
         }
       }
@@ -10376,1430 +11416,3 @@
         ],
         "x-module": "booking",
         "x-permission": "public",
-        "x-schema-status": "envelope-only",
-        "security": [],
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/slots/{id}/book": {
-      "post": {
-        "operationId": "booking_post_api_v1_booking_slots_by_id_book",
-        "summary": "POST /api/v1/booking/slots/:id/book",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/slots/{id}/cancel": {
-      "post": {
-        "operationId": "booking_post_api_v1_booking_slots_by_id_cancel",
-        "summary": "POST /api/v1/booking/slots/:id/cancel",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/slots/{id}/close": {
-      "post": {
-        "operationId": "booking_post_api_v1_booking_slots_by_id_close",
-        "summary": "POST /api/v1/booking/slots/:id/close",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/slots/{id}/reopen": {
-      "post": {
-        "operationId": "booking_post_api_v1_booking_slots_by_id_reopen",
-        "summary": "POST /api/v1/booking/slots/:id/reopen",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/books": {
-      "get": {
-        "operationId": "books_get_api_v1_books",
-        "summary": "GET /api/v1/books",
-        "description": "Public: no session required.",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "public",
-        "x-schema-status": "envelope-only",
-        "security": [],
-        "responses": {
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      },
-      "post": {
-        "operationId": "books_post_api_v1_books",
-        "summary": "POST /api/v1/books",
-        "description": "Any verified session.",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/books/admin/stats": {
-      "get": {
-        "operationId": "books_get_api_v1_books_admin_stats",
-        "summary": "GET /api/v1/books/admin/stats",
-        "description": "Verified session plus the RBAC grant `platform.billing.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "platform.billing.read",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/books/bookmarks": {
-      "get": {
-        "operationId": "books_get_api_v1_books_bookmarks",
-        "summary": "GET /api/v1/books/bookmarks",
-        "description": "Any verified session.",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      },
-      "post": {
-        "operationId": "books_post_api_v1_books_bookmarks",
-        "summary": "POST /api/v1/books/bookmarks",
-        "description": "Any verified session.",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/books/bookmarks/{id}": {
-      "delete": {
-        "operationId": "books_delete_api_v1_books_bookmarks_by_id",
-        "summary": "DELETE /api/v1/books/bookmarks/:id",
-        "description": "Any verified session.",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/books/continue-reading": {
-      "get": {
-        "operationId": "books_get_api_v1_books_continue_reading",
-        "summary": "GET /api/v1/books/continue-reading",
-        "description": "Any verified session.",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/books/entitlements": {
-      "post": {
-        "operationId": "books_post_api_v1_books_entitlements",
-        "summary": "POST /api/v1/books/entitlements",
-        "description": "Verified session plus the RBAC grant `platform.billing.refund` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "platform.billing.refund",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/books/entitlements/{id}": {
-      "delete": {
-        "operationId": "books_delete_api_v1_books_entitlements_by_id",
-        "summary": "DELETE /api/v1/books/entitlements/:id",
-        "description": "Verified session plus the RBAC grant `platform.billing.refund` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "platform.billing.refund",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/books/library": {
-      "get": {
-        "operationId": "books_get_api_v1_books_library",
-        "summary": "GET /api/v1/books/library",
-        "description": "Any verified session.",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/books/my-entitlements": {
-      "get": {
-        "operationId": "books_get_api_v1_books_my_entitlements",
-        "summary": "GET /api/v1/books/my-entitlements",
-        "description": "Any verified session.",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/books/{id}": {
-      "get": {
-        "operationId": "books_get_api_v1_books_by_id",
-        "summary": "GET /api/v1/books/:id",
-        "description": "Any verified session.",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      },
-      "patch": {
-        "operationId": "books_patch_api_v1_books_by_id",
-        "summary": "PATCH /api/v1/books/:id",
-        "description": "Any verified session.",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/books/{id}/archive": {
-      "post": {
-        "operationId": "books_post_api_v1_books_by_id_archive",
-        "summary": "POST /api/v1/books/:id/archive",
-        "description": "Any verified session.",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/books/{id}/chapters": {
-      "post": {
-        "operationId": "books_post_api_v1_books_by_id_chapters",
-        "summary": "POST /api/v1/books/:id/chapters",
-        "description": "Any verified session.",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/books/{id}/chapters/{chapterId}": {
-      "get": {
-        "operationId": "books_get_api_v1_books_by_id_chapters_by_chapterId",
-        "summary": "GET /api/v1/books/:id/chapters/:chapterId",
-        "description": "Any verified session.",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "chapterId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      },
-      "patch": {
-        "operationId": "books_patch_api_v1_books_by_id_chapters_by_chapterId",
-        "summary": "PATCH /api/v1/books/:id/chapters/:chapterId",
-        "description": "Any verified session.",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "chapterId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      },
-      "delete": {
-        "operationId": "books_delete_api_v1_books_by_id_chapters_by_chapterId",
-        "summary": "DELETE /api/v1/books/:id/chapters/:chapterId",
-        "description": "Any verified session.",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "chapterId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/books/{id}/library": {
-      "post": {
-        "operationId": "books_post_api_v1_books_by_id_library",
-        "summary": "POST /api/v1/books/:id/library",
-        "description": "Any verified session.",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      },
-      "delete": {
-        "operationId": "books_delete_api_v1_books_by_id_library",
-        "summary": "DELETE /api/v1/books/:id/library",
-        "description": "Any verified session.",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/books/{id}/progress": {
-      "get": {
-        "operationId": "books_get_api_v1_books_by_id_progress",
-        "summary": "GET /api/v1/books/:id/progress",
-        "description": "Any verified session.",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      },
-      "post": {
-        "operationId": "books_post_api_v1_books_by_id_progress",
-        "summary": "POST /api/v1/books/:id/progress",
-        "description": "Any verified session.",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/chat/blocks": {
-      "get": {
-        "operationId": "chat_get_api_v1_chat_blocks",
-        "summary": "GET /api/v1/chat/blocks",
-        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "chat"
-        ],
-        "x-module": "chat",
-        "x-permission": "tenant.resource.read",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      },
-      "post": {
-        "operationId": "chat_post_api_v1_chat_blocks",
-        "summary": "POST /api/v1/chat/blocks",
-        "description": "Verified session plus the RBAC grant `tenant.resource.create` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "chat"
-        ],
-        "x-module": "chat",
-        "x-permission": "tenant.resource.create",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/chat/blocks/{userId}": {
-      "delete": {
-        "operationId": "chat_delete_api_v1_chat_blocks_by_userId",
-        "summary": "DELETE /api/v1/chat/blocks/:userId",
-        "description": "Verified session plus the RBAC grant `tenant.resource.create` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "chat"
-        ],
-        "x-module": "chat",
-        "x-permission": "tenant.resource.create",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "userId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/chat/conversations": {
-      "get": {
-        "operationId": "chat_get_api_v1_chat_conversations",
-        "summary": "GET /api/v1/chat/conversations",
-        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "chat"
-        ],
-        "x-module": "chat",
-        "x-permission": "tenant.resource.read",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/chat/conversations/direct": {
-      "post": {
-        "operationId": "chat_post_api_v1_chat_conversations_direct",
-        "summary": "POST /api/v1/chat/conversations/direct",
-        "description": "Verified session plus the RBAC grant `tenant.resource.create` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "chat"
-        ],
-        "x-module": "chat",
-        "x-permission": "tenant.resource.create",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },

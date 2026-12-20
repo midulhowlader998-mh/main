@@ -1,5 +1,5 @@
 {
-  "description": "MAIN — All-in-One Digital Platform. Root package: one test command for the whole repo. One pinned runtime dependency (pg, SEC-33) plus pinned dev-only typescript/@types/node for the typecheck gate (npm run typecheck); tests use the Node built-in runner (including .ts tests via Node type stripping).",
+  "description": "MAIN \u2014 All-in-One Digital Platform. Root package: one test command for the whole repo. One pinned runtime dependency (pg, SEC-33) plus pinned dev-only typescript/@types/node for the typecheck gate (npm run typecheck); tests use the Node built-in runner (including .ts tests via Node type stripping).",
   "engines": {
     "node": ">=22.18"
   },
@@ -12,7 +12,8 @@
     "test": "node --import ./tools/test-setup.mjs --test --test-timeout=60000 \"apps/**/*.test.js\" \"apps/**/*.test.ts\" \"packages/**/*.test.js\" \"packages/**/*.test.ts\"",
     "test:full": "node --test --test-timeout=120000 \"apps/**/*.test.js\" \"apps/**/*.test.ts\" \"packages/**/*.test.js\" \"packages/**/*.test.ts\"",
     "typecheck": "tsc -p tsconfig.json",
-    "pg:proof": "node tools/pg-proof.mjs"
+    "pg:proof": "node tools/pg-proof.mjs",
+    "mail:proof": "node tools/mail-proof.mjs"
   },
   "type": "module",
   "version": "0.1.0",

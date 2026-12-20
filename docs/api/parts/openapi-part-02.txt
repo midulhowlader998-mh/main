@@ -1,3 +1,1430 @@
+        "x-schema-status": "envelope-only",
+        "security": [],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/booking/slots/{id}/book": {
+      "post": {
+        "operationId": "booking_post_api_v1_booking_slots_by_id_book",
+        "summary": "POST /api/v1/booking/slots/:id/book",
+        "description": "Any verified session.",
+        "tags": [
+          "booking"
+        ],
+        "x-module": "booking",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/booking/slots/{id}/cancel": {
+      "post": {
+        "operationId": "booking_post_api_v1_booking_slots_by_id_cancel",
+        "summary": "POST /api/v1/booking/slots/:id/cancel",
+        "description": "Any verified session.",
+        "tags": [
+          "booking"
+        ],
+        "x-module": "booking",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/booking/slots/{id}/close": {
+      "post": {
+        "operationId": "booking_post_api_v1_booking_slots_by_id_close",
+        "summary": "POST /api/v1/booking/slots/:id/close",
+        "description": "Any verified session.",
+        "tags": [
+          "booking"
+        ],
+        "x-module": "booking",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/booking/slots/{id}/reopen": {
+      "post": {
+        "operationId": "booking_post_api_v1_booking_slots_by_id_reopen",
+        "summary": "POST /api/v1/booking/slots/:id/reopen",
+        "description": "Any verified session.",
+        "tags": [
+          "booking"
+        ],
+        "x-module": "booking",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/books": {
+      "get": {
+        "operationId": "books_get_api_v1_books",
+        "summary": "GET /api/v1/books",
+        "description": "Public: no session required.",
+        "tags": [
+          "books"
+        ],
+        "x-module": "books",
+        "x-permission": "public",
+        "x-schema-status": "envelope-only",
+        "security": [],
+        "responses": {
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      },
+      "post": {
+        "operationId": "books_post_api_v1_books",
+        "summary": "POST /api/v1/books",
+        "description": "Any verified session.",
+        "tags": [
+          "books"
+        ],
+        "x-module": "books",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/books/admin/stats": {
+      "get": {
+        "operationId": "books_get_api_v1_books_admin_stats",
+        "summary": "GET /api/v1/books/admin/stats",
+        "description": "Verified session plus the RBAC grant `platform.billing.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "books"
+        ],
+        "x-module": "books",
+        "x-permission": "platform.billing.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/books/bookmarks": {
+      "get": {
+        "operationId": "books_get_api_v1_books_bookmarks",
+        "summary": "GET /api/v1/books/bookmarks",
+        "description": "Any verified session.",
+        "tags": [
+          "books"
+        ],
+        "x-module": "books",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      },
+      "post": {
+        "operationId": "books_post_api_v1_books_bookmarks",
+        "summary": "POST /api/v1/books/bookmarks",
+        "description": "Any verified session.",
+        "tags": [
+          "books"
+        ],
+        "x-module": "books",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/books/bookmarks/{id}": {
+      "delete": {
+        "operationId": "books_delete_api_v1_books_bookmarks_by_id",
+        "summary": "DELETE /api/v1/books/bookmarks/:id",
+        "description": "Any verified session.",
+        "tags": [
+          "books"
+        ],
+        "x-module": "books",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/books/continue-reading": {
+      "get": {
+        "operationId": "books_get_api_v1_books_continue_reading",
+        "summary": "GET /api/v1/books/continue-reading",
+        "description": "Any verified session.",
+        "tags": [
+          "books"
+        ],
+        "x-module": "books",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/books/entitlements": {
+      "post": {
+        "operationId": "books_post_api_v1_books_entitlements",
+        "summary": "POST /api/v1/books/entitlements",
+        "description": "Verified session plus the RBAC grant `platform.billing.refund` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "books"
+        ],
+        "x-module": "books",
+        "x-permission": "platform.billing.refund",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/books/entitlements/{id}": {
+      "delete": {
+        "operationId": "books_delete_api_v1_books_entitlements_by_id",
+        "summary": "DELETE /api/v1/books/entitlements/:id",
+        "description": "Verified session plus the RBAC grant `platform.billing.refund` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "books"
+        ],
+        "x-module": "books",
+        "x-permission": "platform.billing.refund",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/books/library": {
+      "get": {
+        "operationId": "books_get_api_v1_books_library",
+        "summary": "GET /api/v1/books/library",
+        "description": "Any verified session.",
+        "tags": [
+          "books"
+        ],
+        "x-module": "books",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/books/my-entitlements": {
+      "get": {
+        "operationId": "books_get_api_v1_books_my_entitlements",
+        "summary": "GET /api/v1/books/my-entitlements",
+        "description": "Any verified session.",
+        "tags": [
+          "books"
+        ],
+        "x-module": "books",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/books/{id}": {
+      "get": {
+        "operationId": "books_get_api_v1_books_by_id",
+        "summary": "GET /api/v1/books/:id",
+        "description": "Any verified session.",
+        "tags": [
+          "books"
+        ],
+        "x-module": "books",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "books_patch_api_v1_books_by_id",
+        "summary": "PATCH /api/v1/books/:id",
+        "description": "Any verified session.",
+        "tags": [
+          "books"
+        ],
+        "x-module": "books",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/books/{id}/archive": {
+      "post": {
+        "operationId": "books_post_api_v1_books_by_id_archive",
+        "summary": "POST /api/v1/books/:id/archive",
+        "description": "Any verified session.",
+        "tags": [
+          "books"
+        ],
+        "x-module": "books",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/books/{id}/chapters": {
+      "post": {
+        "operationId": "books_post_api_v1_books_by_id_chapters",
+        "summary": "POST /api/v1/books/:id/chapters",
+        "description": "Any verified session.",
+        "tags": [
+          "books"
+        ],
+        "x-module": "books",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/books/{id}/chapters/{chapterId}": {
+      "get": {
+        "operationId": "books_get_api_v1_books_by_id_chapters_by_chapterId",
+        "summary": "GET /api/v1/books/:id/chapters/:chapterId",
+        "description": "Any verified session.",
+        "tags": [
+          "books"
+        ],
+        "x-module": "books",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "chapterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "books_patch_api_v1_books_by_id_chapters_by_chapterId",
+        "summary": "PATCH /api/v1/books/:id/chapters/:chapterId",
+        "description": "Any verified session.",
+        "tags": [
+          "books"
+        ],
+        "x-module": "books",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "chapterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "books_delete_api_v1_books_by_id_chapters_by_chapterId",
+        "summary": "DELETE /api/v1/books/:id/chapters/:chapterId",
+        "description": "Any verified session.",
+        "tags": [
+          "books"
+        ],
+        "x-module": "books",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "chapterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/books/{id}/library": {
+      "post": {
+        "operationId": "books_post_api_v1_books_by_id_library",
+        "summary": "POST /api/v1/books/:id/library",
+        "description": "Any verified session.",
+        "tags": [
+          "books"
+        ],
+        "x-module": "books",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "books_delete_api_v1_books_by_id_library",
+        "summary": "DELETE /api/v1/books/:id/library",
+        "description": "Any verified session.",
+        "tags": [
+          "books"
+        ],
+        "x-module": "books",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/books/{id}/progress": {
+      "get": {
+        "operationId": "books_get_api_v1_books_by_id_progress",
+        "summary": "GET /api/v1/books/:id/progress",
+        "description": "Any verified session.",
+        "tags": [
+          "books"
+        ],
+        "x-module": "books",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      },
+      "post": {
+        "operationId": "books_post_api_v1_books_by_id_progress",
+        "summary": "POST /api/v1/books/:id/progress",
+        "description": "Any verified session.",
+        "tags": [
+          "books"
+        ],
+        "x-module": "books",
+        "x-permission": "authenticated",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/chat/blocks": {
+      "get": {
+        "operationId": "chat_get_api_v1_chat_blocks",
+        "summary": "GET /api/v1/chat/blocks",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "chat"
+        ],
+        "x-module": "chat",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      },
+      "post": {
+        "operationId": "chat_post_api_v1_chat_blocks",
+        "summary": "POST /api/v1/chat/blocks",
+        "description": "Verified session plus the RBAC grant `tenant.resource.create` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "chat"
+        ],
+        "x-module": "chat",
+        "x-permission": "tenant.resource.create",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/chat/blocks/{userId}": {
+      "delete": {
+        "operationId": "chat_delete_api_v1_chat_blocks_by_userId",
+        "summary": "DELETE /api/v1/chat/blocks/:userId",
+        "description": "Verified session plus the RBAC grant `tenant.resource.create` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "chat"
+        ],
+        "x-module": "chat",
+        "x-permission": "tenant.resource.create",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/chat/conversations": {
+      "get": {
+        "operationId": "chat_get_api_v1_chat_conversations",
+        "summary": "GET /api/v1/chat/conversations",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "chat"
+        ],
+        "x-module": "chat",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/chat/conversations/direct": {
+      "post": {
+        "operationId": "chat_post_api_v1_chat_conversations_direct",
+        "summary": "POST /api/v1/chat/conversations/direct",
+        "description": "Verified session plus the RBAC grant `tenant.resource.create` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "chat"
+        ],
+        "x-module": "chat",
+        "x-permission": "tenant.resource.create",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
@@ -10800,1362 +12227,3 @@
         },
         "responses": {
           "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/earning/reviews/{id}": {
-      "patch": {
-        "operationId": "earning_patch_api_v1_earning_reviews_by_id",
-        "summary": "PATCH /api/v1/earning/reviews/:id",
-        "description": "Any verified session.",
-        "tags": [
-          "earning"
-        ],
-        "x-module": "earning",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/earning/reviews/{id}/reply": {
-      "post": {
-        "operationId": "earning_post_api_v1_earning_reviews_by_id_reply",
-        "summary": "POST /api/v1/earning/reviews/:id/reply",
-        "description": "Any verified session.",
-        "tags": [
-          "earning"
-        ],
-        "x-module": "earning",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/exams": {
-      "get": {
-        "operationId": "exam_get_api_v1_exams",
-        "summary": "GET /api/v1/exams",
-        "description": "Verified session plus the RBAC grant `tenant.exam.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "exam"
-        ],
-        "x-module": "exam",
-        "x-permission": "tenant.exam.read",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      },
-      "post": {
-        "operationId": "exam_post_api_v1_exams",
-        "summary": "POST /api/v1/exams",
-        "description": "Verified session plus the RBAC grant `tenant.exam.manage` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "exam"
-        ],
-        "x-module": "exam",
-        "x-permission": "tenant.exam.manage",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/exams/attempts/{attemptId}": {
-      "get": {
-        "operationId": "exam_get_api_v1_exams_attempts_by_attemptId",
-        "summary": "GET /api/v1/exams/attempts/:attemptId",
-        "description": "Verified session plus the RBAC grant `tenant.exam.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "exam"
-        ],
-        "x-module": "exam",
-        "x-permission": "tenant.exam.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "attemptId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/exams/attempts/{attemptId}/mark-cq": {
-      "post": {
-        "operationId": "exam_post_api_v1_exams_attempts_by_attemptId_mark_cq",
-        "summary": "POST /api/v1/exams/attempts/:attemptId/mark-cq",
-        "description": "Verified session plus the RBAC grant `tenant.exam.manage` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "exam"
-        ],
-        "x-module": "exam",
-        "x-permission": "tenant.exam.manage",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "attemptId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/exams/attempts/{attemptId}/result": {
-      "get": {
-        "operationId": "exam_get_api_v1_exams_attempts_by_attemptId_result",
-        "summary": "GET /api/v1/exams/attempts/:attemptId/result",
-        "description": "Verified session plus the RBAC grant `tenant.exam.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "exam"
-        ],
-        "x-module": "exam",
-        "x-permission": "tenant.exam.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "attemptId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/exams/attempts/{attemptId}/submit": {
-      "post": {
-        "operationId": "exam_post_api_v1_exams_attempts_by_attemptId_submit",
-        "summary": "POST /api/v1/exams/attempts/:attemptId/submit",
-        "description": "Verified session plus the RBAC grant `tenant.exam.attempt` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "exam"
-        ],
-        "x-module": "exam",
-        "x-permission": "tenant.exam.attempt",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "attemptId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/exams/{id}": {
-      "get": {
-        "operationId": "exam_get_api_v1_exams_by_id",
-        "summary": "GET /api/v1/exams/:id",
-        "description": "Verified session plus the RBAC grant `tenant.exam.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "exam"
-        ],
-        "x-module": "exam",
-        "x-permission": "tenant.exam.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/exams/{id}/attempts": {
-      "post": {
-        "operationId": "exam_post_api_v1_exams_by_id_attempts",
-        "summary": "POST /api/v1/exams/:id/attempts",
-        "description": "Verified session plus the RBAC grant `tenant.exam.attempt` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "exam"
-        ],
-        "x-module": "exam",
-        "x-permission": "tenant.exam.attempt",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/exams/{id}/close": {
-      "post": {
-        "operationId": "exam_post_api_v1_exams_by_id_close",
-        "summary": "POST /api/v1/exams/:id/close",
-        "description": "Verified session plus the RBAC grant `tenant.exam.manage` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "exam"
-        ],
-        "x-module": "exam",
-        "x-permission": "tenant.exam.manage",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/exams/{id}/publish": {
-      "post": {
-        "operationId": "exam_post_api_v1_exams_by_id_publish",
-        "summary": "POST /api/v1/exams/:id/publish",
-        "description": "Verified session plus the RBAC grant `tenant.exam.manage` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "exam"
-        ],
-        "x-module": "exam",
-        "x-permission": "tenant.exam.manage",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/exams/{id}/publish-results": {
-      "post": {
-        "operationId": "exam_post_api_v1_exams_by_id_publish_results",
-        "summary": "POST /api/v1/exams/:id/publish-results",
-        "description": "Verified session plus the RBAC grant `tenant.exam.manage` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "exam"
-        ],
-        "x-module": "exam",
-        "x-permission": "tenant.exam.manage",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/exams/{id}/results": {
-      "get": {
-        "operationId": "exam_get_api_v1_exams_by_id_results",
-        "summary": "GET /api/v1/exams/:id/results",
-        "description": "Verified session plus the RBAC grant `tenant.exam.manage` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "exam"
-        ],
-        "x-module": "exam",
-        "x-permission": "tenant.exam.manage",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/exams/{id}/stats": {
-      "get": {
-        "operationId": "exam_get_api_v1_exams_by_id_stats",
-        "summary": "GET /api/v1/exams/:id/stats",
-        "description": "Verified session plus the RBAC grant `tenant.exam.manage` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "exam"
-        ],
-        "x-module": "exam",
-        "x-permission": "tenant.exam.manage",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/fees/audit": {
-      "get": {
-        "operationId": "fees_get_api_v1_fees_audit",
-        "summary": "GET /api/v1/fees/audit",
-        "description": "Verified session plus the RBAC grant `tenant.fees.manage` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "fees"
-        ],
-        "x-module": "fees",
-        "x-permission": "tenant.fees.manage",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/fees/collections": {
-      "get": {
-        "operationId": "fees_get_api_v1_fees_collections",
-        "summary": "GET /api/v1/fees/collections",
-        "description": "Verified session plus the RBAC grant `tenant.fees.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "fees"
-        ],
-        "x-module": "fees",
-        "x-permission": "tenant.fees.read",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/fees/collections/{id}": {
-      "get": {
-        "operationId": "fees_get_api_v1_fees_collections_by_id",
-        "summary": "GET /api/v1/fees/collections/:id",
-        "description": "Verified session plus the RBAC grant `tenant.fees.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "fees"
-        ],
-        "x-module": "fees",
-        "x-permission": "tenant.fees.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/fees/collections/{id}/receipt": {
-      "get": {
-        "operationId": "fees_get_api_v1_fees_collections_by_id_receipt",
-        "summary": "GET /api/v1/fees/collections/:id/receipt",
-        "description": "Verified session plus the RBAC grant `tenant.fees.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "fees"
-        ],
-        "x-module": "fees",
-        "x-permission": "tenant.fees.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/fees/collections/{id}/reject": {
-      "post": {
-        "operationId": "fees_post_api_v1_fees_collections_by_id_reject",
-        "summary": "POST /api/v1/fees/collections/:id/reject",
-        "description": "Verified session plus the RBAC grant `tenant.fees.collect` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "fees"
-        ],
-        "x-module": "fees",
-        "x-permission": "tenant.fees.collect",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/fees/collections/{id}/reverse": {
-      "post": {
-        "operationId": "fees_post_api_v1_fees_collections_by_id_reverse",
-        "summary": "POST /api/v1/fees/collections/:id/reverse",
-        "description": "Verified session plus the RBAC grant `tenant.fees.manage` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "fees"
-        ],
-        "x-module": "fees",
-        "x-permission": "tenant.fees.manage",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/fees/collections/{id}/verify": {
-      "post": {
-        "operationId": "fees_post_api_v1_fees_collections_by_id_verify",
-        "summary": "POST /api/v1/fees/collections/:id/verify",
-        "description": "Verified session plus the RBAC grant `tenant.fees.collect` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "fees"
-        ],
-        "x-module": "fees",
-        "x-permission": "tenant.fees.collect",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/fees/collections/{id}/verify-gateway": {
-      "post": {
-        "operationId": "fees_post_api_v1_fees_collections_by_id_verify_gateway",
-        "summary": "POST /api/v1/fees/collections/:id/verify-gateway",
-        "description": "Verified session plus the RBAC grant `tenant.fees.collect` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "fees"
-        ],
-        "x-module": "fees",
-        "x-permission": "tenant.fees.collect",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/fees/invoices": {
-      "get": {
-        "operationId": "fees_get_api_v1_fees_invoices",
-        "summary": "GET /api/v1/fees/invoices",
-        "description": "Verified session plus the RBAC grant `tenant.fees.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "fees"
-        ],
-        "x-module": "fees",
-        "x-permission": "tenant.fees.read",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      },
-      "post": {
-        "operationId": "fees_post_api_v1_fees_invoices",
-        "summary": "POST /api/v1/fees/invoices",
-        "description": "Verified session plus the RBAC grant `tenant.fees.collect` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "fees"
-        ],
-        "x-module": "fees",
-        "x-permission": "tenant.fees.collect",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/fees/invoices/generate": {
-      "post": {
-        "operationId": "fees_post_api_v1_fees_invoices_generate",
-        "summary": "POST /api/v1/fees/invoices/generate",
-        "description": "Verified session plus the RBAC grant `tenant.fees.collect` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "fees"
-        ],
-        "x-module": "fees",
-        "x-permission": "tenant.fees.collect",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/fees/invoices/{id}": {
-      "get": {
-        "operationId": "fees_get_api_v1_fees_invoices_by_id",
-        "summary": "GET /api/v1/fees/invoices/:id",
-        "description": "Verified session plus the RBAC grant `tenant.fees.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "fees"
-        ],
-        "x-module": "fees",
-        "x-permission": "tenant.fees.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/fees/invoices/{id}/collections": {
-      "post": {
-        "operationId": "fees_post_api_v1_fees_invoices_by_id_collections",
-        "summary": "POST /api/v1/fees/invoices/:id/collections",
-        "description": "Verified session plus the RBAC grant `tenant.fees.collect` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "fees"
-        ],
-        "x-module": "fees",
-        "x-permission": "tenant.fees.collect",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/fees/invoices/{id}/issue": {
-      "post": {
-        "operationId": "fees_post_api_v1_fees_invoices_by_id_issue",
-        "summary": "POST /api/v1/fees/invoices/:id/issue",
-        "description": "Verified session plus the RBAC grant `tenant.fees.collect` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "fees"
-        ],
-        "x-module": "fees",
-        "x-permission": "tenant.fees.collect",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {

@@ -85,6 +85,10 @@ test("MFA status: enabled/pending/disabled/error/checking render only the server
 
     const checking = renderSecurity(locale, { status: "checking", data: {}, errors: {} });
     assert.ok(checking.includes(t(locale, "page.checking")));
+    // Wave 23 / SEC-35: login challenges for MFA (real-API proven in
+    // real-api-e2e.test.js); the page states that scope plainly.
+    assert.ok(on.includes(escapeHtml(t(locale, "security.mfaScopeNote"))),
+      "MFA login scope stated while MFA is on");
   }
 });
 

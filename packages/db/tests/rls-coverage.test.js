@@ -172,10 +172,22 @@ test("RLS: every kill-switch history table is classified (Wave 19)", async () =>
     "site-builder/sb_kill_switch_history",
     "sso/sso_kill_switch_history",
   ];
+  const platformDenyAll = [ // platform module, but history is
+    // deny-all anyway (Wave 23: identity, last module to gain a
+    // kill switch; actor/reason are ops data, service role only)
+    "identity/identity_kill_switch_history",
+  ];
   const found = [...tables.keys()]
     .filter((k) => k.endsWith("kill_switch_history")).sort();
-  assert.deepEqual(found, [...denyAll, ...platform].sort(),
+  assert.deepEqual(found, [...denyAll, ...platform, ...platformDenyAll].sort(),
     "kill-switch history inventory changed; classify consciously");
+  for (const key of platformDenyAll) {
+    const r = tables.get(key);
+    assert.ok(!TENANT_MODULES.includes(r.module), key);
+    assert.ok(r.enable && r.force, `${key} must be ENABLE+FORCE`);
+    assert.deepEqual([...r.policies], [],
+      `${key} history must be deny-all, not app-readable`);
+  }
   for (const key of denyAll) {
     const r = tables.get(key);
     assert.ok(TENANT_MODULES.includes(r.module), key);

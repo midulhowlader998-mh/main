@@ -51,19 +51,28 @@ envelope; the raw document is this directory's `openapi.json`.
   writes to non-public routes, and the pipeline error responses
   (400/401/403/413/415/429/500 as applicable; `GET /health` is
   rate-limit-exempt and claims no 429).
-- **Real body schemas on core routes (16 operations):** auth
-  register/login/step-up/MFA (9), tenant create/context (2) and
-  wallet payout-destinations (5) carry request/response schemas read
+- **Real body schemas on core routes (49 operations):** auth
+  register/login/step-up/MFA (9), tenant create/context (2), wallet
+  payout-destinations (5), wallet account/balance/top-up/payout/
+  points (10), billing checkout/payment-intent/subscription/
+  invoices (6), payments charge/refund/webhook (4), institution
+  onboarding + preview (2), exam attempt start/submit (2) and fees
+  invoices/collections (9) carry request/response schemas read
   out of the handlers/services/validation code
   (`apps/api/src/server/openapi-overrides.js`), marked
   `x-schema-status: "documented"` with exact 2xx statuses and the
   real error codes. Where the server coerces instead of rejecting
-  (locale, rememberMe) or answers malformed credentials with the
-  generic `AUTH_INVALID`, the schema description says so.
-- **Envelope-only bodies everywhere else:** the route table carries
-  no body schemas, so none are invented. Those operations are marked
-  `x-schema-status: "envelope-only"`; success is the proven
-  `{ data, requestId }` envelope with free-form `data`, errors are
+  (locale, rememberMe, atPeriodEnd, non-string ids treated as `""`)
+  or answers malformed credentials with the generic `AUTH_INVALID`,
+  the schema description says so. Query/header parameters are
+  documented only where the handler actually reads them
+  (`walletId`, invoice paging/filters, `Idempotency-Key`,
+  webhook signature).
+- **Envelope-only bodies everywhere else:** the
+  route table carries no body schemas, so none are invented. Those
+  operations are marked `x-schema-status: "envelope-only"`; success
+  is the proven `{ data, requestId }` envelope with free-form
+  `data`, errors are
   `{ error: { code, message: { en, bn }, details? }, requestId }`,
   and the exact 2xx status is documented as `2XX`, not guessed.
   Query parameters are likewise not invented per endpoint.
