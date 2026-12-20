@@ -60,8 +60,11 @@ svc.createExam({
 Unknown fields are rejected everywhere. Lifecycle: `draft` →
 `publishExam(tenantId, id, { by })` → `closeExam(…, { by })`.
 `getExam(tenantId, id)` defaults to the **student view**: MCQ answer keys,
-explanations and CQ rubrics are stripped; `{ view: "author" }` is the
-explicit staff view (the parent app must authorize it).
+explanations and CQ rubrics are stripped. `{ view: "author" }` (also on
+`listExams`) is refused unless the caller passes `actorId` plus a staff
+`actorRole` (`author|teacher|marker|admin|ops`, exported as
+`AUTHOR_VIEW_ROLES`); the host must derive both from the session/RBAC,
+never from request input.
 
 ## Attempts & marking
 

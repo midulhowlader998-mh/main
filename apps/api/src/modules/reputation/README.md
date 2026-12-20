@@ -41,7 +41,10 @@ JS ESM, like the developer module. Parent app wires HTTP/auth and passes
   visibility. Public views are aggregates only — actor ids and raw events
   are never exposed. With explicit opt-in, the subject can export a signed,
   expiring portable credential (HMAC-SHA256, aggregates only) that another
-  surface can verify offline with `verifyCredential`.
+  surface can verify offline with `verifyCredential`. Verification fails
+  closed: a missing/short secret verifies nothing, `exp` is mandatory, the
+  token must have exactly two parts, and callers may bind
+  `expectedSubject`/`expectedIssuer`/`expectedAudience`.
 - **Kill-switch**: `setEnabled(false, {by, reason})` stops all writes and
   credential issuance; score/profile reads keep working so surfaces degrade
   to read-only trust instead of breaking.

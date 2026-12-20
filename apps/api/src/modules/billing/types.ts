@@ -32,6 +32,13 @@ export interface Price {
   interval: PriceInterval;
   taxRateBps: number;
   taxInclusive: boolean;
+  /**
+   * Free-trial length for this plan, set by the seller/ops at price
+   * creation (0 = no trial). Buyers can never choose or extend it —
+   * a client-sent trial length was the trial-abuse flaw (Wave9).
+   * Granted at most once per account per productRef, ever.
+   */
+  trialDays: number;
   active: boolean;
   /** Prices are immutable; a change creates a new version (old checkouts keep their snapshot). */
   version: number;
@@ -155,6 +162,11 @@ export interface Subscription {
   status: SubscriptionStatus;
   currentPeriodStart: string;
   currentPeriodEnd: string;
+  /**
+   * When this subscription's trial ends/ended; null = never trialled.
+   * Retained after renewal/cancel as the trial-used record that blocks
+   * repeat trials for the same account + product.
+   */
   trialEndsAt: string | null;
   cancelAtPeriodEnd: boolean;
   failedRenewals: number;

@@ -92,7 +92,7 @@ no way to message someone outside your tenant (institution/community).
 | `rate-limit.js` | sliding-window `RateLimiter` |
 | `kill-switch.js` | feature flags |
 | `errors.js` | `ChatError` with `code` (+ `statusCode` where relevant) |
-| `migrations/0001_chat_up.sql` / `_down.sql` | PostgreSQL schema, RLS tenant isolation |
+| `migrations/0001_chat.sql` / `0001_chat.down.sql` | PostgreSQL schema, RLS tenant isolation |
 | `tests/chat.test.js` | 20 `node --test` tests |
 
 ## Honest gaps — not built, not faked

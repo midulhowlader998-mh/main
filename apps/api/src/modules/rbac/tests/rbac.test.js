@@ -58,7 +58,7 @@ test("catalog/matrix invariants: 43 permissions, 9 roles, scope-pure, counted", 
 });
 
 test("migration seed equals the code matrix exactly (no drift)", () => {
-  const sql = readFileSync(new URL("../migrations/0001_rbac_up.sql", import.meta.url), "utf8");
+  const sql = readFileSync(new URL("../migrations/0001_rbac.sql", import.meta.url), "utf8");
   const seededPairs = [...sql.matchAll(/\('role_([a-z_]+)', '([a-z]+\.[a-z0-9_.]+)'\)/g)]
     .map((m) => `${m[1]}|${m[2]}`).sort();
   const codePairs = ROLE_DEFINITIONS
@@ -170,6 +170,55 @@ test("delegation depth is bounded; delegatable grants need expiry and a delegata
   const ok = service.assignRole("u1", { userId: "u2", roleCode: "tenant_member",
     tenantId: T1, expiresAt: now() + 10 * DAY });
   assert.equal(ok.delegationDepth, 2);
+});
+
+test("temp admin cannot mint permanent/longer admin; equal expiry ok (Wave9)", () => {
+  const { service, now, advance } = seeded();
+  // Temporary tenant_admin for 7 days (not delegatable-flagged).
+  service.assignRole("owner1", { userId: "tempAdmin", roleCode: "tenant_admin",
+    tenantId: T1, expiresAt: now() + 7 * DAY });
+  // Permanent grant (no expiresAt) must NOT slip past the outlive check.
+  assert.equal(code(() => service.assignRole("tempAdmin",
+    { userId: "accomplice", roleCode: "tenant_admin", tenantId: T1 })), "DELEGATION_LIMIT");
+  assert.equal(service.can("accomplice", "tenant.rbac.assign", { tenantId: T1 }), false);
+  // Longer-than-self and permanent member grants are likewise blocked.
+  assert.equal(code(() => service.assignRole("tempAdmin",
+    { userId: "accomplice", roleCode: "tenant_admin", tenantId: T1,
+      expiresAt: now() + 8 * DAY })), "DELEGATION_LIMIT");
+  assert.equal(code(() => service.assignRole("tempAdmin",
+    { userId: "accomplice", roleCode: "tenant_member", tenantId: T1 })), "DELEGATION_LIMIT");
+  // A grant ending exactly when the temp admin ends is allowed, and the
+  // chain cannot extend it further.
+  const bounded = service.assignRole("tempAdmin",
+    { userId: "helper", roleCode: "tenant_admin", tenantId: T1, expiresAt: now() + 7 * DAY });
+  assert.equal(bounded.active, true);
+  assert.equal(code(() => service.assignRole("helper",
+    { userId: "accomplice", roleCode: "tenant_admin", tenantId: T1 })), "DELEGATION_LIMIT");
+  advance(7 * DAY + 1);
+  assert.equal(service.can("helper", "tenant.rbac.assign", { tenantId: T1 }), false);
+  assert.equal(service.can("tempAdmin", "tenant.rbac.assign", { tenantId: T1 }), false);
+  // Permanent admin (owner-granted) can still make permanent grants.
+  service.assignRole("owner1", { userId: "permAdmin", roleCode: "tenant_admin", tenantId: T1 });
+  const perm = service.assignRole("permAdmin",
+    { userId: "accomplice", roleCode: "tenant_member", tenantId: T1 });
+  assert.equal(perm.expiresAt, null);
+  assert.equal(perm.active, true);
+});
+
+test("temp admin cannot expand a custom role into a permanent grant (Wave9)", () => {
+  const { service, now } = seeded();
+  service.createCustomRole("owner1", { tenantId: T1, code: "editor",
+    name: "Editor", permissions: ["tenant.resource.read"] });
+  service.assignRole("owner1", { userId: "ed1", roleCode: "editor", tenantId: T1 }); // permanent
+  service.assignRole("owner1", { userId: "tempAdmin", roleCode: "tenant_admin",
+    tenantId: T1, expiresAt: now() + 7 * DAY });
+  assert.equal(code(() => service.updateCustomRole("tempAdmin", { tenantId: T1, code: "editor",
+    permissions: ["tenant.resource.read", "tenant.resource.delete"] })), "DELEGATION_LIMIT");
+  assert.equal(service.can("ed1", "tenant.resource.delete", { tenantId: T1 }), false);
+  // Shrinking/renaming (de-escalation) by the temp admin still works.
+  const renamed = service.updateCustomRole("tempAdmin", { tenantId: T1, code: "editor",
+    name: "Editor Renamed" });
+  assert.equal(renamed.name, "Editor Renamed");
 });
 
 test("expiry: expired assignment grants nothing, reason says expired", () => {

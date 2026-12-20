@@ -4,7 +4,7 @@
  */
 export { BillingError, billingErrorBody } from "./errors.ts";
 export type { BillingErrorCode } from "./errors.ts";
-export { BillingService, BILLING_PERMISSIONS, addInterval } from "./service.ts";
+export { BillingService, BILLING_PERMISSIONS, MAX_TRIAL_DAYS, addInterval } from "./service.ts";
 export { createBillingRouter, billingRoutes } from "./routes.ts";
 export type { BillingHttpRequest, BillingHttpResponse, BillingRoute } from "./routes.ts";
 export { InMemoryBillingStore } from "./store.ts";

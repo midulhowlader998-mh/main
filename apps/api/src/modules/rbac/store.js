@@ -1,6 +1,6 @@
 /**
  * In-memory reference store — the contract a production adapter implements
- * over migrations/0001_rbac_up.sql. Records are plain JSON-safe objects.
+ * over migrations/0001_rbac.sql. Records are plain JSON-safe objects.
  * Custom roles are keyed per tenant: the same code in two tenants is two
  * unrelated roles.
  */

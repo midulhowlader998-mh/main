@@ -34,7 +34,11 @@ test double (real HMAC, fake money) and must never ship.
   event is not marked processed and the gateway retry completes it.
 - `payment.failed` leaves the checkout open for retry until expiry.
 - Subscriptions: `incomplete` until a verified payment activates them
-  (entitlement never precedes proof), `trialing`, `active`, `past_due`
+  (entitlement never precedes proof), `trialing`, `active`, `past_due`.
+  Trial length is the seller-set `price.trialDays` (≤90, recurring
+  only) — buyer-sent `trialDays` is ignored — and a trial is granted
+  once per account per product ever (cancel/re-subscribe or a new price
+  version must pay; no parallel entitled subscription per product).
   with configurable grace, `cancelled`, `expired` after configurable
   failed renewals. Cancel-at-period-end keeps benefit until the period
   end recorded on the subscription; the renewal worker then cancels

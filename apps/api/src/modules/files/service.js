@@ -54,6 +54,17 @@ export class FilesService {
       fail("FILE_NOT_FOUND", "file not found", { statusCode: 404 });
     return f;
   }
+  // Writes are owner-or-admin regardless of visibility: "tenant" visibility
+  // grants same-tenant READ only, never complete/abort/delete/link control
+  // over another member's file. isAdmin must be derived by the host from the
+  // session/RBAC, never from the request body.
+  #writable(tenantId, actorId, fileId, { isAdmin = false } = {}) {
+    const f = this.#visible(tenantId, actorId, fileId, { isAdmin });
+    if (f.ownerId !== actorId && !isAdmin)
+      fail("FILE_FORBIDDEN", "only the file owner or a tenant admin can do this",
+           { statusCode: 403 });
+    return f;
+  }
   #view(f) {
     const { storageKey, declarationHash, ...pub } = f;
     return { ...pub, downloadable: this.#downloadable(f),
@@ -124,7 +135,7 @@ export class FilesService {
   completeUpload({ tenantId, actorId, fileId, actualSizeBytes, actualSha256 = null, headerBytes = null, isAdmin = false } = {}) {
     this.killSwitch.assertEnabled("uploads");
     this.#requireActor(tenantId, actorId);
-    const f = this.#visible(tenantId, actorId, fileId, { isAdmin });
+    const f = this.#writable(tenantId, actorId, fileId, { isAdmin });
     if (f.status !== "pending_upload")
       fail("UPLOAD_NOT_PENDING", `upload is ${f.status}, not pending_upload`, { statusCode: 409 });
     if (this.now() > Date.parse(f.uploadExpiresAt)) {
@@ -159,7 +170,7 @@ export class FilesService {
 
   abortUpload({ tenantId, actorId, fileId, isAdmin = false } = {}) {
     this.#requireActor(tenantId, actorId);
-    const f = this.#visible(tenantId, actorId, fileId, { isAdmin });
+    const f = this.#writable(tenantId, actorId, fileId, { isAdmin });
     if (f.status !== "pending_upload")
       fail("UPLOAD_NOT_PENDING", `only a pending upload can be aborted (status is ${f.status})`, { statusCode: 409 });
     f.status = "expired"; f.updatedAt = this.#iso(); this.store.put(f);
@@ -243,7 +254,7 @@ export class FilesService {
     this.killSwitch.assertEnabled("signedLinks");
     this.killSwitch.assertEnabled("downloads");
     this.#requireActor(tenantId, actorId);
-    const f = this.#visible(tenantId, actorId, fileId, { isAdmin });
+    const f = this.#writable(tenantId, actorId, fileId, { isAdmin });
     if (!this.#downloadable(f))
       fail("FILE_NOT_DOWNLOADABLE", this.#blockedReason(f), { statusCode: 409 });
     const link = this.links.issue({ fileId: f.id, tenantId, purpose, ttlSeconds, maxDownloads });
@@ -273,7 +284,7 @@ export class FilesService {
   }
   revokeSignedLink({ tenantId, actorId, fileId, jti, isAdmin = false } = {}) {
     this.#requireActor(tenantId, actorId);
-    const f = this.#visible(tenantId, actorId, fileId, { isAdmin });
+    const f = this.#writable(tenantId, actorId, fileId, { isAdmin });
     const out = this.links.revoke(jti);
     this.#audit(actorId, "link.revoked", f, { jti });
     return out;
@@ -281,7 +292,7 @@ export class FilesService {
 
   deleteFile({ tenantId, actorId, fileId, isAdmin = false } = {}) {
     this.#requireActor(tenantId, actorId);
-    const f = this.#visible(tenantId, actorId, fileId, { isAdmin });
+    const f = this.#writable(tenantId, actorId, fileId, { isAdmin });
     const prevStatus = f.status;
     const storageKey = f.storageKey;
     f.status = "deleted"; f.updatedAt = this.#iso(); this.store.put(f); // tombstone blocks links

@@ -31,20 +31,45 @@ export function canView(privacy, { viewerId, viewerRole } = {}, subjectId) {
 // with the shared secret. It carries aggregates only — no events, no actors.
 const b64url = (buf) => Buffer.from(buf).toString("base64url");
 export function signCredential(payload, secret) {
-  if (!secret || secret.length < 16) fail("INVALID_CREDENTIAL", "signing secret too short");
+  if (typeof secret !== "string" || secret.length < 16) fail("INVALID_CREDENTIAL", "signing secret too short");
+  if (!payload || typeof payload.exp !== "number" || !Number.isFinite(payload.exp))
+    fail("INVALID_CREDENTIAL", "credential payload must carry a numeric exp");
   const body = b64url(JSON.stringify(payload));
   const sig = createHmac("sha256", secret).update(body).digest("base64url");
   return `${body}.${sig}`;
 }
-export function verifyCredential(token, secret, { now = Date.now() } = {}) {
-  if (typeof token !== "string" || !token.includes(".")) return { ok: false, reason: "malformed" };
-  const [body, sig] = token.split(".");
-  const expected = createHmac("sha256", secret ?? "").update(body).digest();
+export function verifyCredential(token, secret,
+    { now = Date.now(), expectedSubject = null, expectedIssuer = null,
+      expectedAudience = null } = {}) {
+  // Fail closed: a missing/short secret must never verify anything (an empty
+  // HMAC key is public knowledge, so anyone could forge a credential).
+  if (typeof secret !== "string" || secret.length < 16)
+    return { ok: false, reason: "secret_not_configured" };
+  if (typeof token !== "string") return { ok: false, reason: "malformed" };
+  const parts = token.split(".");
+  if (parts.length !== 2 || !parts[0] || !parts[1])
+    return { ok: false, reason: "malformed" };
+  const [body, sig] = parts;
+  const expected = createHmac("sha256", secret).update(body).digest();
   let given; try { given = Buffer.from(sig, "base64url"); } catch { return { ok: false, reason: "malformed" }; }
   if (given.length !== expected.length || !timingSafeEqual(given, expected))
     return { ok: false, reason: "bad_signature" };
   let payload; try { payload = JSON.parse(Buffer.from(body, "base64url").toString()); }
   catch { return { ok: false, reason: "malformed" }; }
-  if (payload.exp && now > payload.exp) return { ok: false, reason: "expired" };
+  if (!payload || typeof payload !== "object" || Array.isArray(payload))
+    return { ok: false, reason: "malformed" };
+  // exp is mandatory: a credential without expiry never expires.
+  if (typeof payload.exp !== "number" || !Number.isFinite(payload.exp))
+    return { ok: false, reason: "missing_exp" };
+  if (now > payload.exp) return { ok: false, reason: "expired" };
+  if (payload.iat !== undefined &&
+      (typeof payload.iat !== "number" || !Number.isFinite(payload.iat) || payload.iat > now))
+    return { ok: false, reason: "malformed" };
+  if (expectedSubject !== null && payload.sub !== expectedSubject)
+    return { ok: false, reason: "subject_mismatch" };
+  if (expectedIssuer !== null && payload.iss !== expectedIssuer)
+    return { ok: false, reason: "issuer_mismatch" };
+  if (expectedAudience !== null && payload.aud !== expectedAudience)
+    return { ok: false, reason: "audience_mismatch" };
   return { ok: true, payload };
 }

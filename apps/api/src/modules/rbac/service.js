@@ -221,7 +221,13 @@ export class RbacService {
    *    cannot be replicated down an endless chain;
    *  - a delegatable grant (canDelegate) needs an actor assignment that is
    *    itself delegatable, must expire within 90 days, and may not outlive
-   *    the actor assignment it derives from.
+   *    the actor assignment it derives from;
+   *  - NO grant may outlive the actor assignment it derives from: a
+   *    temporary (expiring) admin can only make grants that expire no
+   *    later than their own, and a PERMANENT grant (expiresAt null)
+   *    requires a permanent granting assignment. (Previously a null
+   *    expiry slipped past the outlive check, so a temp admin could mint
+   *    a permanent admin — Wave9.)
    */
   assignRole(actorId, { userId, roleCode, tenantId = null, expiresAt = null,
     canDelegate = false, reason = null } = {}) {
@@ -270,13 +276,15 @@ export class RbacService {
       .filter((a) => this._permissionsOfAssignment(a).includes(`${scope}.rbac.assign`))
       .filter((a) => a.delegationDepth < this.maxDelegationDepth)
       .filter((a) => !canDelegate || a.canDelegate)
-      .filter((a) => expiryMs == null || a.expiresAt == null || expiryMs <= a.expiresAt)
+      // Grant must not outlive its source: permanent grant needs a
+      // permanent source; expiring grant must end by the source's end.
+      .filter((a) => a.expiresAt == null || (expiryMs != null && expiryMs <= a.expiresAt))
       .sort((x, y) => x.delegationDepth - y.delegationDepth)[0];
     if (!granting) {
       fail("DELEGATION_LIMIT",
         canDelegate
           ? "no delegatable actor assignment can cover this grant (depth/expiry limit)"
-          : "delegation depth limit reached for this actor",
+          : "no actor assignment can cover this grant (depth limit, or grant would outlive a temporary assignment; permanent grants need a permanent actor assignment)",
         { status: 403 });
     }
     const assignment = this._newAssignment({
@@ -393,6 +401,24 @@ export class RbacService {
     // Expanding a custom role expands every assignee, so the NEW set must
     // still be a subset of the editor's own permissions.
     this._assertCustomSubset(actorId, tenantId, cleanPerms);
+    // Expansion is a permanent grant to existing (possibly permanent)
+    // assignees, so a temporary admin may shrink/rename but not expand:
+    // expansion needs a permanent actor assignment covering the new set.
+    const expanding = cleanPerms.some((code) => !existing.permissions.includes(code));
+    if (expanding) {
+      const permanentCover = this._activeAssignments(actorId, "tenant", tenantId)
+        .filter((a) => a.expiresAt == null)
+        .some((a) => {
+          const perms = this._permissionsOfAssignment(a);
+          return perms.includes("tenant.rbac.custom.update") &&
+            cleanPerms.every((code) => perms.includes(code));
+        });
+      if (!permanentCover) {
+        fail("DELEGATION_LIMIT",
+          "expanding a custom role requires a permanent actor assignment (temporary admins cannot make permanent grants)",
+          { status: 403 });
+      }
+    }
     const updated = { ...existing, name: cleanName, permissions: cleanPerms,
       version: existing.version + 1, updatedAt: iso(this.now()) };
     this._emit("custom_role_updated", {

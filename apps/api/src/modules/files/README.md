@@ -53,6 +53,9 @@ Every operation takes `tenantId`; a file in another tenant is
 indistinguishable from a missing file (`FILE_NOT_FOUND`, no existence leak).
 Within a tenant, `visibility: "private"` (default) is owner-only unless the
 host asserts `isAdmin`; `"tenant"` is readable by same-tenant actors.
+Visibility grants read only: complete/abort/delete and signed-link
+issue/revoke are owner-or-admin for every visibility (`FILE_FORBIDDEN`
+otherwise). `isAdmin` must come from the host session/RBAC, never the body.
 Listing/search/pagination are filtered the same way.
 
 ## Quota (`quota.js`)

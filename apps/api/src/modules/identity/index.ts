@@ -1,16 +1,16 @@
-export { IdentityError, type IdentityErrorCode } from "./errors.js";
-export { IdentityService } from "./service.js";
+export { IdentityError, type IdentityErrorCode } from "./errors.ts";
+export { IdentityService } from "./service.ts";
 export type {
   LoginResult,
   RegisterInput,
   RegisterResult,
   SessionView,
-} from "./service.js";
-export { InMemoryIdentityRepository } from "./memory-repository.js";
-export { identityRoutes } from "./routes.js";
-export type { IdentityRoute, RouteContext, RouteResult } from "./routes.js";
-export { RESERVED_HANDLES, foldConfusables, isReservedName } from "./validation.js";
-export { DEFAULT_IDENTITY_CONFIG } from "./types.js";
+} from "./service.ts";
+export { InMemoryIdentityRepository } from "./memory-repository.ts";
+export { identityRoutes } from "./routes.ts";
+export type { IdentityRoute, RouteContext, RouteResult } from "./routes.ts";
+export { RESERVED_HANDLES, foldConfusables, isReservedName } from "./validation.ts";
+export { DEFAULT_IDENTITY_CONFIG } from "./types.ts";
 export type {
   Account,
   ClosureBlockerPort,
@@ -25,4 +25,4 @@ export type {
   PublicProfile,
   Session,
   VerificationLevel,
-} from "./types.js";
+} from "./types.ts";

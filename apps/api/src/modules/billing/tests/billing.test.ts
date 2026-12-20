@@ -465,10 +465,16 @@ test("subscription: incomplete until paid, trial entitled, cancel-at-period-end 
     "SUBSCRIPTION_STATE_INVALID",
   );
 
-  // Trial path.
-  const trial = await h.service.createSubscription(buyer("buyer-2"), {
-    priceId: price.id,
+  // Trial path: length is the seller-set price trial, not a buyer input.
+  const trialPrice = await h.service.createPrice(seller, {
+    productRef: "plan-pro-trial",
+    currency: "BDT",
+    amountMinor: 99_900,
+    interval: "month",
     trialDays: 14,
+  });
+  const trial = await h.service.createSubscription(buyer("buyer-2"), {
+    priceId: trialPrice.id,
     idempotencyKey: "sub-trial-1",
   });
   assert.equal(trial.status, "trialing");
@@ -487,6 +493,66 @@ test("subscription: incomplete until paid, trial entitled, cancel-at-period-end 
   );
 });
 
+test("trial abuse: buyer cannot set/extend/repeat a trial (Wave9)", async () => {
+  const h = harness();
+  const router = createBillingRouter(h.service);
+  // No-trial plan + buyer body claiming 365 trial days => incomplete, no entitlement.
+  const plain = await h.service.createPrice(seller, {
+    productRef: "plan-plain", currency: "BDT", amountMinor: 10_000, interval: "month",
+  });
+  const spoof = await router({
+    method: "POST", path: "/api/v1/billing/subscriptions", actor: buyer("abuser"),
+    body: { priceId: plain.id, trialDays: 365 },
+    headers: { "idempotency-key": "abuse-spoof-1" },
+  });
+  assert.equal(spoof.status, 201);
+  const spoofSub = spoof.body["data"] as { id: string; status: string; trialEndsAt: string | null };
+  assert.equal(spoofSub.status, "incomplete");
+  assert.equal(spoofSub.trialEndsAt, null);
+  assert.equal(await h.service.hasEntitlement(buyer("abuser"), spoofSub.id), false);
+
+  // Seller trial is capped and recurring-only.
+  await expectCode(h.service.createPrice(seller, {
+    productRef: "plan-x", currency: "BDT", amountMinor: 10_000, interval: "month", trialDays: 365,
+  }), "VALIDATION_FAILED");
+  await expectCode(h.service.createPrice(seller, {
+    productRef: "plan-y", currency: "BDT", amountMinor: 10_000, interval: "one_time", trialDays: 7,
+  }), "VALIDATION_FAILED");
+
+  // One trial per account+product ever: cancel + re-subscribe must pay,
+  // even on a new price version of the same product.
+  const trialPrice = await h.service.createPrice(seller, {
+    productRef: "plan-trialled", currency: "BDT", amountMinor: 10_000, interval: "month", trialDays: 14,
+  });
+  const first = await h.service.createSubscription(buyer("abuser"), {
+    priceId: trialPrice.id, idempotencyKey: "abuse-trial-1",
+  });
+  assert.equal(first.status, "trialing");
+  // No parallel second subscription for the same product while trialling.
+  await expectCode(h.service.createSubscription(buyer("abuser"), {
+    priceId: trialPrice.id, idempotencyKey: "abuse-trial-dup",
+  }), "SUBSCRIPTION_STATE_INVALID");
+  await h.service.cancelSubscription(buyer("abuser"), first.id, { atPeriodEnd: false });
+  const second = await h.service.createSubscription(buyer("abuser"), {
+    priceId: trialPrice.id, idempotencyKey: "abuse-trial-2",
+  });
+  assert.equal(second.status, "incomplete");
+  assert.equal(second.trialEndsAt, null);
+  assert.equal(await h.service.hasEntitlement(buyer("abuser"), second.id), false);
+  const v2 = await h.service.createPrice(seller, {
+    productRef: "plan-trialled", currency: "BDT", amountMinor: 12_000, interval: "month", trialDays: 14,
+  });
+  const third = await h.service.createSubscription(buyer("abuser"), {
+    priceId: v2.id, idempotencyKey: "abuse-trial-3",
+  });
+  assert.equal(third.status, "incomplete");
+  // A different account still gets its own first trial.
+  const other = await h.service.createSubscription(buyer("newcomer"), {
+    priceId: trialPrice.id, idempotencyKey: "abuse-trial-other",
+  });
+  assert.equal(other.status, "trialing");
+});
+
 test("renewal: success extends + invoices; failures go past_due with grace then expire", async () => {
   const h = harness();
   const price = await h.service.createPrice(seller, {
@@ -495,10 +561,10 @@ test("renewal: success extends + invoices; failures go past_due with grace then 
     amountMinor: 49_900,
     interval: "month",
     taxRateBps: 1500,
+    trialDays: 7,
   });
   const sub = await h.service.createSubscription(buyer(), {
     priceId: price.id,
-    trialDays: 7,
     idempotencyKey: "rn-create-1",
   });
 

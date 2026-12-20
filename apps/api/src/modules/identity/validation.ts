@@ -1,4 +1,4 @@
-import { IdentityError } from "./errors.js";
+import { IdentityError } from "./errors.ts";
 
 /** Reserved handles: system panels (architecture doc 01) plus impersonation bait. */
 export const RESERVED_HANDLES: ReadonlySet<string> = new Set([

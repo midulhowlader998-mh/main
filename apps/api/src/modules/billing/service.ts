@@ -48,6 +48,9 @@ import type {
   WebhookEventRecord,
 } from "./types.ts";
 
+/** Hard cap on a seller-configured trial; buyers never set trial length. */
+export const MAX_TRIAL_DAYS = 90;
+
 export const BILLING_PERMISSIONS = {
   read: "billing:read",
   /** Buyer actions: checkout, payment intent, subscription. */
@@ -160,6 +163,8 @@ export class BillingService {
       interval: PriceInterval;
       taxRateBps?: number;
       taxInclusive?: boolean;
+      /** Seller/ops-defined trial for this plan (0..MAX_TRIAL_DAYS). */
+      trialDays?: number;
     },
   ): Promise<Price> {
     this.assertEnabled();
@@ -173,6 +178,15 @@ export class BillingService {
       throw new BillingError("VALIDATION_FAILED", { field: "interval" });
     }
     const taxRateBps = assertBps(input.taxRateBps ?? 0, "taxRateBps");
+    const trialDays = input.trialDays ?? 0;
+    if (
+      !Number.isSafeInteger(trialDays) ||
+      trialDays < 0 ||
+      trialDays > MAX_TRIAL_DAYS ||
+      (trialDays > 0 && input.interval === "one_time")
+    ) {
+      throw new BillingError("VALIDATION_FAILED", { field: "trialDays" });
+    }
     return this.withLock(async () => {
       let version = 1;
       for (const p of this.store.prices.values()) {
@@ -194,6 +208,7 @@ export class BillingService {
         interval: input.interval,
         taxRateBps,
         taxInclusive: input.taxInclusive === true,
+        trialDays,
         active: true,
         version,
         createdAt: this.nowIso(),
@@ -549,21 +564,22 @@ export class BillingService {
   // -- subscriptions ---------------------------------------------------------------
 
   /**
-   * Create a subscription. With a trial it starts `trialing`; without one
-   * it starts `incomplete` and only a verified payment (checkout with
-   * subscriptionId) activates it — entitlement never precedes proof.
+   * Create a subscription. Trial length comes ONLY from the seller-set
+   * price (`price.trialDays`) — there is deliberately no trial input, so
+   * a buyer cannot request 365 free days (Wave9 trial abuse). A trial is
+   * granted at most once per account per productRef ever: cancel/expire
+   * and re-subscribe (even on a new price version) starts `incomplete`
+   * and must pay. Without a trial it starts `incomplete` and only a
+   * verified payment (checkout with subscriptionId) activates it —
+   * entitlement never precedes proof.
    */
   async createSubscription(
     actor: ActorContext,
-    input: { priceId: string; trialDays?: number; idempotencyKey: string },
+    input: { priceId: string; idempotencyKey: string },
   ): Promise<Subscription> {
     this.assertEnabled();
     const key = requireIdempotencyKey(input.idempotencyKey);
-    const trialDays = input.trialDays ?? 0;
-    if (!Number.isSafeInteger(trialDays) || trialDays < 0 || trialDays > 365) {
-      throw new BillingError("VALIDATION_FAILED", { field: "trialDays" });
-    }
-    const payload = { op: "subscription.create", accountId: actor.accountId, priceId: input.priceId, trialDays };
+    const payload = { op: "subscription.create", accountId: actor.accountId, priceId: input.priceId };
     return this.withLock(async () => {
       const replay = this.claimOperation(actor.tenantId, key, payload, (id) =>
         this.store.subscriptions.get(id),
@@ -573,6 +589,23 @@ export class BillingService {
       if (price.interval === "one_time") {
         throw new BillingError("SUBSCRIPTION_STATE_INVALID", { reason: "one_time_price" });
       }
+      // Same account + product: no parallel entitled subscription, and no
+      // second trial ever (trialEndsAt is retained as the used record).
+      let trialAlreadyUsed = false;
+      for (const sub of this.store.subscriptions.values()) {
+        if (sub.tenantId !== actor.tenantId || sub.accountId !== actor.accountId) continue;
+        const subPrice = this.store.prices.get(sub.priceId);
+        if (!subPrice || subPrice.productRef !== price.productRef) continue;
+        if (sub.trialEndsAt !== null) trialAlreadyUsed = true;
+        if (["trialing", "active", "past_due"].includes(sub.status)) {
+          throw new BillingError("SUBSCRIPTION_STATE_INVALID", {
+            reason: "duplicate_active_subscription",
+            subscriptionId: sub.id,
+            status: sub.status,
+          });
+        }
+      }
+      const trialDays = trialAlreadyUsed ? 0 : price.trialDays;
       const now = this.now();
       const trialEndsAt =
         trialDays > 0 ? new Date(now.getTime() + trialDays * 86_400_000).toISOString() : null;
@@ -671,7 +704,8 @@ export class BillingService {
         sub.status = "active";
         sub.currentPeriodStart = periodStart.toISOString();
         sub.currentPeriodEnd = addInterval(periodStart, price.interval).toISOString();
-        sub.trialEndsAt = null;
+        // trialEndsAt is NOT cleared: it is the permanent trial-used
+        // record that blocks a repeat trial after cancel + re-subscribe.
         sub.failedRenewals = 0;
         sub.updatedAt = this.nowIso();
         const invoice: Invoice = {

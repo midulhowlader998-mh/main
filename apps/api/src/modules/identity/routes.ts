@@ -1,5 +1,5 @@
-import { IdentityError } from "./errors.js";
-import type { IdentityService } from "./service.js";
+import { IdentityError } from "./errors.ts";
+import type { IdentityService } from "./service.ts";
 
 /**
  * Framework-agnostic route table (architecture doc 04: /api/v1 prefix,

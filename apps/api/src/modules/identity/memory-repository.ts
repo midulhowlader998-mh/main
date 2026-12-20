@@ -8,7 +8,7 @@ import type {
   RecoveryToken,
   Session,
   VerificationRequest,
-} from "./types.js";
+} from "./types.ts";
 
 /**
  * In-memory IdentityRepository for tests and local development.

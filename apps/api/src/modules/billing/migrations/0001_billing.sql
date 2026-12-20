@@ -16,6 +16,8 @@ CREATE TABLE billing_prices (
   interval      text NOT NULL CHECK (interval IN ('one_time','month','year')),
   tax_rate_bps  integer NOT NULL DEFAULT 0 CHECK (tax_rate_bps BETWEEN 0 AND 10000),
   tax_inclusive boolean NOT NULL DEFAULT false,
+  -- Seller-set trial offer (never buyer-chosen); once per account+product.
+  trial_days    integer NOT NULL DEFAULT 0 CHECK (trial_days BETWEEN 0 AND 90),
   active        boolean NOT NULL DEFAULT true,
   version       integer NOT NULL DEFAULT 1 CHECK (version >= 1),
   created_at    timestamptz NOT NULL DEFAULT now(),

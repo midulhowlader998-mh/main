@@ -32,7 +32,7 @@ test("total marks derived; student view hides answer key, explanation, rubric", 
   assert.equal(student.questions[0].correctOptionIds, undefined);
   assert.equal(student.questions[0].explanation, undefined);
   assert.equal(student.questions[2].parts[3].rubric, undefined);
-  assert.deepEqual(s.getExam("tenant-a", "exam-1", { view: "author" }).questions[0].correctOptionIds, ["a"]);
+  assert.deepEqual(s.getExam("tenant-a", "exam-1", { view: "author", actorId: "teacher-1", actorRole: "teacher" }).questions[0].correctOptionIds, ["a"]);
 });
 
 test("validation: unknown fields, bad keys, CQ part sum, passMark > total rejected", () => {
@@ -192,7 +192,7 @@ test("tenant isolation: same exam id in another tenant is a different exam", () 
   assert.throws(() => s.getExam("tenant-b", "exam-1"), /not found/);
   assert.throws(() => s.getResult("tenant-b", attempt.id), /not found/);
   s.createExam({ tenantId: "tenant-b", id: "exam-1", title: "Other", questions: [mcq("m1")] });
-  assert.equal(s.getExam("tenant-b", "exam-1", { view: "author" }).title, "Other");
+  assert.equal(s.getExam("tenant-b", "exam-1", { view: "author", actorId: "teacher-9", actorRole: "author" }).title, "Other");
   assert.equal(s.listResults("tenant-b", "exam-1").counts.attempts, 0);
 });
 
@@ -230,4 +230,23 @@ test("grade bands + multi-correct MCQ exact-set rule", () => {
   s.publishExam("tenant-a", "exam-1", { by: "teacher-1" });
   assert.equal(submit(s, "st-1", [{ questionId: "m1", selectedOptionIds: ["c", "a"] }]).result.total, 2);
   assert.equal(submit(s, "st-2", [{ questionId: "m1", selectedOptionIds: ["a"] }]).result.total, 0);
+});
+
+test("author view needs a staff actor, not just the view flag (SEC-16)", () => {
+  const s = svc(); makeExam(s);
+  // Flag alone, student role, and missing actor all refused; key never leaks.
+  assert.throws(() => s.getExam("tenant-a", "exam-1", { view: "author" }), /actor/);
+  assert.throws(() => s.getExam("tenant-a", "exam-1",
+    { view: "author", actorId: "st-1", actorRole: "student" }), /staff role/);
+  assert.throws(() => s.listExams("tenant-a", { view: "author" }), /actor/);
+  assert.throws(() => s.listExams("tenant-a",
+    { view: "author", actorId: "st-1", actorRole: "member" }), /staff role/);
+  const author = s.getExam("tenant-a", "exam-1",
+    { view: "author", actorId: "teacher-1", actorRole: "teacher" });
+  assert.deepEqual(author.questions[0].correctOptionIds, ["a"]);
+  assert.equal(s.listExams("tenant-a",
+    { view: "author", actorId: "m-1", actorRole: "marker" })[0]
+    .questions[2].parts[3].rubric, "rubric");
+  // Student view unchanged and still key-free without any actor.
+  assert.equal(s.getExam("tenant-a", "exam-1").questions[0].correctOptionIds, undefined);
 });

@@ -6,13 +6,20 @@ import { computeResult, rankResults, examStats, DEFAULT_GRADE_BANDS } from "./re
 
 const clone = (v) => structuredClone(v);
 
+// Roles allowed the author view (answer keys + rubrics). The host must derive
+// actorId/actorRole from the authenticated session/RBAC — never from the
+// request body/query, where a student could simply claim "teacher".
+export const AUTHOR_VIEW_ROLES = Object.freeze(
+  ["author", "teacher", "marker", "admin", "ops"]);
+
 /**
  * Exam service: exam creation/publishing, attempts, MCQ auto-marking,
  * manual CQ marking, results, merit list and stats.
  *
  * The parent app owns authentication/authorization (who is a teacher,
  * marker or student, and which tenant they belong to) and HTTP routes.
- * This module enforces tenant isolation, exam windows, marking integrity
+ * This module enforces tenant isolation, exam windows, marking integrity,
+ * and that the author (answer-key) view needs a staff actor, not just a flag;
  * and honest result states; it never invents a mark.
  */
 export class ExamService {
@@ -63,13 +70,25 @@ export class ExamService {
     }
     return e;
   }
-  getExam(tenantId, examId, { view = "student" } = {}) {
-    this.killSwitch.assertEnabled("module");
+  // The view flag alone never opens the answer key: author view requires an
+  // identified actor whose (host-asserted, session-derived) role is a staff
+  // role. Anything else is refused, not silently downgraded.
+  #assertViewAllowed(view, { actorId = null, actorRole = null } = {}) {
     if (!["student", "author"].includes(view)) fail("VALIDATION", 'view must be "student" or "author"');
+    if (view !== "author") return;
+    if (!actorId || typeof actorId !== "string")
+      fail("ACTOR_REQUIRED", "author view requires an actor (actorId)");
+    if (!AUTHOR_VIEW_ROLES.includes(actorRole))
+      fail("FORBIDDEN", "author view requires a staff role (author/teacher/marker/admin/ops)");
+  }
+  getExam(tenantId, examId, { view = "student", actorId = null, actorRole = null } = {}) {
+    this.killSwitch.assertEnabled("module");
+    this.#assertViewAllowed(view, { actorId, actorRole });
     return this.#view(this.#exam(tenantId, examId), view);
   }
-  listExams(tenantId, { view = "student", status = null } = {}) {
+  listExams(tenantId, { view = "student", status = null, actorId = null, actorRole = null } = {}) {
     this.killSwitch.assertEnabled("module");
+    this.#assertViewAllowed(view, { actorId, actorRole });
     reqId(tenantId, "tenantId");
     return this.store.listExams(tenantId)
       .filter((e) => status === null || e.status === status)

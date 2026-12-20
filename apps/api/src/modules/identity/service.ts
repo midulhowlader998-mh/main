@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { IdentityError } from "./errors.js";
+import { IdentityError } from "./errors.ts";
 import {
   DUMMY_PASSWORD_HASH,
   hashPassword,
@@ -8,7 +8,7 @@ import {
   newOpaqueToken,
   normalizeBackupCode,
   verifyPassword,
-} from "./secrets.js";
+} from "./secrets.ts";
 import {
   DEFAULT_IDENTITY_CONFIG,
   type Account,
@@ -21,7 +21,7 @@ import {
   type PublicProfile,
   type Session,
   type VerificationLevel,
-} from "./types.js";
+} from "./types.ts";
 import {
   assertAgeEligible,
   normalizeEmail,
@@ -29,7 +29,7 @@ import {
   normalizePhone,
   requireString,
   validatePassword,
-} from "./validation.js";
+} from "./validation.ts";
 
 export interface RegisterInput {
   email: unknown;

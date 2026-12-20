@@ -34,7 +34,7 @@ by a SQL trigger in the migration.
 | `tenant_viewer` | tenant | 3 | read-only |
 
 Full matrix: `permissionMatrix()` in `catalog.js`, `GET /rbac/matrix`, and the
-seed in `migrations/0001_rbac_up.sql` (a test asserts seed == code matrix).
+seed in `migrations/0001_rbac.sql` (a test asserts seed == code matrix).
 
 **Custom roles** are tenant-scoped only, created per tenant (same code in two
 tenants = two unrelated roles). They may only contain tenant permissions that
@@ -70,7 +70,12 @@ caller's **own** decision, so it cannot be used as a permission oracle.
   chain of admins;
 - a **delegatable** grant (`canDelegate: true`) requires a delegatable actor
   assignment, must expire within **90 days**, and may not outlive the actor
-  assignment it derives from. Ordinary assignments may expire up to 365 days.
+  assignment it derives from. Ordinary assignments may expire up to 365 days;
+- **no grant outlives its source** (Wave9): a temporary admin can only grant
+  roles expiring no later than their own assignment, and a permanent grant
+  (`expiresAt: null`) requires a permanent granting assignment — likewise a
+  temporary admin cannot expand a custom role (a permanent grant to its
+  assignees), only shrink/rename it.
 
 Revocation needs `<scope>.rbac.revoke` in the same scope/tenant (or is a
 self-revoke), requires a reason, is idempotent, and the **last active
@@ -118,7 +123,7 @@ Bootstrap and kill-switch are not routed (403).
 ## Honest limitations
 
 - **In-memory reference store.** `RbacStore` is the contract; production
-  needs an adapter over `migrations/0001_rbac_up.sql` (scope-guard triggers,
+  needs an adapter over `migrations/0001_rbac.sql` (scope-guard triggers,
   one-active-assignment partial unique index, append-only audit). The
   migration has **not** been run against a live PostgreSQL in this module's
   tests; the seed-vs-catalog equality is test-verified.

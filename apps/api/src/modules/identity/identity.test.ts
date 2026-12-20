@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { IdentityError } from "./errors.js";
-import { InMemoryIdentityRepository } from "./memory-repository.js";
-import { identityRoutes } from "./routes.js";
-import { IdentityService } from "./service.js";
+import { IdentityError } from "./errors.ts";
+import { InMemoryIdentityRepository } from "./memory-repository.ts";
+import { identityRoutes } from "./routes.ts";
+import { IdentityService } from "./service.ts";
 
 const NOW = new Date("2026-12-20T00:00:00.000Z");
 

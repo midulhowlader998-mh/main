@@ -230,3 +230,26 @@ test("requireScanClean=false still reports pending honestly but allows download"
   const f = s.getFile({ tenantId: "t1", actorId: "u1", fileId: id }).file;
   assert.equal(f.scanStatus, "pending"); assert.equal(f.downloadable, true);
 });
+
+test("tenant-visible file: same-tenant non-owner can read, never write (SEC-07)", () => {
+  const { s } = svc();
+  const id = available(s, { filename: "shared.png", visibility: "tenant" });
+  const other = { tenantId: "t1", actorId: "other", fileId: id };
+  assert.equal(s.getFile(other).file.id, id); // read still allowed
+  assert.equal(code(() => s.deleteFile(other)), "FILE_FORBIDDEN");
+  assert.equal(code(() => s.issueSignedLink(other)), "FILE_FORBIDDEN");
+  const link = s.issueSignedLink({ tenantId: "t1", actorId: "u1", fileId: id });
+  assert.equal(code(() => s.revokeSignedLink({ ...other, jti: link.jti })), "FILE_FORBIDDEN");
+  assert.equal(s.getFile({ tenantId: "t1", actorId: "u1", fileId: id }).file.status, "available");
+  // Pending tenant-visible upload: non-owner cannot complete or abort it.
+  const { file } = s.initiateUpload(decl({ filename: "p.png", visibility: "tenant" }));
+  assert.equal(code(() => s.completeUpload({ tenantId: "t1", actorId: "other",
+    fileId: file.id, actualSizeBytes: 1000, headerBytes: PNG })), "FILE_FORBIDDEN");
+  assert.equal(code(() => s.abortUpload({ tenantId: "t1", actorId: "other",
+    fileId: file.id })), "FILE_FORBIDDEN");
+  // Owner and host-asserted admin still can.
+  assert.equal(s.abortUpload({ tenantId: "t1", actorId: "admin", fileId: file.id,
+    isAdmin: true }).file.status, "expired");
+  assert.equal(s.deleteFile({ tenantId: "t1", actorId: "admin", fileId: id,
+    isAdmin: true }).deleted, true);
+});

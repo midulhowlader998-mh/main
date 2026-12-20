@@ -82,6 +82,8 @@ export const billingRoutes: BillingRoute[] = [
         interval: str(req.body, "interval") as PriceInterval,
         taxRateBps: typeof req.body?.["taxRateBps"] === "number" ? num(req.body, "taxRateBps") : undefined,
         taxInclusive: req.body?.["taxInclusive"] === true,
+        // Seller/ops route only: the plan's trial offer is defined here.
+        trialDays: typeof req.body?.["trialDays"] === "number" ? num(req.body, "trialDays") : undefined,
       }),
     }),
   },
@@ -129,9 +131,10 @@ export const billingRoutes: BillingRoute[] = [
     permission: BILLING_PERMISSIONS.write,
     handler: async (s, req) => ({
       status: 201,
+      // Any `trialDays` in the buyer body is ignored: trial length is
+      // the seller-set price.trialDays, once per account+product (Wave9).
       data: await s.createSubscription(req.actor, {
         priceId: str(req.body, "priceId"),
-        trialDays: typeof req.body?.["trialDays"] === "number" ? num(req.body, "trialDays") : undefined,
         idempotencyKey: idempotencyKey(req),
       }),
     }),
