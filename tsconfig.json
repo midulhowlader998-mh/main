@@ -1,0 +1,24 @@
+{
+  // Typecheck gate for every .ts file in the repo (QA W8 P2-8: TS was
+  // strip-only at runtime with no gate). Run: npm run typecheck
+  // (also a CI job). Runtime stays Node type-stripping, so
+  // erasableSyntaxOnly forbids enums/namespaces/parameter properties
+  // that stripping cannot erase, and allowImportingTsExtensions
+  // matches the explicit "./x.ts" import style the code already uses.
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "forceConsistentCasingInFileNames": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitOverride": true,
+    "skipLibCheck": true,
+    "types": ["node"]
+  },
+  "include": ["apps/**/*.ts", "packages/**/*.ts"],
+  "exclude": ["**/node_modules/**", "**/dist/**"]
+}

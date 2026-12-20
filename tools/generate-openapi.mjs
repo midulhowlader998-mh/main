@@ -12,12 +12,21 @@
 // output never depends on DATABASE_URL or provider env. Nothing
 // listens on a port.
 //
+// The full document exceeds the auto-push per-file limit
+// (tools/auto_push.py MAX_FILE_BYTES = 450 KiB), so — like the master
+// plan, developer-doc volumes and quality schedule — the full file is
+// gitignored and the canonical repo copy is an exact byte partition
+// under docs/api/parts/ (line boundaries, each part <= 360,000 bytes;
+// `cat docs/api/parts/openapi-part-*.txt` reproduces openapi.json).
+// Generation always rewrites both; --check verifies the parts (and the
+// full file when present) against the live route table.
+//
 // Usage:
-//   node tools/generate-openapi.mjs           write docs/api/openapi.json
+//   node tools/generate-openapi.mjs           write openapi.json + parts/
 //   node tools/generate-openapi.mjs --check   exit 1 on drift (SPEC_DRIFT),
 //                                             printing added/removed operations
 //   node tools/generate-openapi.mjs --stdout  print the document, write nothing
-import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { readFile, writeFile, mkdir, readdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createWiredApp } from "../apps/api/src/server/wiring.js";
@@ -30,6 +39,45 @@ import {
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const OUT = path.join(root, "docs", "api", "openapi.json");
+const PARTS_DIR = path.join(root, "docs", "api", "parts");
+const PART_MAX_BYTES = 360_000; // same cap as developer-doc parts; push limit is 450 KiB
+const partName = (i) => `openapi-part-${String(i + 1).padStart(2, "0")}.txt`;
+
+// Exact byte partition at line boundaries: parts.join("") === text.
+function splitIntoParts(text) {
+  const parts = [];
+  let current = "";
+  let currentBytes = 0;
+  for (const line of text.split(/(?<=\n)/)) {
+    const lineBytes = Buffer.byteLength(line);
+    if (current && currentBytes + lineBytes > PART_MAX_BYTES) {
+      parts.push(current);
+      current = "";
+      currentBytes = 0;
+    }
+    current += line;
+    currentBytes += lineBytes;
+  }
+  if (current) parts.push(current);
+  return parts;
+}
+
+async function readCommittedParts() {
+  let names;
+  try {
+    names = (await readdir(PARTS_DIR))
+      .filter((n) => /^openapi-part-\d+\.txt$/.test(n))
+      .sort();
+  } catch {
+    return null;
+  }
+  if (!names.length) return null;
+  const chunks = [];
+  for (const name of names) {
+    chunks.push(await readFile(path.join(PARTS_DIR, name), "utf8"));
+  }
+  return chunks.join("");
+}
 const args = new Set(process.argv.slice(2));
 for (const arg of args) {
   if (!["--check", "--stdout"].includes(arg)) {
@@ -66,14 +114,18 @@ if (args.has("--stdout")) {
 }
 
 if (args.has("--check")) {
-  let committed = null;
-  try {
-    committed = await readFile(OUT, "utf8");
-  } catch {
-    console.error(`SPEC_DRIFT: ${path.relative(root, OUT)} does not exist; run: npm run openapi:generate`);
+  // The parts are the committed copy; the full file is gitignored and
+  // may be absent in a fresh clone, but when present it must agree too.
+  const committed = await readCommittedParts();
+  if (committed === null) {
+    console.error(`SPEC_DRIFT: ${path.relative(root, PARTS_DIR)}/openapi-part-*.txt missing; run: npm run openapi:generate`);
     process.exit(1);
   }
-  if (committed === text) {
+  let full = null;
+  try {
+    full = await readFile(OUT, "utf8");
+  } catch { /* absent in a fresh clone; parts above are the check */ }
+  if (committed === text && (full === null || full === text)) {
     console.log(`openapi:check ok — ${summary}, no drift`);
     process.exit(0);
   }
@@ -87,7 +139,7 @@ if (args.has("--check")) {
   }
   const added = ops.filter((k) => !oldOps.includes(k));
   const removed = oldOps.filter((k) => !ops.includes(k));
-  console.error(`SPEC_DRIFT: docs/api/openapi.json does not match the live route table (${summary})`);
+  console.error(`SPEC_DRIFT: docs/api/parts (openapi.json) does not match the live route table (${summary})`);
   for (const k of added) console.error(`  + undocumented operation: ${k}`);
   for (const k of removed) console.error(`  - documented but not mounted: ${k}`);
   if (!added.length && !removed.length) {
@@ -97,6 +149,17 @@ if (args.has("--check")) {
   process.exit(1);
 }
 
-await mkdir(path.dirname(OUT), { recursive: true });
+await mkdir(PARTS_DIR, { recursive: true });
 await writeFile(OUT, text);
-console.log(`openapi: wrote ${path.relative(root, OUT)} — ${summary}`);
+const parts = splitIntoParts(text);
+for (const [i, part] of parts.entries()) {
+  await writeFile(path.join(PARTS_DIR, partName(i)), part);
+}
+// Remove stale parts from a previously larger document.
+for (const name of await readdir(PARTS_DIR)) {
+  if (/^openapi-part-\d+\.txt$/.test(name)
+      && !parts.some((_, i) => partName(i) === name)) {
+    await unlink(path.join(PARTS_DIR, name));
+  }
+}
+console.log(`openapi: wrote ${path.relative(root, OUT)} + ${parts.length} part(s) in docs/api/parts/ — ${summary}`);

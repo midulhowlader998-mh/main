@@ -188,9 +188,16 @@ test("RLS: every kill-switch history table is classified (Wave 19)", async () =>
 
 test("RLS: every table carrying a tenant column has a policy", async () => {
   const { tables } = await inventory();
+  // identity_sessions.tenant_id (identity 0003) is the session's bound
+  // tenant CONTEXT, not row ownership: sessions are account-scoped and
+  // must resolve before any tenant context exists (login/authenticate),
+  // so an app.tenant_id policy would break auth itself. Classified
+  // here consciously; account-scoped policy is separate work.
+  const contextOnly = new Set(["identity/identity_sessions"]);
   const bad = [];
   for (const [key, r] of tables)
-    if (r.cols.some((c) => TENANT_COLUMNS.includes(c)) && r.policies.size === 0)
+    if (!contextOnly.has(key) &&
+        r.cols.some((c) => TENANT_COLUMNS.includes(c)) && r.policies.size === 0)
       bad.push(key);
   assert.deepEqual(bad, [], `tenant-column tables with no policy: ${bad.join(", ")}`);
 });

@@ -6,7 +6,7 @@
 main-project/
   README.md
   docs/
-    MASTER-PLAN-BANGLA.md        # মহাপরিকল্পনা
+    master-plan-parts/           # মহাপরিকল্পনা (পূর্ণ ফাইল স্থানীয়, অংশ রিপোতে)
     architecture/                # এই ফোল্ডার — স্থাপত্য সিদ্ধান্ত
       adr/ADR-INDEX.md
     developer-docs/              # ৫ খণ্ড, কাজের কার্ড

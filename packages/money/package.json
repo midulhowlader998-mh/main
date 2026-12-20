@@ -1,0 +1,9 @@
+{
+  "name": "@main/money",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The one money implementation: integer minor units, exact BigInt arithmetic, splits that always sum to gross. Module money.* files are thin error-mapping adapters over this package.",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": { "test": "node --test tests/*.test.ts" }
+}

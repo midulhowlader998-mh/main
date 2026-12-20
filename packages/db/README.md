@@ -44,6 +44,35 @@ applied_at, execution_ms)`; checksum drift, unknown applied ids, and
 out-of-order pending migrations block before anything mutates. One session
 advisory lock covers the whole run.
 
+## Roles + grants (Wave 21, SEC-13)
+
+`migrations/0001_db_roles_grants.sql` (+ down) is the platform
+migration: apply it **after** all module migrations, as the
+migration owner / superuser (creating the `BYPASSRLS` role needs
+superuser; a provider that refuses fails the migration honestly):
+
+```bash
+node src/cli.js --dir packages/db/migrations --scope platform
+```
+
+It creates NOLOGIN group roles `main_migrator` (schema CREATE),
+`main_app` (DML, `NOBYPASSRLS` — RLS policies scope every row;
+audit tables append-only, no `schema_migrations` access) and
+`main_service` (DML + `BYPASSRLS` for cross-tenant hydrate/sweeps
+and deny-all tables), revokes everything from `PUBLIC`, and sets
+default privileges so future tables from the same migration owner
+inherit the contract. No password is ever in the migration: ops
+creates login users from the secret store and grants membership
+(`GRANT main_app TO main_app_login;`). `BYPASSRLS` is not inherited
+through membership — the service connection must `SET ROLE
+main_service`. The same migration creates `rate_limit_buckets`
+(SHA-256 bucket keys) for the server's shared rate-limit store.
+Re-running is idempotent; rollback revokes grants and drops the
+roles (fails while login users are still members — deliberate) and
+never restores `PUBLIC` privileges. Not yet proven on a real
+server: apply + cross-tenant denial as `main_app` is part of
+`docs/db/migration-apply-proof-plan.md`.
+
 ## Dry-run (honest)
 
 ```bash
