@@ -38,6 +38,7 @@ import {
   type TermsAcceptanceRecord,
   type TermsConsentKind,
   type TermsRegistryPort,
+  type TermsVersionRecord,
   type TrustedDevice,
   type VerificationLevel,
 } from "./types.ts";
@@ -224,6 +225,9 @@ export class IdentityService {
   private readonly termsRegistry: TermsRegistryPort | undefined;
   private readonly onTermsAcceptance: IdentityDeps["onTermsAcceptance"];
   private readonly onTermsAcceptanceError: IdentityDeps["onTermsAcceptanceError"];
+  private readonly onTermsVersionsChange: IdentityDeps["onTermsVersionsChange"];
+  /** Serialises admin terms mutations across the write-back await. */
+  private termsAdminQueue: Promise<unknown> = Promise.resolve();
   /** Acceptance records when no registry is injected (see types.ts). */
   private readonly fallbackAcceptances: TermsAcceptanceRecord[] = [];
   private readonly mfaEncryptionKey: string;
@@ -262,6 +266,7 @@ export class IdentityService {
     this.termsRegistry = deps.termsRegistry;
     this.onTermsAcceptance = deps.onTermsAcceptance;
     this.onTermsAcceptanceError = deps.onTermsAcceptanceError;
+    this.onTermsVersionsChange = deps.onTermsVersionsChange;
     if (deps.mfaEncryptionKey !== undefined &&
         (typeof deps.mfaEncryptionKey !== "string" || deps.mfaEncryptionKey.length < 32)) {
       throw new TypeError("mfaEncryptionKey must be at least 32 characters");
@@ -288,6 +293,35 @@ export class IdentityService {
     if (typeof accountId !== "string" || accountId === "") return false;
     const account = await this.repo.findAccountById(accountId);
     return account !== undefined && account.status !== "closed";
+  }
+
+  /**
+   * Host-only invite target resolution (Wave 26): exact email/handle
+   * -> account id, for the tenant invite-by-identifier endpoint. This
+   * is NOT a route and its answer must never reach a client — the
+   * tenant endpoint replies one uniform shape either way, so this
+   * cannot become an existence oracle. Invitable means: handle ->
+   * active account (same visibility as the public profile); email ->
+   * not closed AND email verified, so an unverified registration
+   * squatting someone else's address cannot receive their invites.
+   * Malformed/reserved identifiers resolve to undefined, identical
+   * to "no such account".
+   */
+  async resolveAccountIdForInvite(
+    kind: "email" | "handle",
+    value: string,
+  ): Promise<string | undefined> {
+    try {
+      if (kind === "email") {
+        const account = await this.repo.findAccountByEmail(normalizeEmail(value));
+        return account && account.status !== "closed" && account.emailVerified
+          ? account.id : undefined;
+      }
+      const account = await this.repo.findAccountByHandle(normalizeHandle(value));
+      return account && account.status === "active" ? account.id : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   async checkHandleAvailable(rawHandle: unknown): Promise<{ handle: string; available: boolean }> {
@@ -591,6 +625,217 @@ export class IdentityService {
       consentKind: record.consentKind, contentHash: record.contentHash,
       hasAcceptedCurrent: version === this.getCurrentTerms().version &&
         record.placeholder === this.getCurrentTerms().placeholder,
+    };
+  }
+
+  // ---- terms admin (Wave 26) -------------------------------------
+  // Platform-operator surface behind platform.terms.manage /
+  // platform.audit.read routes. The registry enforces SEC-36; this
+  // layer adds strict body shape, error-status mapping, serialised
+  // mutation and durable write-back with rollback. No legal text is
+  // authored or stored here: content, when supplied, is only hashed
+  // by the registry to verify the operator's pinned contentHash.
+
+  private termsAdminRegistry(): Required<Pick<TermsRegistryPort,
+    "listVersions" | "registerVersion" | "makeEffective" |
+    "snapshot" | "restore">> & TermsRegistryPort {
+    const registry = this.termsRegistry;
+    if (!registry || typeof registry.listVersions !== "function" ||
+        typeof registry.registerVersion !== "function" ||
+        typeof registry.makeEffective !== "function" ||
+        typeof registry.snapshot !== "function" ||
+        typeof registry.restore !== "function") {
+      // No registry (or a read-only fake): admin terms work cannot
+      // be done honestly, so it is refused, never simulated.
+      throw new IdentityError("MODULE_DISABLED", { flag: "terms" });
+    }
+    return registry as Required<Pick<TermsRegistryPort,
+      "listVersions" | "registerVersion" | "makeEffective" |
+      "snapshot" | "restore">> & TermsRegistryPort;
+  }
+
+  /** Registry refusal -> identity error, exact TERMS_* reason kept. */
+  private termsAdminError(err: unknown): never {
+    const code = (err as { code?: unknown } | null)?.code;
+    if (typeof code === "string" && code.startsWith("TERMS_")) {
+      const details = { reason: code };
+      if (code === "TERMS_VERSION_UNKNOWN") {
+        throw new IdentityError("TERMS_NOT_FOUND", details);
+      }
+      if (code === "TERMS_VERSION_EXISTS" ||
+          code === "TERMS_VERSION_RETIRED" ||
+          code === "TERMS_PLACEHOLDER_GRACE_REFUSED" ||
+          code === "TERMS_NONE_EFFECTIVE") {
+        throw new IdentityError("TERMS_CONFLICT", details);
+      }
+      if (code === "TERMS_CONTENT_HASH_MISMATCH" ||
+          code === "TERMS_CONTENT_UNVERIFIED") {
+        throw new IdentityError("TERMS_CONTENT_REJECTED", details);
+      }
+      throw new IdentityError("VALIDATION_ERROR", details);
+    }
+    throw err;
+  }
+
+  private termsVersionView(record: TermsVersionRecord): TermsVersionRecord & {
+    consentKind: TermsConsentKind;
+  } {
+    return {
+      ...record,
+      // Stable shape: registry drafts may lack these keys entirely.
+      effectiveFrom: record.effectiveFrom ?? null,
+      acceptedUntil: record.acceptedUntil ?? null,
+      registeredAt: record.registeredAt ?? undefined,
+      retiredAt: record.retiredAt ?? null,
+      consentKind: record.placeholder
+        ? "placeholder-consent" : "terms-consent",
+    };
+  }
+
+  /** Admin list/status: every version, current, readiness, accepted. */
+  listTermsVersions(): {
+    versions: (TermsVersionRecord & { consentKind: TermsConsentKind })[];
+    current: (TermsVersionRecord & { consentKind: TermsConsentKind }) | null;
+    acceptedVersions: string[];
+    readiness: ReturnType<NonNullable<TermsRegistryPort["readiness"]>> | null;
+  } {
+    const registry = this.termsAdminRegistry();
+    const current = registry.currentVersion();
+    return {
+      versions: registry.listVersions().map((r) => this.termsVersionView(r)),
+      current: current ? this.termsVersionView(current) : null,
+      acceptedVersions: registry.acceptedVersions(this.iso(this.now())),
+      readiness: typeof registry.readiness === "function"
+        ? registry.readiness() : null,
+    };
+  }
+
+  /**
+   * One serialised admin mutation: snapshot, mutate, write the full
+   * version list through durably, roll the registry back on any
+   * write-back failure and rethrow — a publish a restart would undo
+   * is never reported as done.
+   */
+  private async termsAdminMutate<T>(mutate: () => T): Promise<T> {
+    const run = async (): Promise<T> => {
+      const registry = this.termsAdminRegistry();
+      const before = registry.snapshot();
+      let result: T;
+      try {
+        result = mutate();
+      } catch (err) {
+        this.termsAdminError(err);
+      }
+      if (this.onTermsVersionsChange) {
+        try {
+          await this.onTermsVersionsChange(registry.listVersions());
+        } catch (err) {
+          registry.restore(before);
+          throw err;
+        }
+      }
+      return result!;
+    };
+    const queued = this.termsAdminQueue.then(run, run);
+    // Keep the chain alive after a failure without swallowing it
+    // for the caller who caused it.
+    this.termsAdminQueue = queued.catch(() => undefined);
+    return queued;
+  }
+
+  private static termsAdminString(
+    value: unknown, field: string, maxLength: number,
+  ): string {
+    if (typeof value !== "string" || !value.trim() ||
+        value.length > maxLength) {
+      throw new IdentityError("VALIDATION_ERROR", { field });
+    }
+    return value;
+  }
+
+  /**
+   * Register a REAL terms version (draft). Admin registration
+   * requires contentRef + contentHash: a placeholder cannot be
+   * created here, and an existing placeholder (v1) can never be
+   * edited into a real version — versions are immutable, real text
+   * lands as a new version. Supplied content is verified against
+   * the hash by the registry; mismatch refuses, nothing registers.
+   */
+  async registerTermsVersion(input: {
+    version?: unknown; contentRef?: unknown; contentHash?: unknown;
+    content?: unknown; effectiveFrom?: unknown; placeholder?: unknown;
+  }): Promise<TermsVersionRecord & { consentKind: TermsConsentKind }> {
+    const version = IdentityService.termsAdminString(
+      input?.version, "version", 64);
+    if (input?.placeholder !== undefined && input.placeholder !== false) {
+      throw new IdentityError("VALIDATION_ERROR", { field: "placeholder" });
+    }
+    const contentRef = IdentityService.termsAdminString(
+      input?.contentRef, "contentRef", 500);
+    const contentHash = IdentityService.termsAdminString(
+      input?.contentHash, "contentHash", 100);
+    let content: string | null = null;
+    if (input?.content !== undefined && input.content !== null) {
+      if (typeof input.content !== "string" || input.content.length === 0) {
+        throw new IdentityError("VALIDATION_ERROR", { field: "content" });
+      }
+      content = input.content;
+    }
+    let effectiveFrom: string | null = null;
+    if (input?.effectiveFrom !== undefined && input.effectiveFrom !== null) {
+      effectiveFrom = IdentityService.termsAdminString(
+        input.effectiveFrom, "effectiveFrom", 64);
+    }
+    const record = await this.termsAdminMutate(() =>
+      this.termsAdminRegistry().registerVersion({
+        version, contentRef, contentHash, content, effectiveFrom,
+      }));
+    return this.termsVersionView(record);
+  }
+
+  /**
+   * Make a registered version effective. A real version needs its
+   * content verified (here, or at registration); hash mismatch or
+   * unverified content refuses and the previous version stays
+   * effective. Placeholder grace is refused by the registry, so
+   * placeholder consent stops the moment real terms land and
+   * existing accounts must re-consent.
+   */
+  async makeTermsVersionEffective(versionRaw: unknown, input: {
+    content?: unknown; acceptPreviousUntil?: unknown;
+    effectiveFrom?: unknown;
+  } = {}): Promise<{
+    version: TermsVersionRecord & { consentKind: TermsConsentKind };
+    current: (TermsVersionRecord & { consentKind: TermsConsentKind }) | null;
+    acceptedVersions: string[];
+    readiness: ReturnType<NonNullable<TermsRegistryPort["readiness"]>> | null;
+  }> {
+    const version = IdentityService.termsAdminString(
+      versionRaw, "version", 64);
+    let content: string | null = null;
+    if (input?.content !== undefined && input.content !== null) {
+      if (typeof input.content !== "string" || input.content.length === 0) {
+        throw new IdentityError("VALIDATION_ERROR", { field: "content" });
+      }
+      content = input.content;
+    }
+    const optionalStamp = (value: unknown, field: string): string | null =>
+      value === undefined || value === null
+        ? null
+        : IdentityService.termsAdminString(value, field, 64);
+    const acceptPreviousUntil = optionalStamp(
+      input?.acceptPreviousUntil, "acceptPreviousUntil");
+    const effectiveFrom = optionalStamp(input?.effectiveFrom, "effectiveFrom");
+    const record = await this.termsAdminMutate(() =>
+      this.termsAdminRegistry().makeEffective(version, {
+        content, acceptPreviousUntil, effectiveFrom,
+      }));
+    const status = this.listTermsVersions();
+    return {
+      version: this.termsVersionView(record),
+      current: status.current,
+      acceptedVersions: status.acceptedVersions,
+      readiness: status.readiness,
     };
   }
 

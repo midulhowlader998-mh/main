@@ -19,11 +19,11 @@ platform operations. Permission codes are scope-prefixed (`platform.*` /
 `tenant.*`) so the separation shows in every log line and is enforced again
 by a SQL trigger in the migration.
 
-## Matrix (70 permissions: 24 platform + 46 tenant; 9 system roles, 197 grants)
+## Matrix (71 permissions: 25 platform + 46 tenant; 9 system roles, 198 grants)
 
 | Role | Scope | Permissions | Notes |
 |---|---|---|---|
-| `platform_super_admin` | platform | 24 | every platform permission |
+| `platform_super_admin` | platform | 25 | every platform permission |
 | `platform_ops` | platform | 13 | no role assignment, config, kill-switch, refund, tenant delete, money operation (wallet/payment read only) |
 | `platform_support` | platform | 5 | support desk only |
 | `platform_auditor` | platform | 8 | read/export only |

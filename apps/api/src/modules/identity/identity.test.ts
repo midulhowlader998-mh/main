@@ -450,7 +450,8 @@ test("routes declare permissions and login sets a session cookie token", async (
     assert.ok(
       route.permission === "public" || route.permission === "authenticated" ||
       route.permission === "platform.audit.read" ||
-      route.permission === "platform.kill_switch.toggle");
+      route.permission === "platform.kill_switch.toggle" ||
+      route.permission === "platform.terms.manage");
   }
   const register = routes.find((r) => r.path === "/api/v1/identity/accounts")!;
   const created = await register.handler({

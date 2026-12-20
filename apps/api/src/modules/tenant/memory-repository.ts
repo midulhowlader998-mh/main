@@ -74,4 +74,9 @@ export class InMemoryTenantRepository implements TenantRepository {
       .filter((i) => i.tenantId === tenantId)
       .map((i) => structuredClone(i));
   }
+  async listInvitesForAccount(accountId: string): Promise<TenantInvite[]> {
+    return [...this.invites.values()]
+      .filter((i) => i.accountId === accountId)
+      .map((i) => structuredClone(i));
+  }
 }

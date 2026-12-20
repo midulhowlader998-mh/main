@@ -128,6 +128,20 @@ export function tenantRoutes(service: TenantService): TenantRoute[] {
       }),
     },
     {
+      // "My invites" (Wave 26): pending invites addressed to the
+      // authenticated account only. Static path must precede
+      // GET /tenants/:id (first-match router). No tenant context or
+      // dotted gate: the invitee is not a member yet, exactly like
+      // accept/decline below.
+      method: "GET",
+      path: "/api/v1/tenants/my-invites",
+      permission: "authenticated",
+      handler: async (ctx) => ({
+        status: 200,
+        body: { invites: await service.listMyInvites(requireAccount(ctx)) },
+      }),
+    },
+    {
       method: "GET",
       path: "/api/v1/tenants/:id",
       permission: "authenticated",
@@ -167,6 +181,26 @@ export function tenantRoutes(service: TenantService): TenantRoute[] {
           tenantId(ctx),
           requireAccount(ctx),
           typeof ctx.body.accountId === "string" ? ctx.body.accountId : "",
+          ctx.body.role,
+        ),
+      }),
+    },
+    {
+      // Invite by exact email/handle (Wave 26): the lookup is the
+      // invite. Always 202 { inviteSent: true } for actor-valid
+      // requests — existing, already-member and nonexistent targets
+      // are indistinguishable, and no account/invite id is returned,
+      // so this is not an existence oracle. The invited account
+      // finds the invite via GET /tenants/my-invites.
+      method: "POST",
+      path: "/api/v1/tenants/:id/members/invite",
+      permission: "authenticated",
+      handler: async (ctx) => ({
+        status: 202,
+        body: await service.inviteByIdentifier(
+          tenantId(ctx),
+          requireAccount(ctx),
+          ctx.body.identifier,
           ctx.body.role,
         ),
       }),

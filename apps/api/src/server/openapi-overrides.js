@@ -84,6 +84,24 @@
  *            validation.js (currency uppercased, physical fields
  *            rejected), escrow.js status vocabularies.
  *
+ * Wave 26 Dev2 batch (62 more operations, same rule):
+ *   freelance routes.js picks + physical-field forwarding, service.js
+ *            gig/proposal/contract/milestone shapes, catalog.js
+ *            categories/digital-only, validation.js bounds.
+ *   creator  routes.js picks + secret forwarding, service.js profile/
+ *            tier/content/payout shapes + locked-body view, catalog.js
+ *            kinds/categories/misleading-claim guard.
+ *   portfolio routes.js picks + provenance forwarding, service.js
+ *            snapshot/CV-export shapes, catalog.js slug/provenance.
+ *   jobs     routes.js picks + forbidden-field forwarding, service.js
+ *            employer/job/application views + pipeline, catalog.js
+ *            remote-only categories.
+ *   booking  routes.js picks, service.js offering/slot/booking views
+ *            + hold/refund state machines, validation.js bounds.
+ *   wiring   server/marketplace-wiring.js (no escrow verifier, no
+ *            entitlement lookup, no institution resolver, no booking
+ *            paymentVerifier/refundProcessor injected by default).
+ *
  * Honesty rules, same as openapi.js: where the server coerces instead
  * of rejecting (locale, rememberMe, deviceLabel) or answers a
  * malformed credential with the generic AUTH_INVALID (login), the
@@ -2236,6 +2254,1269 @@ const shopSaleDate = (name) => ({
     "keep saleStartsAt before saleEndsAt.",
 });
 
+
+
+// ---- freelance / creator / portfolio / jobs / booking core (Wave 26) ------
+// Read from modules/{freelance,creator,portfolio,jobs,booking} routes +
+// service + validation + catalog + kill-switch and
+// server/marketplace-wiring.js. The wiring injects NO escrow verifier,
+// NO creator entitlement lookup, NO portfolio institution resolver and
+// NO booking paymentVerifier/refundProcessor, so paid/escrow states
+// below say exactly that: milestone funding 503s, paid/members bodies
+// stay locked, institution_confirmed fails, paid bookings stay
+// pending_payment. Handlers allowlist body fields (actor-naming fields
+// are ignored) except physical/secret/provenance fields, which are
+// forwarded precisely so the service rejects them.
+
+const noBody = (description) => jsonBody({ type: "object", properties: {} },
+  description ??
+  "No body fields are read; an empty JSON object (or empty body) is " +
+  "the whole request and unknown fields are ignored.");
+const rejectedProps = (names, description) => Object.fromEntries(
+  names.map((name) => [name, { description }]));
+const digitalOnlyProps = (names) => rejectedProps(names,
+  "Digital-only: a value that is neither null nor false is forwarded " +
+  "precisely so the service rejects it with 400 DIGITAL_ONLY; absent, " +
+  "null or false is ignored.");
+const deliveryModeField = {
+  description:
+    "Absent or null is ignored; \"digital\"/\"remote-digital\" " +
+    "(String()-coerced, case-insensitive) is accepted and stored as " +
+    "\"digital\"; anything else is 400 DIGITAL_ONLY.",
+};
+const slugListField = (max, description) => ({
+  type: ["array", "null"], maxItems: max,
+  items: str({ pattern: "^[a-z0-9][a-z0-9+#.-]{0,39}$" }),
+  description,
+});
+const languageListField = {
+  type: ["array", "null"], maxItems: 10,
+  items: str({ pattern: "^[a-z]{2,3}(-[a-z]{2})?$" }),
+  description:
+    "Absent or null means []; entries are trimmed, lowercased, " +
+    "de-duplicated language codes (en, bn, pt-br); an invalid entry " +
+    "is 400 VALIDATION.",
+};
+const upperCurrencyField = (description) => str({
+  minLength: 3, maxLength: 3, pattern: "^[A-Za-z]{3}$", description,
+});
+const isoCoercedField = (description) => ({
+  description,
+});
+const minorField = (description) => int({
+  minimum: 1, maximum: MAX_SAFE, description,
+});
+
+// ---- freelance ------------------------------------------------------------
+
+const gigCategories = [
+  "software-development", "web-design", "mobile-app-development",
+  "graphic-design", "logo-and-branding", "ui-ux-design",
+  "writing-and-translation", "copywriting", "digital-marketing",
+  "seo-and-content-strategy", "social-media-management",
+  "video-and-animation", "audio-and-music", "voice-over-remote",
+  "data-and-ai", "data-entry-and-research", "cybersecurity-remote",
+  "ecommerce-setup", "online-tutoring", "course-creation",
+  "business-consulting-remote", "virtual-assistance",
+  "accounting-and-finance-remote", "legal-documents-remote",
+];
+const freelancePhysical = {
+  ...digitalOnlyProps([
+    "shippingAddress", "deliveryAddress", "postalAddress", "address",
+    "location", "onSite", "inPerson", "physicalDelivery", "shipping",
+    "meetInPerson", "siteVisit", "travelRequired",
+  ]),
+  deliveryMode: deliveryModeField,
+};
+const gigProps = {
+  id: str(), kind: { type: "string", enum: ["service", "request"] },
+  title: str(), description: str(),
+  category: { type: "string", enum: gigCategories },
+  skills: { type: "array", items: str(), minItems: 1, maxItems: 15 },
+  languages: { type: "array", items: str(), maxItems: 10 },
+  deliveryMode: { type: "string", const: "digital" },
+  amountMinor: int({ minimum: 1, maximum: MAX_SAFE }),
+  currency: str({ pattern: "^[A-Z]{3}$" }),
+  deliveryDays: int({ minimum: 1, maximum: 365 }),
+  revisionsIncluded: {
+    type: ["integer", "null"], minimum: 0, maximum: 20,
+    description: "Null only after a PATCH that sent revisionsIncluded: null (stored as sent).",
+  },
+  expiresAt: nullableDateTime(),
+  status: {
+    type: "string",
+    enum: ["draft", "published", "paused", "filled", "closed", "expired", "archived"],
+  },
+  publishedAt: nullableDateTime(),
+  createdAt: dateTime(), updatedAt: dateTime(),
+  proposalCount: int({ minimum: 0 }),
+  submittedProposalCount: int({ minimum: 0 }),
+};
+const gigOwn = obj(
+  [...Object.keys(gigProps), "ownerId", "closedReason"],
+  { ...gigProps, ownerId: str(), closedReason: nullableStr() },
+);
+const gigPublic = obj(Object.keys(gigProps), {
+  ...gigProps,
+  status: { type: "string", const: "published" },
+});
+const gigFields = {
+  kind: {
+    type: "string", enum: ["service", "request"],
+    description:
+      "Trimmed and lowercased server-side (\" SERVICE \" is accepted); " +
+      "service = freelancer's starting price, request = client's budget cap.",
+  },
+  title: str({ minLength: 5, maxLength: 120, description: "Trimmed, 5-120 chars." }),
+  description: str({ minLength: 20, maxLength: 5000, description: "Trimmed, 20-5000 chars." }),
+  category: {
+    type: "string", enum: gigCategories,
+    description: "Trimmed and lowercased; only digital-service categories exist, anything else is 400 INVALID_CATEGORY.",
+  },
+  skills: slugListField(15,
+    "At least one skill after normalisation (trimmed, lowercased, " +
+    "spaces become hyphens, de-duplicated, at most 15); absent, null " +
+    "or [] is 400 VALIDATION."),
+  languages: languageListField,
+  amountMinor: minorField(
+    "Safe integer minor units >= 1 (starting price for a service, " +
+    "budget cap for a request); floats are refused, never rounded."),
+  currency: upperCurrencyField(
+    "3-letter code, trimmed and UPPERCASED server-side (\"bdt\" is " +
+    "accepted and stored as \"BDT\"); non-letters are 400 VALIDATION."),
+  deliveryDays: int({ minimum: 1, maximum: 365, description: "Integer 1-365; null is refused." }),
+  revisionsIncluded: {
+    type: ["integer", "null"], minimum: 0, maximum: 20,
+    description: "Absent or null defaults to 2 on create; on PATCH, null is stored as null.",
+  },
+  expiresAt: isoCoercedField(
+    "Absent or null means no expiry; otherwise parsed with new Date() " +
+    "(any value Date accepts, incl. a JSON number, is coerced) and " +
+    "normalised to ISO. Must be in the future; unparseable is 400 VALIDATION."),
+  ...freelancePhysical,
+};
+const milestonePlanItem = obj(["seq", "title", "amountMinor", "dueInDays"], {
+  seq: int({ minimum: 1, maximum: 20 }),
+  title: str(), amountMinor: int({ minimum: 1, maximum: MAX_SAFE }),
+  dueInDays: { type: ["integer", "null"], minimum: 1, maximum: 365 },
+});
+const proposalView = obj(
+  ["id", "gigId", "proposerId", "coverLetter", "amountMinor", "currency",
+   "deliveryDays", "revisionsIncluded", "milestonePlan", "status",
+   "rejectionReason", "contractId", "expiresAt", "createdAt", "updatedAt"],
+  {
+    id: str(), gigId: str(), proposerId: str(), coverLetter: str(),
+    amountMinor: int({ minimum: 1, maximum: MAX_SAFE }),
+    currency: str({ pattern: "^[A-Z]{3}$" }),
+    deliveryDays: int({ minimum: 1, maximum: 365 }),
+    revisionsIncluded: { type: ["integer", "null"], minimum: 0, maximum: 20 },
+    milestonePlan: { type: "array", items: milestonePlanItem, minItems: 1, maxItems: 20 },
+    status: {
+      type: "string",
+      enum: ["submitted", "accepted", "rejected", "withdrawn", "expired"],
+    },
+    rejectionReason: nullableStr(), contractId: nullableStr(),
+    expiresAt: dateTime(), createdAt: dateTime(), updatedAt: dateTime(),
+  },
+);
+const contractView = obj(
+  ["id", "gigId", "proposalId", "clientId", "freelancerId", "title",
+   "category", "totalMinor", "currency", "deliveryDays",
+   "revisionsIncluded", "platformFeeBps", "status", "outcome",
+   "cancelRequestedBy", "cancelReason", "startedAt", "completedAt",
+   "cancelledAt", "createdAt", "updatedAt", "milestoneCount",
+   "fundedMinor", "releasedGrossMinor", "refundedMinor"],
+  {
+    id: str(), gigId: str(), proposalId: str(), clientId: str(),
+    freelancerId: str(), title: str(),
+    category: { type: "string", enum: gigCategories },
+    totalMinor: int({ minimum: 1, maximum: MAX_SAFE }),
+    currency: str({ pattern: "^[A-Z]{3}$" }),
+    deliveryDays: int({ minimum: 1, maximum: 365 }),
+    revisionsIncluded: { type: ["integer", "null"], minimum: 0, maximum: 20 },
+    platformFeeBps: int({ minimum: 0, maximum: 5000 }),
+    status: { type: "string", enum: ["active", "disputed", "completed", "cancelled"] },
+    outcome: {
+      type: ["string", "null"],
+      enum: ["completed", "completed_with_refund", "completed_all_refunded",
+             "cancelled_by_mutual_agreement", null],
+    },
+    cancelRequestedBy: nullableStr(), cancelReason: nullableStr(),
+    startedAt: dateTime(), completedAt: nullableDateTime(),
+    cancelledAt: nullableDateTime(),
+    createdAt: dateTime(), updatedAt: dateTime(),
+    milestoneCount: int({ minimum: 1 }),
+    fundedMinor: int({
+      minimum: 0,
+      description: "Sum of milestones carrying an escrowRef — recorded references, not money this module holds.",
+    }),
+    releasedGrossMinor: int({ minimum: 0 }),
+    refundedMinor: int({ minimum: 0 }),
+  },
+);
+const milestoneView = obj(
+  ["id", "contractId", "seq", "title", "amountMinor", "currency",
+   "dueInDays", "status", "escrowRef", "fundedAt", "startedAt",
+   "deliverableNote", "deliverableUrl", "deliverableFileRef",
+   "submittedAt", "submissionCount", "revisionCount", "revisionReason",
+   "approvedAt", "autoApproved", "releasedGrossMinor", "refundedMinor",
+   "createdAt", "updatedAt"],
+  {
+    id: str(), contractId: str(), seq: int({ minimum: 1 }),
+    title: str(), amountMinor: int({ minimum: 1, maximum: MAX_SAFE }),
+    currency: str({ pattern: "^[A-Z]{3}$" }),
+    dueInDays: { type: ["integer", "null"], minimum: 1, maximum: 365 },
+    status: {
+      type: "string",
+      enum: ["pending_funding", "funded", "in_progress", "submitted",
+             "revision_requested", "approved", "disputed",
+             "resolved_released", "resolved_refunded", "resolved_split",
+             "cancelled"],
+    },
+    escrowRef: nullableStr({
+      description: "External escrow reference recorded after host verification; null until funded. This module never collects or holds the money.",
+    }),
+    fundedAt: nullableDateTime(), startedAt: nullableDateTime(),
+    deliverableNote: nullableStr(), deliverableUrl: nullableStr(),
+    deliverableFileRef: nullableStr(),
+    submittedAt: nullableDateTime(),
+    submissionCount: int({ minimum: 0 }), revisionCount: int({ minimum: 0 }),
+    revisionReason: nullableStr(), approvedAt: nullableDateTime(),
+    autoApproved: bool(),
+    releasedGrossMinor: int({ minimum: 0 }), refundedMinor: int({ minimum: 0 }),
+    createdAt: dateTime(), updatedAt: dateTime(),
+  },
+);
+
+// ---- creator --------------------------------------------------------------
+
+const creatorCategories = [
+  "education", "language-learning", "programming", "design", "writing",
+  "music", "video", "photography-digital", "business", "finance-education",
+  "health-education", "science", "history", "religion-and-culture",
+  "comedy", "news-and-commentary", "technology", "art-digital",
+  "cooking-education", "career", "exam-preparation", "children-education",
+];
+const contentKinds = [
+  "article", "video", "audio", "podcast-episode", "ebook", "course-lesson",
+  "digital-download", "template", "software", "image-set",
+  "live-session-recording",
+];
+const creatorPhysical = {
+  ...digitalOnlyProps([
+    "shippingAddress", "deliveryAddress", "postalAddress", "address",
+    "location", "onSite", "inPerson", "physicalDelivery", "shipping",
+    "meetInPerson", "siteVisit", "travelRequired", "inventory", "stockCount",
+  ]),
+  deliveryMode: deliveryModeField,
+};
+const creatorSecretProps = rejectedProps(
+  ["accountNumber", "cardNumber", "iban", "routingNumber", "pin",
+   "password", "otp", "secret", "privateKey"],
+  "Raw payout secret: any non-null value is forwarded precisely so " +
+  "the service rejects it with 400 RAW_SECRET_REJECTED; absent or " +
+  "null is ignored. Only tokenised destinationRef values are accepted.");
+const profileProps = {
+  id: str(), handle: str({ pattern: "^[a-z0-9][a-z0-9_-]{2,29}$" }),
+  displayName: str(), bio: nullableStr(),
+  categories: { type: "array", items: { type: "string", enum: creatorCategories }, maxItems: 5 },
+  languages: { type: "array", items: str(), maxItems: 10 },
+  status: { type: "string", enum: ["draft", "active", "suspended", "closed"] },
+  version: int({ minimum: 1 }),
+  createdAt: dateTime(), updatedAt: dateTime(),
+};
+const profileOwn = obj(
+  [...Object.keys(profileProps), "ownerId", "payoutEligibility",
+   "payoutEligibilityRef", "payoutEligibilityReason", "suspendedReason",
+   "closedReason"],
+  {
+    ...profileProps, ownerId: str(),
+    payoutEligibility: {
+      type: "string", enum: ["not_verified", "verified", "rejected"],
+      description: "KYC state set only by ops; a creator can never mark themselves verified.",
+    },
+    payoutEligibilityRef: nullableStr(),
+    payoutEligibilityReason: nullableStr(),
+    suspendedReason: nullableStr(), closedReason: nullableStr(),
+  },
+);
+const profilePublic = obj(
+  [...Object.keys(profileProps), "followerCount", "publishedCount", "activeTierCount"],
+  {
+    ...profileProps,
+    followerCount: int({ minimum: 0 }),
+    publishedCount: int({ minimum: 0 }),
+    activeTierCount: int({ minimum: 0 }),
+  },
+);
+const tierView = obj(
+  ["id", "profileId", "name", "description", "priceMinor", "currency",
+   "interval", "benefits", "status", "version", "createdAt", "updatedAt"],
+  {
+    id: str(), profileId: str(), name: str(), description: nullableStr(),
+    priceMinor: int({ minimum: 1, maximum: MAX_SAFE }),
+    currency: str({ pattern: "^[A-Z]{3}$" }),
+    interval: { type: "string", enum: ["monthly", "yearly"] },
+    benefits: { type: "array", items: str(), maxItems: 20 },
+    status: { type: "string", enum: ["draft", "active", "paused", "archived"] },
+    version: int({ minimum: 1 }),
+    createdAt: dateTime(), updatedAt: dateTime(),
+  },
+);
+const contentProps = {
+  id: str(), profileId: str(),
+  kind: { type: "string", enum: contentKinds },
+  title: str(), summary: nullableStr(),
+  category: { type: "string", enum: creatorCategories },
+  languages: { type: "array", items: str(), maxItems: 10 },
+  tags: { type: "array", items: str(), maxItems: 15 },
+  access: { type: "string", enum: ["free", "paid", "members"] },
+  priceMinor: { type: ["integer", "null"], minimum: 1, maximum: MAX_SAFE },
+  currency: nullableStr({ pattern: "^[A-Z]{3}$" }),
+  tierId: nullableStr(),
+  deliveryMode: { type: "string", const: "digital" },
+  status: {
+    type: "string",
+    enum: ["draft", "pending_review", "published", "scheduled",
+           "unpublished", "rejected", "archived", "taken_down"],
+  },
+  reviewStatus: {
+    type: "string",
+    enum: ["not_submitted", "pending", "approved", "rejected"],
+  },
+  publishAt: nullableDateTime(), publishedAt: nullableDateTime(),
+  version: int({ minimum: 1 }),
+  createdAt: dateTime(), updatedAt: dateTime(),
+};
+const contentOwn = obj(
+  [...Object.keys(contentProps), "bodyRef", "bodyText", "reviewReason",
+   "reviewedBy", "rejectedAtVersion", "takedownReason", "takedownAppeal"],
+  {
+    ...contentProps,
+    bodyRef: nullableStr(), bodyText: nullableStr(),
+    reviewReason: nullableStr(), reviewedBy: nullableStr(),
+    rejectedAtVersion: { type: ["integer", "null"], minimum: 1 },
+    takedownReason: nullableStr(),
+    takedownAppeal: {
+      type: ["object", "null"],
+      required: ["note", "at", "status"],
+      properties: {
+        note: str(), at: dateTime(),
+        status: { type: "string", enum: ["pending", "restored", "upheld"] },
+      },
+      additionalProperties: false,
+    },
+  },
+);
+const contentView = obj(
+  [...Object.keys(contentProps), "locked"],
+  {
+    ...contentProps,
+    locked: bool({
+      description:
+        "True for paid/members content without a host-verified " +
+        "entitlement: bodyRef/bodyText are then ABSENT (not null). " +
+        "The wired app injects no entitlement lookup, so non-owners " +
+        "always see paid/members bodies locked today.",
+    }),
+    bodyRef: nullableStr({
+      description: "Present only when unlocked (owner/ops, free content, or verified entitlement).",
+    }),
+    bodyText: nullableStr({
+      description: "Present only when unlocked (owner/ops, free content, or verified entitlement).",
+    }),
+    reviewReason: nullableStr({
+      description: "Owner/ops view only; deleted for everyone else.",
+    }),
+    reviewedBy: nullableStr({
+      description: "Owner/ops view only; deleted for everyone else.",
+    }),
+    rejectedAtVersion: { type: ["integer", "null"], minimum: 1 },
+    takedownReason: nullableStr({
+      description: "Owner/ops view only; deleted for everyone else.",
+    }),
+    takedownAppeal: {
+      description: "Owner/ops view only; deleted for everyone else.",
+    },
+  },
+);
+const payoutView = obj(
+  ["id", "profileId", "methodId", "amountMinor", "currency",
+   "idempotencyKey", "status", "allocations", "debitCoverMinor",
+   "approvedBy", "rejectedReason", "cancelledBy", "providerRef",
+   "processingStartedAt", "confirmationRef", "paidAt", "failureReason",
+   "providerFailureRef", "version", "createdAt", "updatedAt"],
+  {
+    id: str(), profileId: str(), methodId: str(),
+    amountMinor: int({ minimum: 1, maximum: MAX_SAFE }),
+    currency: str({ pattern: "^[A-Z]{3}$" }),
+    idempotencyKey: str(),
+    status: {
+      type: "string",
+      enum: ["requested", "approved", "processing", "paid", "failed",
+             "rejected", "cancelled"],
+      description:
+        "A fresh request is \"requested\" — no money has moved. \"paid\" " +
+        "is reachable only after ops approval, provider processing and " +
+        "an exact-amount provider confirmation recorded by ops.",
+    },
+    allocations: {
+      type: "array", minItems: 1,
+      items: obj(["earningId", "amountMinor", "status"], {
+        earningId: str(),
+        amountMinor: int({ minimum: 1, maximum: MAX_SAFE }),
+        status: { type: "string", enum: ["reserved", "released", "settled"] },
+        paidOutMinor: int({ minimum: 0 }),
+      }),
+    },
+    debitCoverMinor: int({ minimum: 0 }),
+    approvedBy: nullableStr(), rejectedReason: nullableStr(),
+    cancelledBy: nullableStr(), providerRef: nullableStr(),
+    processingStartedAt: nullableDateTime(),
+    confirmationRef: nullableStr(), paidAt: nullableDateTime(),
+    failureReason: nullableStr(), providerFailureRef: nullableStr(),
+    version: int({ minimum: 1 }),
+    createdAt: dateTime(), updatedAt: dateTime(),
+    replayed: {
+      type: "boolean", const: true,
+      description: "Present only when the idempotency key replayed the original payout (still 201).",
+    },
+  },
+);
+
+// ---- portfolio ------------------------------------------------------------
+
+const provenanceEnum = {
+  type: "string",
+  enum: ["self_reported", "platform_verified", "institution_confirmed"],
+};
+const provenanceProps = rejectedProps(
+  ["provenance", "verifiedBy", "verifiedAt", "evidenceRef", "verificationStatus"],
+  "Forwarded precisely so the service rejects self-verification: " +
+  "provenance other than \"self_reported\", or any non-null " +
+  "verifiedBy/verifiedAt/evidenceRef/verificationStatus, is 403 " +
+  "PROVENANCE_FORBIDDEN. Absent, null, or provenance " +
+  "\"self_reported\" is ignored — owner claims are always self_reported.");
+const portfolioOptText = (maxLength, description) => ({
+  type: ["string", "null"], maxLength,
+  description: description ??
+    `Absent, null or "" becomes null; otherwise trimmed, non-empty, <= ${maxLength} chars.`,
+});
+const linkItem = obj(["kind", "url", "label"], {
+  kind: {
+    type: "string",
+    enum: ["website", "github", "gitlab", "linkedin", "behance",
+           "dribbble", "youtube", "blog", "other"],
+  },
+  url: str({ format: "uri" }), label: nullableStr(),
+});
+const sectionItem = obj(["key", "visible"], {
+  key: { type: "string", enum: ["about", "projects", "cv", "skills", "contact"] },
+  visible: bool(),
+});
+const snapshotProject = obj(
+  ["slug", "title", "summary", "description", "role", "skills",
+   "liveUrl", "repoUrl", "media", "startDate", "endDate", "current",
+   "featured", "provenance"],
+  {
+    slug: str(), title: str(), summary: nullableStr(),
+    description: nullableStr(), role: nullableStr(),
+    skills: { type: "array", items: str() },
+    liveUrl: nullableStr(), repoUrl: nullableStr(),
+    media: {
+      type: "array", maxItems: 10,
+      items: obj(["url", "fileRef", "alt"], {
+        url: nullableStr(), fileRef: nullableStr(), alt: str(),
+      }),
+    },
+    startDate: { type: ["string", "null"], format: "date" },
+    endDate: { type: ["string", "null"], format: "date" },
+    current: bool(), featured: bool(), provenance: provenanceEnum,
+  },
+);
+const snapshotCv = obj(
+  ["type", "title", "organization", "locationText", "description",
+   "highlights", "level", "credentialUrl", "startDate", "endDate",
+   "current", "expiresDate", "provenance"],
+  {
+    type: {
+      type: "string",
+      enum: ["experience", "education", "certification", "award",
+             "publication", "language", "volunteering", "course"],
+    },
+    title: str(), organization: nullableStr(), locationText: nullableStr(),
+    description: nullableStr(),
+    highlights: { type: "array", items: str() },
+    level: nullableStr(), credentialUrl: nullableStr(),
+    startDate: { type: ["string", "null"], format: "date" },
+    endDate: { type: ["string", "null"], format: "date" },
+    current: bool(),
+    expiresDate: { type: ["string", "null"], format: "date" },
+    provenance: provenanceEnum,
+  },
+);
+const snapshotSkill = obj(["name", "level", "yearsExperience", "provenance"], {
+  name: str(),
+  level: { type: "string", enum: ["beginner", "intermediate", "advanced", "expert"] },
+  yearsExperience: { type: ["integer", "null"], minimum: 0, maximum: 60 },
+  provenance: provenanceEnum,
+});
+const snapshotContent = obj(
+  ["slug", "displayName", "headline", "bio", "locationText",
+   "avatarFileRef", "links", "theme", "sections", "contact",
+   "projects", "cv", "skills"],
+  {
+    slug: str(), displayName: str(), headline: nullableStr(),
+    bio: nullableStr({
+      description: "Null when the about section is hidden, even if a bio exists.",
+    }),
+    locationText: nullableStr(), avatarFileRef: nullableStr(),
+    links: { type: "array", items: linkItem, maxItems: 10 },
+    theme: {
+      type: "string",
+      enum: ["minimal", "classic", "modern", "academic", "creative"],
+    },
+    sections: {
+      type: "array", minItems: 1, maxItems: 5,
+      items: { type: "string", enum: ["about", "projects", "cv", "skills", "contact"] },
+      description: "Visible section keys only, in owner-chosen order.",
+    },
+    contact: {
+      type: "object",
+      properties: { email: str(), phone: str() },
+      additionalProperties: false,
+      description:
+        "Only fields the owner explicitly opted to show (and only " +
+        "while the contact section is visible); otherwise empty.",
+    },
+    projects: { type: "array", items: snapshotProject },
+    cv: { type: "array", items: snapshotCv },
+    skills: { type: "array", items: snapshotSkill },
+  },
+);
+const portfolioOwn = obj(
+  ["id", "ownerId", "slug", "displayName", "headline", "bio",
+   "locationText", "avatarFileRef", "contactEmail", "contactPhone",
+   "showEmail", "showPhone", "links", "theme", "sections", "status",
+   "version", "publishVersion", "publishedSnapshot", "publishHistory",
+   "firstPublishedAt", "publishedAt", "suspensionReason",
+   "createdAt", "updatedAt"],
+  {
+    id: str(), ownerId: str(), slug: str(), displayName: str(),
+    headline: nullableStr(), bio: nullableStr(),
+    locationText: nullableStr(), avatarFileRef: nullableStr(),
+    contactEmail: nullableStr(), contactPhone: nullableStr(),
+    showEmail: bool(), showPhone: bool(),
+    links: { type: "array", items: linkItem, maxItems: 10 },
+    theme: snapshotContent.properties.theme,
+    sections: { type: "array", items: sectionItem, minItems: 5, maxItems: 5 },
+    status: {
+      type: "string",
+      enum: ["draft", "published", "unpublished", "suspended", "archived"],
+    },
+    version: int({ minimum: 1 }),
+    publishVersion: int({ minimum: 0 }),
+    publishedSnapshot: {
+      type: ["object", "null"],
+      required: ["publishVersion", "contentHash", "publishedAt", "content"],
+      properties: {
+        publishVersion: int({ minimum: 1 }),
+        contentHash: str({ pattern: "^[0-9a-f]{64}$" }),
+        publishedAt: dateTime(), content: snapshotContent,
+      },
+      additionalProperties: false,
+      description: "Immutable snapshot frozen at publish; later edits do not leak into it until republish.",
+    },
+    publishHistory: {
+      type: "array",
+      items: obj(["publishVersion", "contentHash", "publishedAt", "by"], {
+        publishVersion: int({ minimum: 1 }),
+        contentHash: str({ pattern: "^[0-9a-f]{64}$" }),
+        publishedAt: dateTime(), by: str(),
+      }),
+    },
+    firstPublishedAt: nullableDateTime(), publishedAt: nullableDateTime(),
+    suspensionReason: nullableStr(),
+    createdAt: dateTime(), updatedAt: dateTime(),
+  },
+);
+const portfolioFields = {
+  slug: str({
+    minLength: 3, maxLength: 50,
+    description:
+      "Trimmed and lowercased; 3-50 chars of a-z 0-9 and single " +
+      "hyphens, not starting/ending with one. Reserved names (admin, " +
+      "cv, portfolio, ...) are 400 RESERVED_SLUG; a taken slug (never " +
+      "reused, even after archiving) is 409 SLUG_TAKEN.",
+  }),
+  displayName: str({ minLength: 2, maxLength: 80, description: "Trimmed, 2-80 chars." }),
+  headline: portfolioOptText(160),
+  bio: portfolioOptText(3000),
+  locationText: portfolioOptText(120),
+  avatarFileRef: portfolioOptText(512),
+  contactEmail: {
+    type: ["string", "null"], maxLength: 254,
+    description: "Absent, null or \"\" means none; otherwise trimmed, lowercased and shape-checked. Private unless showEmail is set and the site is (re)published.",
+  },
+  contactPhone: {
+    type: ["string", "null"], minLength: 6, maxLength: 24,
+    description: "Absent, null or \"\" means none; otherwise digits with optional leading + and spaces/parentheses/hyphens. Private unless showPhone is set and the site is (re)published.",
+  },
+  showEmail: {
+    type: ["boolean", "null"],
+    description: "Absent or null defaults to false; a non-boolean is 400 VALIDATION, never coerced. True requires contactEmail.",
+  },
+  showPhone: {
+    type: ["boolean", "null"],
+    description: "Absent or null defaults to false; a non-boolean is 400 VALIDATION, never coerced. True requires contactPhone.",
+  },
+  links: {
+    type: ["array", "null"], maxItems: 10,
+    items: {
+      type: "object", required: ["url"],
+      properties: {
+        kind: {
+          type: ["string", "null"],
+          enum: ["website", "github", "gitlab", "linkedin", "behance",
+                 "dribbble", "youtube", "blog", "other", null],
+          description: "Absent or null defaults to \"other\"; trimmed and lowercased otherwise.",
+        },
+        url: str({
+          maxLength: 2048,
+          description: "Required https URL without embedded credentials; duplicate urls are 400 VALIDATION.",
+        }),
+        label: portfolioOptText(60),
+      },
+    },
+    description: "Absent or null means []; more than 10 (default limit) is 422 LIMIT_EXCEEDED.",
+  },
+  theme: {
+    type: ["string", "null"],
+    enum: ["minimal", "classic", "modern", "academic", "creative", null],
+    description: "Absent or null defaults to \"minimal\" on create (on PATCH, null is refused); trimmed and lowercased.",
+  },
+  sections: {
+    type: ["array", "null"], minItems: 1, maxItems: 5,
+    items: {
+      description:
+        "A section key string (\"about\") or { key, visible }; keys " +
+        "are trimmed/lowercased, visible absent or null defaults to " +
+        "true, a non-boolean visible is 400 VALIDATION.",
+    },
+    description:
+      "Absent or null means all five visible; omitted sections are " +
+      "appended hidden, duplicates and an all-hidden set are 400 " +
+      "VALIDATION, and an empty array is refused (not a default).",
+  },
+  idempotencyKey: {
+    description:
+      "Optional; a falsy value (absent, null, \"\", false) means no " +
+      "idempotency. A truthy key must be a string, trimmed, <= 128 " +
+      "chars: same key + same payload replays the original result " +
+      "(still 201), same key + different payload is 409 IDEMPOTENCY_CONFLICT.",
+  },
+  ...provenanceProps,
+};
+const itemProvenanceProps = {
+  status: { type: "string", enum: ["draft", "published", "archived"] },
+  provenance: provenanceEnum,
+  verifiedBy: nullableStr(), verifiedAt: nullableDateTime(),
+  evidenceRef: nullableStr(),
+  version: int({ minimum: 1 }),
+  createdAt: dateTime(), updatedAt: dateTime(),
+};
+const projectView = obj(
+  ["id", "portfolioId", "ownerId", "slug", "title", "summary",
+   "description", "role", "skills", "liveUrl", "repoUrl", "media",
+   "startDate", "endDate", "current", "featured", "visibility",
+   "sortOrder", ...Object.keys(itemProvenanceProps)],
+  {
+    id: str(), portfolioId: str(), ownerId: str(), slug: str(),
+    title: str(), summary: nullableStr(), description: nullableStr(),
+    role: nullableStr(),
+    skills: { type: "array", items: str(), maxItems: 20 },
+    liveUrl: nullableStr(), repoUrl: nullableStr(),
+    media: snapshotProject.properties.media,
+    startDate: { type: ["string", "null"], format: "date" },
+    endDate: { type: ["string", "null"], format: "date" },
+    current: bool(), featured: bool(),
+    visibility: { type: "string", enum: ["public", "private"] },
+    sortOrder: {
+      type: ["integer", "null"], minimum: 0, maximum: 100000,
+      description: "Null only after a PATCH that sent sortOrder: null (stored as sent).",
+    },
+    ...itemProvenanceProps,
+  },
+);
+const cvEntryView = obj(
+  ["id", "portfolioId", "ownerId", "type", "title", "organization",
+   "locationText", "description", "highlights", "level",
+   "credentialId", "credentialUrl", "startDate", "endDate", "current",
+   "expiresDate", "visibility", "sortOrder",
+   ...Object.keys(itemProvenanceProps)],
+  {
+    id: str(), portfolioId: str(), ownerId: str(),
+    type: snapshotCv.properties.type, title: str(),
+    organization: nullableStr(), locationText: nullableStr(),
+    description: nullableStr(),
+    highlights: { type: "array", items: str(), maxItems: 20 },
+    level: nullableStr(), credentialId: nullableStr(),
+    credentialUrl: nullableStr(),
+    startDate: { type: ["string", "null"], format: "date" },
+    endDate: { type: ["string", "null"], format: "date" },
+    current: bool(),
+    expiresDate: { type: ["string", "null"], format: "date" },
+    visibility: { type: "string", enum: ["public", "private"] },
+    sortOrder: projectView.properties.sortOrder,
+    ...itemProvenanceProps,
+  },
+);
+const skillView = obj(
+  ["id", "portfolioId", "ownerId", "name", "level", "yearsExperience",
+   "visibility", "provenance", "verifiedBy", "verifiedAt",
+   "evidenceRef", "version", "createdAt", "updatedAt"],
+  {
+    id: str(), portfolioId: str(), ownerId: str(), name: str(),
+    level: snapshotSkill.properties.level,
+    yearsExperience: { type: ["integer", "null"], minimum: 0, maximum: 60 },
+    visibility: { type: "string", enum: ["public", "private"] },
+    provenance: provenanceEnum,
+    verifiedBy: nullableStr(), verifiedAt: nullableDateTime(),
+    evidenceRef: nullableStr(),
+    version: int({ minimum: 1 }),
+    createdAt: dateTime(), updatedAt: dateTime(),
+  },
+);
+const cvDocEntry = obj(
+  ["title", "organization", "locationText", "description", "level",
+   "credentialUrl", "credentialId", "startDate", "endDate", "current",
+   "expiresDate", "provenance"],
+  {
+    title: str(), organization: nullableStr(), locationText: nullableStr(),
+    description: nullableStr(), level: nullableStr(),
+    credentialUrl: nullableStr(), credentialId: nullableStr(),
+    startDate: { type: ["string", "null"], format: "date" },
+    endDate: {
+      type: ["string", "null"], format: "date",
+      description: "Null while current is true.",
+    },
+    current: bool(),
+    expiresDate: { type: ["string", "null"], format: "date" },
+    provenance: provenanceEnum,
+  },
+);
+const cvDocument = obj(
+  ["basics", "work", "education", "certificates", "awards",
+   "publications", "languages", "volunteer", "courses", "skills",
+   "projects", "meta"],
+  {
+    basics: obj(
+      ["name", "headline", "summary", "locationText", "email", "phone", "slug", "links"],
+      {
+        name: str(), headline: nullableStr(), summary: nullableStr(),
+        locationText: nullableStr(),
+        email: nullableStr({
+          description: "Only when the owner opted to show it in the published snapshot; otherwise null.",
+        }),
+        phone: nullableStr({
+          description: "Only when the owner opted to show it in the published snapshot; otherwise null.",
+        }),
+        slug: str(),
+        links: { type: "array", items: linkItem, maxItems: 10 },
+      },
+    ),
+    work: { type: "array", items: cvDocEntry },
+    education: { type: "array", items: cvDocEntry },
+    certificates: { type: "array", items: cvDocEntry },
+    awards: { type: "array", items: cvDocEntry },
+    publications: { type: "array", items: cvDocEntry },
+    languages: { type: "array", items: cvDocEntry },
+    volunteer: { type: "array", items: cvDocEntry },
+    courses: { type: "array", items: cvDocEntry },
+    skills: { type: "array", items: snapshotSkill },
+    projects: {
+      type: "array",
+      items: obj(
+        ["slug", "title", "summary", "role", "skills", "liveUrl",
+         "repoUrl", "startDate", "endDate", "current", "provenance"],
+        {
+          slug: str(), title: str(), summary: nullableStr(),
+          role: nullableStr(),
+          skills: { type: "array", items: str() },
+          liveUrl: nullableStr(), repoUrl: nullableStr(),
+          startDate: { type: ["string", "null"], format: "date" },
+          endDate: { type: ["string", "null"], format: "date" },
+          current: bool(), provenance: provenanceEnum,
+        },
+      ),
+    },
+    meta: obj(["source", "generatedAt", "format", "provenanceNote"], {
+      source: str({
+        description: "published_snapshot_v<N> for the public export — generated from the frozen snapshot, never live drafts.",
+      }),
+      generatedAt: dateTime(),
+      format: { type: "string", const: "json" },
+      provenanceNote: str(),
+    }),
+  },
+);
+
+// ---- jobs -----------------------------------------------------------------
+
+const jobCategories = [
+  "software-development", "web-development", "mobile-app-development",
+  "devops-and-cloud", "qa-and-testing", "data-and-ai",
+  "cybersecurity-remote", "product-management", "ui-ux-design",
+  "graphic-design", "video-and-animation", "writing-and-translation",
+  "copywriting", "digital-marketing", "seo-and-content-strategy",
+  "social-media-management", "customer-support-remote", "sales-remote",
+  "operations-remote", "virtual-assistance",
+  "accounting-and-finance-remote", "human-resources-remote",
+  "online-tutoring", "course-creation", "ecommerce-remote",
+  "legal-documents-remote",
+];
+const jobsForbidden = {
+  ...rejectedProps(
+    ["officeAddress", "workAddress", "postalAddress", "address",
+     "location", "onSite", "inPerson", "hybrid", "relocationRequired",
+     "travelRequired", "siteVisit", "meetInPerson", "physicalPresence"],
+    "Remote-only: a value that is neither null nor false is forwarded " +
+    "precisely so the service rejects it with 400 REMOTE_ONLY; absent, " +
+    "null or false is ignored."),
+  workMode: {
+    description:
+      "Absent or null is ignored; \"remote\"/\"fully-remote\"/" +
+      "\"work-from-home\" (String()-coerced, case-insensitive) is " +
+      "accepted and stored as \"remote\"; anything else is 400 REMOTE_ONLY.",
+  },
+  ...rejectedProps(
+    ["nid", "nationalId", "passportNumber", "tradeLicenseNumber",
+     "taxId", "bankAccount", "password", "otp"],
+    "Sensitive document number: any non-null value (false included) " +
+    "is forwarded precisely so the service rejects it with 400 " +
+    "SENSITIVE_DATA; absent or null is ignored."),
+};
+// Employer registration forwards the same forbidden fields but the
+// service only checks the sensitive ones there — on-site fields are
+// silently ignored on this route (the remote-only check runs on job
+// postings/applications), and the schema must not claim otherwise.
+const jobsEmployerForbidden = {
+  ...rejectedProps(
+    ["officeAddress", "workAddress", "postalAddress", "address",
+     "location", "onSite", "inPerson", "hybrid", "relocationRequired",
+     "travelRequired", "siteVisit", "meetInPerson", "physicalPresence",
+     "workMode"],
+    "Forwarded but NOT checked on employer registration: silently " +
+    "ignored here. The remote-only rejection runs on job postings " +
+    "and applications."),
+  ...rejectedProps(
+    ["nid", "nationalId", "passportNumber", "tradeLicenseNumber",
+     "taxId", "bankAccount", "password", "otp"],
+    "Sensitive document number: any non-null value (false included) " +
+    "is rejected with 400 SENSITIVE_DATA; absent or null is ignored."),
+};
+const employerPublic = obj(
+  ["id", "name", "slug", "websiteUrl", "description", "industry",
+   "country", "verified", "verificationStatus", "verifiedAt",
+   "publishedJobCount", "createdAt"],
+  {
+    id: str(), name: str(), slug: str(), websiteUrl: str(),
+    description: str(), industry: nullableStr(),
+    country: nullableStr({ pattern: "^[A-Z]{2}$" }),
+    verified: bool({
+      description: "True only while ops verification is current (not expired/suspended) — computed at read time.",
+    }),
+    verificationStatus: {
+      type: "string",
+      enum: ["unverified", "pending", "verified", "rejected", "suspended"],
+    },
+    verifiedAt: nullableDateTime(),
+    publishedJobCount: int({ minimum: 0 }),
+    createdAt: dateTime(),
+  },
+);
+const employerOwn = obj(
+  ["id", "ownerId", "name", "slug", "websiteUrl", "description",
+   "industry", "country", "contactEmail", "members",
+   "verificationStatus", "verificationEvidenceRefs",
+   "verificationSubmittedAt", "verifiedAt", "verificationExpiresAt",
+   "verificationDecisionReason", "suspendedAt", "suspensionReason",
+   "createdAt", "updatedAt", "verified", "yourRole"],
+  {
+    id: str(), ownerId: str(), name: str(), slug: str(),
+    websiteUrl: str(), description: str(), industry: nullableStr(),
+    country: nullableStr({ pattern: "^[A-Z]{2}$" }),
+    contactEmail: str(),
+    members: {
+      type: "array", minItems: 1,
+      items: obj(["userId", "role", "addedAt"], {
+        userId: str(),
+        role: { type: "string", enum: ["owner", "admin", "recruiter", "viewer"] },
+        addedAt: dateTime(),
+      }),
+    },
+    verificationStatus: employerPublic.properties.verificationStatus,
+    verificationEvidenceRefs: { type: "array", items: str(), maxItems: 5 },
+    verificationSubmittedAt: nullableDateTime(),
+    verifiedAt: nullableDateTime(),
+    verificationExpiresAt: nullableDateTime(),
+    verificationDecisionReason: nullableStr(),
+    suspendedAt: nullableDateTime(), suspensionReason: nullableStr(),
+    createdAt: dateTime(), updatedAt: dateTime(),
+    verified: employerPublic.properties.verified,
+    yourRole: {
+      type: ["string", "null"],
+      enum: ["owner", "admin", "recruiter", "viewer", null],
+      description: "The caller's member role; null for ops who are not members.",
+    },
+  },
+);
+const jobView = obj(
+  ["id", "employerId", "createdBy", "title", "description", "category",
+   "employmentType", "experienceLevel", "workMode", "skills",
+   "languages", "eligibleCountries", "timezoneOverlapHours",
+   "salaryMinMinor", "salaryMaxMinor", "salaryCurrency", "salaryPeriod",
+   "openings", "screeningQuestions", "applicationDeadline", "status",
+   "publishedAt", "closedReason", "createdAt", "updatedAt", "employer"],
+  {
+    id: str(), employerId: str(), createdBy: str(), title: str(),
+    description: str(),
+    category: { type: "string", enum: jobCategories },
+    employmentType: {
+      type: "string",
+      enum: ["full-time", "part-time", "contract", "internship", "temporary"],
+    },
+    experienceLevel: {
+      type: "string",
+      enum: ["entry", "junior", "mid", "senior", "lead", "executive"],
+    },
+    workMode: { type: "string", const: "remote" },
+    skills: { type: "array", items: str(), minItems: 1, maxItems: 15 },
+    languages: { type: "array", items: str(), maxItems: 10 },
+    eligibleCountries: {
+      type: "array", items: str({ pattern: "^[A-Z]{2}$" }), maxItems: 50,
+      description: "Empty means worldwide.",
+    },
+    timezoneOverlapHours: { type: ["integer", "null"], minimum: 0, maximum: 24 },
+    salaryMinMinor: { type: ["integer", "null"], minimum: 1, maximum: MAX_SAFE },
+    salaryMaxMinor: { type: ["integer", "null"], minimum: 1, maximum: MAX_SAFE },
+    salaryCurrency: nullableStr({ pattern: "^[A-Z]{3}$" }),
+    salaryPeriod: {
+      type: ["string", "null"],
+      enum: ["hourly", "monthly", "yearly", null],
+    },
+    openings: int({ minimum: 1, maximum: 1000 }),
+    screeningQuestions: { type: "array", items: str(), maxItems: 5 },
+    applicationDeadline: dateTime(),
+    status: {
+      type: "string",
+      enum: ["draft", "published", "paused", "filled", "closed", "expired", "archived"],
+    },
+    publishedAt: nullableDateTime(), closedReason: nullableStr(),
+    createdAt: dateTime(), updatedAt: dateTime(),
+    employer: {
+      type: ["object", "null"],
+      required: ["id", "name", "slug", "verified"],
+      properties: {
+        id: str(), name: str(), slug: str(), verified: bool(),
+      },
+      additionalProperties: false,
+    },
+    applicationCount: int({
+      minimum: 0,
+      description: "Present only for employer members/ops (and on create/patch/publish); never on the public board.",
+    }),
+  },
+);
+const jobFields = {
+  title: str({ minLength: 5, maxLength: 120, description: "Trimmed, 5-120 chars." }),
+  description: str({ minLength: 50, maxLength: 10000, description: "Trimmed, 50-10000 chars." }),
+  category: {
+    type: "string", enum: jobCategories,
+    description: "Trimmed and lowercased; only remote-job categories exist, anything else is 400 INVALID_CATEGORY.",
+  },
+  employmentType: {
+    type: "string",
+    enum: ["full-time", "part-time", "contract", "internship", "temporary"],
+    description: "Trimmed and lowercased server-side.",
+  },
+  experienceLevel: {
+    type: ["string", "null"],
+    enum: ["entry", "junior", "mid", "senior", "lead", "executive", null],
+    description: "Absent or null defaults to \"mid\"; trimmed and lowercased otherwise.",
+  },
+  skills: slugListField(15,
+    "At least one skill after normalisation (trimmed, lowercased, " +
+    "spaces become hyphens, de-duplicated, at most 15); absent, null " +
+    "or [] is 400 VALIDATION."),
+  languages: languageListField,
+  eligibleCountries: {
+    type: ["array", "null"], maxItems: 50,
+    items: str({ pattern: "^[A-Za-z]{2}$" }),
+    description: "Absent or null means worldwide ([]); entries are trimmed, UPPERCASED and de-duplicated ISO alpha-2 codes.",
+  },
+  timezoneOverlapHours: {
+    type: ["integer", "null"], minimum: 0, maximum: 24,
+    description: "Absent or null means no overlap requirement.",
+  },
+  salaryMinMinor: {
+    type: ["integer", "null"], minimum: 1, maximum: MAX_SAFE,
+    description: "Salary range in minor units: min and max together or neither; a lone bound is 400 VALIDATION. Floats refused, never rounded.",
+  },
+  salaryMaxMinor: {
+    type: ["integer", "null"], minimum: 1, maximum: MAX_SAFE,
+    description: "Must be >= salaryMinMinor; given together with it or neither.",
+  },
+  salaryCurrency: {
+    type: ["string", "null"], minLength: 3, maxLength: 3,
+    pattern: "^[A-Za-z]{3}$",
+    description: "Required with a salary range (trimmed, UPPERCASED); a truthy currency/period without a range is 400 VALIDATION, null/absent without a range is ignored.",
+  },
+  salaryPeriod: {
+    type: ["string", "null"],
+    enum: ["hourly", "monthly", "yearly", null],
+    description: "Required with a salary range; trimmed and lowercased.",
+  },
+  openings: {
+    type: ["integer", "null"], minimum: 1, maximum: 1000,
+    description: "Absent or null defaults to 1.",
+  },
+  screeningQuestions: {
+    type: ["array", "null"], maxItems: 5,
+    items: str({ minLength: 5, maxLength: 300 }),
+    description: "Absent or null means []; at most 5 (default limit), each trimmed 5-300 chars.",
+  },
+  applicationDeadline: isoCoercedField(
+    "Required; parsed with new Date() (any value Date accepts, incl. " +
+    "a JSON number, is coerced) and normalised to ISO. A past " +
+    "deadline may be drafted but publishing then is 400 VALIDATION."),
+  ...jobsForbidden,
+};
+const applicationProps = {
+  id: str(), jobId: str(), employerId: str(), applicantId: str(),
+  coverLetter: str(), resumeRef: nullableStr(), resumeUrl: nullableStr(),
+  portfolioUrl: nullableStr(),
+  answers: { type: "array", items: str() },
+  expectedSalaryMinor: { type: ["integer", "null"], minimum: 1, maximum: MAX_SAFE },
+  expectedSalaryCurrency: nullableStr({ pattern: "^[A-Z]{3}$" }),
+  status: {
+    type: "string",
+    enum: ["submitted", "screening", "shortlisted", "interview", "offer",
+           "hired", "rejected", "withdrawn"],
+  },
+  rejectionReason: {
+    type: ["string", "null"],
+    enum: ["not_qualified", "experience_mismatch", "skills_mismatch",
+           "salary_expectation", "position_filled", "no_response",
+           "other", null],
+  },
+  rejectionNote: nullableStr(),
+  createdAt: dateTime(), updatedAt: dateTime(),
+};
+const applicationApplicant = obj(
+  [...Object.keys(applicationProps), "history"],
+  {
+    ...applicationProps,
+    history: {
+      type: "array", minItems: 1,
+      items: obj(["status", "at"], {
+        status: applicationProps.status, at: dateTime(),
+      }),
+      description: "Applicant view: who moved it (by) and internalNotes are stripped, never sent.",
+    },
+  },
+);
+const applicationEmployer = obj(
+  [...Object.keys(applicationProps), "internalNotes", "history"],
+  {
+    ...applicationProps,
+    internalNotes: {
+      type: "array",
+      items: obj(["id", "authorId", "note", "at"], {
+        id: str(), authorId: str(), note: str(), at: dateTime(),
+      }),
+    },
+    history: {
+      type: "array", minItems: 1,
+      items: obj(["status", "at", "by"], {
+        status: applicationProps.status, at: dateTime(), by: str(),
+      }),
+    },
+  },
+);
+
+// ---- booking --------------------------------------------------------------
+
+const offeringView = obj(
+  ["id", "slug", "hostId", "title", "description", "durationMinutes",
+   "priceMinor", "currency", "capacity", "bufferMinutes",
+   "minNoticeMinutes", "maxAdvanceDays", "fullRefundBeforeHours",
+   "partialRefundBeforeHours", "partialRefundPercent", "meetingRef",
+   "status", "publishedAt", "createdAt", "updatedAt"],
+  {
+    id: str(), slug: str(), hostId: str(), title: str(),
+    description: nullableStr(),
+    durationMinutes: int({ minimum: 5, maximum: 1440 }),
+    priceMinor: int({ minimum: 0, maximum: MAX_SAFE }),
+    currency: nullableStr({ pattern: "^[A-Z]{3}$" }),
+    capacity: int({ minimum: 1, maximum: 10000 }),
+    bufferMinutes: int({ minimum: 0, maximum: 1440 }),
+    minNoticeMinutes: int({ minimum: 0, maximum: 525600 }),
+    maxAdvanceDays: { type: ["integer", "null"], minimum: 1, maximum: 3650 },
+    fullRefundBeforeHours: int({ minimum: 0, maximum: 8760 }),
+    partialRefundBeforeHours: { type: ["integer", "null"], minimum: 0, maximum: 8760 },
+    partialRefundPercent: { type: ["integer", "null"], minimum: 1, maximum: 99 },
+    meetingRef: nullableStr({
+      description: "Null in every public view; only the host/admin view carries the host-supplied meeting reference.",
+    }),
+    status: { type: "string", enum: ["draft", "published", "archived"] },
+    publishedAt: nullableDateTime(),
+    createdAt: dateTime(), updatedAt: dateTime(),
+  },
+);
+const offeringFields = {
+  slug: str({
+    maxLength: 120, pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+    description: "Exact lowercase kebab-case, <= 120 chars — NOT lowercased server-side, uppercase is 400 VALIDATION_FAILED. A taken slug is 409 SLUG_TAKEN.",
+  }),
+  title: str({ minLength: 1, maxLength: 200, description: "Trimmed, non-empty, <= 200 chars." }),
+  description: {
+    type: ["string", "null"], maxLength: 5000,
+    description: "Absent or null means none; a string is stored as sent (not trimmed, empty allowed), <= 5000 chars.",
+  },
+  durationMinutes: int({
+    minimum: 5, maximum: 1440,
+    description: "Required integer 5-1440; null is refused (defaults do not apply to null).",
+  }),
+  priceMinor: int({
+    minimum: 0, maximum: MAX_SAFE,
+    description: "Absent defaults to 0 (free); null is 400 INVALID_PRICE. Safe integer minor units, floats refused.",
+  }),
+  currency: {
+    type: ["string", "null"], pattern: "^[A-Z]{3}$",
+    description: "Uppercase ISO code exactly as sent (lowercase is 400 INVALID_CURRENCY, never uppercased); required when priceMinor > 0, may be null/absent when free.",
+  },
+  capacity: int({
+    minimum: 1, maximum: 10000,
+    description: "Absent defaults to 1; null is refused.",
+  }),
+  bufferMinutes: int({
+    minimum: 0, maximum: 1440,
+    description: "Absent defaults to 0; null is refused.",
+  }),
+  minNoticeMinutes: int({
+    minimum: 0, maximum: 525600,
+    description: "Absent defaults to 0; null is refused.",
+  }),
+  maxAdvanceDays: {
+    type: ["integer", "null"], minimum: 1, maximum: 3650,
+    description: "Absent or null means bookings may be made any time ahead.",
+  },
+  fullRefundBeforeHours: int({
+    minimum: 0, maximum: 8760,
+    description: "Absent defaults to 24; null is refused.",
+  }),
+  partialRefundBeforeHours: {
+    type: ["integer", "null"], minimum: 0, maximum: 8760,
+    description: "Absent or null means no partial tier; must be set together with partialRefundPercent and be < fullRefundBeforeHours.",
+  },
+  partialRefundPercent: {
+    type: ["integer", "null"], minimum: 1, maximum: 99,
+    description: "Absent or null means no partial tier; must be set together with partialRefundBeforeHours.",
+  },
+  meetingRef: {
+    type: ["string", "null"], maxLength: 2000,
+    description: "Host-supplied meeting reference, stored as sent (empty allowed); never shown publicly or before a confirmed booking.",
+  },
+};
+const availabilityView = obj(
+  ["id", "offeringId", "weekday", "startTime", "endTime", "timezone",
+   "effectiveFrom", "effectiveTo", "createdAt"],
+  {
+    id: str(), offeringId: str(),
+    weekday: int({ minimum: 0, maximum: 6 }),
+    startTime: str({ pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$" }),
+    endTime: str({ pattern: "^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$" }),
+    timezone: str(), effectiveFrom: { type: ["string", "null"], format: "date" },
+    effectiveTo: { type: ["string", "null"], format: "date" },
+    createdAt: dateTime(),
+  },
+);
+const blackoutView = obj(["id", "offeringId", "date", "reason", "createdAt"], {
+  id: str(), offeringId: str(),
+  date: { type: "string", format: "date" },
+  reason: nullableStr(), createdAt: dateTime(),
+});
+const slotView = obj(
+  ["id", "offeringId", "startAt", "endAt", "status", "cancelReason",
+   "createdAt", "updatedAt", "hostId", "capacity", "bookedCount",
+   "remainingCapacity", "isFull", "isPast"],
+  {
+    id: str(), offeringId: str(),
+    startAt: dateTime(), endAt: dateTime(),
+    status: { type: "string", enum: ["open", "closed", "cancelled"] },
+    cancelReason: nullableStr(),
+    createdAt: dateTime(), updatedAt: dateTime(),
+    hostId: str(), capacity: int({ minimum: 1 }),
+    bookedCount: int({
+      minimum: 0,
+      description: "Live bookings only (confirmed + unexpired payment holds), counted at read time.",
+    }),
+    remainingCapacity: int({ minimum: 0 }),
+    isFull: bool(), isPast: bool(),
+  },
+);
+const bookingView = obj(
+  ["id", "slotId", "offeringId", "clientId", "status", "priceMinor",
+   "currency", "policy", "paymentId", "paidAt", "holdExpiresAt",
+   "refundStatus", "refundAmountMinor", "refundId", "refundedAt",
+   "refundReason", "cancelledAt", "cancelReason", "notes",
+   "createdAt", "updatedAt", "startAt", "endAt", "hostId", "meetingRef"],
+  {
+    id: str(), slotId: str(), offeringId: str(), clientId: str(),
+    status: {
+      type: "string",
+      enum: ["pending_payment", "confirmed", "cancelled_by_client",
+             "cancelled_by_host", "completed", "no_show_client",
+             "no_show_host", "expired"],
+      description:
+        "A paid booking starts pending_payment (a time-boxed hold, " +
+        "default 15 minutes) and is confirmed only by host-verified " +
+        "payment; a free booking is confirmed at once. An unpaid hold " +
+        "past holdExpiresAt reads as expired.",
+    },
+    priceMinor: int({ minimum: 0, maximum: MAX_SAFE }),
+    currency: nullableStr({ pattern: "^[A-Z]{3}$" }),
+    policy: obj(
+      ["fullRefundBeforeHours", "partialRefundBeforeHours", "partialRefundPercent"],
+      {
+        fullRefundBeforeHours: int({ minimum: 0, maximum: 8760 }),
+        partialRefundBeforeHours: { type: ["integer", "null"], minimum: 0, maximum: 8760 },
+        partialRefundPercent: { type: ["integer", "null"], minimum: 1, maximum: 99 },
+      },
+    ),
+    paymentId: nullableStr(), paidAt: nullableDateTime(),
+    holdExpiresAt: nullableDateTime(),
+    refundStatus: {
+      type: "string",
+      enum: ["none", "not_eligible", "pending", "failed", "refunded"],
+      description:
+        "pending means a refund is owed but NOT yet paid — only an " +
+        "exact-echo refund processor confirmation may set refunded; " +
+        "the wired app injects none, so refunds stay pending today.",
+    },
+    refundAmountMinor: int({ minimum: 0, maximum: MAX_SAFE }),
+    refundId: nullableStr(), refundedAt: nullableDateTime(),
+    refundReason: nullableStr(),
+    cancelledAt: nullableDateTime(), cancelReason: nullableStr(),
+    notes: nullableStr(),
+    createdAt: dateTime(), updatedAt: dateTime(),
+    startAt: dateTime(), endAt: dateTime(), hostId: str(),
+    meetingRef: nullableStr({
+      description: "Revealed only to the client/host/admin of a confirmed or completed booking; null otherwise.",
+    }),
+  },
+);
 
 export const CORE_SCHEMA_OVERRIDES = Object.freeze({
   "POST /api/v1/auth/register": registerOverride,
@@ -5410,6 +6691,1575 @@ export const CORE_SCHEMA_OVERRIDES = Object.freeze({
       "200": ok("The order in the caller's view (assetRef/paymentRef redaction as on my-orders).", shopOrder),
       "403": err("403 FORBIDDEN — only the buyer, seller or ops can view this order."),
       "404": err("404 NOT_FOUND — unknown order id."),
+    },
+  },
+  // ---- freelance (Wave 26) -------------------------------------------------
+  "GET /api/v1/freelance/gigs": {
+    summary: "Public gig discovery (published, unexpired, owner redacted)",
+    parameters: [
+      queryParam("kind", { type: "string", enum: ["service", "request"] },
+        "Exact value only (not lowercased here); anything else is 400 VALIDATION."),
+      queryParam("category", { type: "string" },
+        "Trimmed and lowercased, then checked against the digital-category allowlist; unknown is 400 INVALID_CATEGORY."),
+      queryParam("skill", { type: "string" },
+        "Lowercased exact skill match (spaces are not hyphenated here)."),
+      queryParam("language", { type: "string" }, "Lowercased exact language-code match."),
+      queryParam("currency", { type: "string" },
+        "Trimmed and uppercased 3-letter code; malformed is 400 VALIDATION."),
+      queryParam("maxAmountMinor", { type: "string" },
+        "Read with Number() and truncated; a non-numeric value is ignored (no cap). A cap <= 0 is 400 VALIDATION once a published gig is actually compared."),
+      queryParam("q", { type: "string" },
+        "Trimmed, lowercased title/description substring, <= 120 chars; an empty q is 400 VALIDATION, not ignored."),
+      queryParam("limit", { type: "string" },
+        "Read with Number() and truncated (default 50); a non-numeric value falls back to 50, but 0 or > 200 is 400 VALIDATION, never clamped."),
+    ],
+    responses: {
+      "200": ok("Published, unexpired gigs newest-published first; ownerId and closedReason are stripped.", obj(["gigs"], {
+        gigs: { type: "array", items: gigPublic },
+      })),
+      "400": err("400 VALIDATION (kind/limit/q/maxAmountMinor) or INVALID_CATEGORY."),
+    },
+  },
+  "POST /api/v1/freelance/gigs": {
+    summary: "Create a gig (draft; owner forced from session)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["kind", "title", "description", "category", "skills",
+                 "amountMinor", "currency", "deliveryDays"],
+      properties: gigFields,
+    }, "Only the named fields are read; owner-naming fields are " +
+       "ignored. The gig starts as a draft — nothing is listed or " +
+       "charged by this call."),
+    responses: {
+      "201": ok("The draft gig in the owner's view.", gigOwn),
+      "400": err("400 VALIDATION (field bound, empty skills, past expiresAt), INVALID_CATEGORY or DIGITAL_ONLY (physical/on-site field)."),
+      "422": err("422 LIMIT_EXCEEDED — owner already has the maximum active gigs (default 50)."),
+      "503": err("503 MODULE_DISABLED — gig creation kill switch is off."),
+    },
+  },
+  "GET /api/v1/freelance/gigs/:id": {
+    summary: "Get one published gig (public view)",
+    responses: {
+      "200": ok("The published, unexpired gig; ownerId and closedReason are stripped.", gigPublic),
+      "404": err("404 NOT_FOUND — unknown id, or the gig is not published / has expired (indistinguishable)."),
+    },
+  },
+  "PATCH /api/v1/freelance/gigs/:id": {
+    summary: "Edit own gig (draft or paused only)",
+    requestBody: jsonBody({
+      type: "object",
+      properties: Object.fromEntries(
+        Object.entries(gigFields).filter(([k]) => k !== "kind")),
+    }, "Partial update: absent fields keep their values, kind is not " +
+       "read at all. Null is not a default here — title/description/" +
+       "amountMinor/currency/deliveryDays null is refused, skills " +
+       "null becomes [] and is then refused, languages null clears " +
+       "to [], expiresAt null clears the expiry, and " +
+       "revisionsIncluded null is stored as null."),
+    responses: {
+      "200": ok("The updated gig in the owner's view.", gigOwn),
+      "400": err("400 VALIDATION, INVALID_CATEGORY or DIGITAL_ONLY."),
+      "403": err("403 FORBIDDEN — only the gig owner can edit it."),
+      "404": err("404 NOT_FOUND — unknown gig id."),
+      "409": err("409 INVALID_STATE — gig is not draft/paused (pause it first), or currency change while submitted proposals exist."),
+      "503": err("503 MODULE_DISABLED — gig creation kill switch is off."),
+    },
+  },
+  "POST /api/v1/freelance/gigs/:id/publish": {
+    summary: "Publish own gig (draft/paused -> published)",
+    requestBody: noBody(),
+    responses: {
+      "200": ok("The published gig in the owner's view.", gigOwn),
+      "403": err("403 FORBIDDEN — only the gig owner can publish it."),
+      "404": err("404 NOT_FOUND — unknown gig id."),
+      "409": err("409 INVALID_STATE — gig is not draft/paused, or it has expired (extend expiresAt first)."),
+      "503": err("503 MODULE_DISABLED — gig creation kill switch is off."),
+    },
+  },
+  "GET /api/v1/freelance/gigs/:id/proposals": {
+    summary: "Proposals on a gig (owner sees all, others only their own)",
+    responses: {
+      "200": ok("Proposals oldest first; a non-owner silently sees only their own, never other proposers'.", obj(["proposals"], {
+        proposals: { type: "array", items: proposalView },
+      })),
+      "404": err("404 NOT_FOUND — unknown gig id."),
+    },
+  },
+  "POST /api/v1/freelance/gigs/:id/proposals": {
+    summary: "Submit a proposal with a milestone plan",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["coverLetter", "amountMinor", "deliveryDays", "milestonePlan"],
+      properties: {
+        coverLetter: str({ minLength: 20, maxLength: 5000, description: "Trimmed, 20-5000 chars." }),
+        amountMinor: minorField(
+          "Safe integer minor units >= 1; for a request gig it must " +
+          "not exceed the budget, for a service gig not undercut the " +
+          "starting price (400 VALIDATION)."),
+        currency: {
+          type: ["string", "null"], minLength: 3, maxLength: 3,
+          pattern: "^[A-Za-z]{3}$",
+          description: "Absent or null defaults to the gig currency; otherwise trimmed/uppercased and must equal it.",
+        },
+        deliveryDays: int({ minimum: 1, maximum: 365, description: "Integer 1-365; null is refused." }),
+        revisionsIncluded: {
+          type: ["integer", "null"], minimum: 0, maximum: 20,
+          description: "Absent or null defaults to the gig's revisionsIncluded.",
+        },
+        milestonePlan: {
+          type: "array", minItems: 1, maxItems: 20,
+          items: {
+            type: "object", required: ["title", "amountMinor"],
+            properties: {
+              title: str({ minLength: 3, maxLength: 120, description: "Trimmed, 3-120 chars." }),
+              amountMinor: minorField("Safe integer minor units >= 1."),
+              dueInDays: {
+                type: ["integer", "null"], minimum: 1, maximum: 365,
+                description: "Absent or null means no due offset.",
+              },
+            },
+          },
+          description:
+            "1-20 milestones (default cap) whose amounts must sum " +
+            "EXACTLY to amountMinor, else 400 VALIDATION.",
+        },
+        expiresAt: isoCoercedField(
+          "Absent or null defaults to 30 days out (host-configurable " +
+          "TTL); otherwise new Date()-coerced, must be future, and is " +
+          "clamped down to the gig's own expiry when that is sooner."),
+        ...freelancePhysical,
+      },
+    }, "Only the named fields are read; proposer-naming fields are ignored."),
+    responses: {
+      "201": ok("The submitted proposal; no contract or escrow exists yet.", proposalView),
+      "400": err("400 VALIDATION (bound, amount vs gig price/budget, plan sum) or DIGITAL_ONLY."),
+      "403": err("403 FORBIDDEN — proposing on your own gig."),
+      "404": err("404 NOT_FOUND — unknown gig id."),
+      "409": err("409 DUPLICATE (already a submitted proposal on this gig) or INVALID_STATE (gig not published/expired)."),
+      "422": err("422 LIMIT_EXCEEDED — gig already has the maximum submitted proposals (default 200)."),
+      "503": err("503 MODULE_DISABLED — proposals kill switch is off."),
+    },
+  },
+  "POST /api/v1/freelance/proposals/:id/accept": {
+    summary: "Accept a proposal: creates the contract and its milestones",
+    requestBody: noBody(),
+    responses: {
+      "201": ok("The accepted proposal, the active contract, and its pending_funding milestones. Accepting a request gig fills it and rejects other submitted proposals; a service gig stays published. No money is collected — milestones are unfunded until escrow is host-verified.", obj(
+        ["proposal", "contract", "milestones"],
+        {
+          proposal: proposalView, contract: contractView,
+          milestones: { type: "array", items: milestoneView, minItems: 1 },
+        },
+      )),
+      "403": err("403 FORBIDDEN — only the gig owner can accept."),
+      "404": err("404 NOT_FOUND — unknown proposal id."),
+      "409": err("409 INVALID_STATE — proposal not submitted/expired, or gig not published."),
+      "503": err("503 MODULE_DISABLED — contracts kill switch is off."),
+    },
+  },
+  "GET /api/v1/freelance/contracts/:id": {
+    summary: "Get a contract (parties or moderation ops)",
+    responses: {
+      "200": ok("The contract with counted milestone/funded/released/refunded totals.", contractView),
+      "403": err("403 FORBIDDEN — only the two contract parties (or platform.content.moderate ops) can view it."),
+      "404": err("404 NOT_FOUND — unknown contract id."),
+    },
+  },
+  "POST /api/v1/freelance/milestones/:id/fund": {
+    summary: "Fund a milestone's escrow (host-verified reference only)",
+    requestBody: jsonBody({
+      type: "object",
+      properties: {
+        escrowRef: str({
+          minLength: 3, maxLength: 200,
+          description: "The parent payment system's escrow reference, trimmed 3-200 chars; validated only after host verification succeeds. Reusing a reference recorded on another milestone is 409 DUPLICATE.",
+        }),
+        amountMinor: {
+          type: ["integer", "null"], minimum: 1, maximum: MAX_SAFE,
+          description: "Absent or null defaults to the milestone amount; otherwise must equal it exactly (400 VALIDATION).",
+        },
+      },
+    }, "Funding never trusts a client claim: the host-injected " +
+       "verifyEscrow must return true for this reference/amount. The " +
+       "wired app injects no verifier, so today every fund call that " +
+       "passes the party gate answers 503 and the milestone stays " +
+       "pending_funding — no escrow is held on this module's word."),
+    responses: {
+      "200": ok("The funded milestone with its recorded escrowRef (the money itself is held by the parent payment system, not here).", milestoneView),
+      "400": err("400 VALIDATION — amountMinor not equal to the milestone amount, or a malformed escrowRef (after verification)."),
+      "403": err("403 FORBIDDEN — a stranger to the contract (checked first), or the freelancer: only the client funds."),
+      "404": err("404 NOT_FOUND — unknown milestone id."),
+      "409": err("409 DUPLICATE (escrowRef already recorded) or INVALID_STATE (contract not active, milestone not pending_funding, or an earlier milestone is unfinished)."),
+      "422": err("422 ESCROW_NOT_VERIFIED — the host verifier did not confirm this escrow reference."),
+      "503": err("503 ESCROW_VERIFIER_NOT_CONFIGURED (no verifier wired — the current wired default; milestone stays pending_funding) or MODULE_DISABLED."),
+    },
+  },
+  "POST /api/v1/freelance/milestones/:id/submit": {
+    summary: "Submit a milestone deliverable (freelancer)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["deliverableNote"],
+      properties: {
+        deliverableNote: str({ minLength: 10, maxLength: 5000, description: "Trimmed, 10-5000 chars." }),
+        deliverableUrl: {
+          description:
+            "Https URL without embedded credentials, normalised. A " +
+            "falsy value (absent, null, \"\", false, 0) is ignored as " +
+            "absent; a truthy non-string is 400 VALIDATION.",
+        },
+        deliverableFileRef: {
+          type: ["string", "null"], maxLength: 500,
+          description: "Absent or null means none; otherwise trimmed non-empty <= 500 chars (an empty string is refused). At least one of deliverableUrl/deliverableFileRef is required.",
+        },
+        ...freelancePhysical,
+      },
+    }),
+    responses: {
+      "200": ok("The submitted milestone awaiting client review.", milestoneView),
+      "400": err("400 VALIDATION (note bound, missing deliverable, non-https url) or DIGITAL_ONLY."),
+      "403": err("403 FORBIDDEN — only the contract's freelancer can submit."),
+      "404": err("404 NOT_FOUND — unknown milestone id."),
+      "409": err("409 INVALID_STATE — contract not active, or milestone not in_progress/revision_requested."),
+      "503": err("503 MODULE_DISABLED — milestones kill switch is off."),
+    },
+  },
+  "POST /api/v1/freelance/milestones/:id/approve": {
+    summary: "Approve a submitted milestone (client; release is a ledger instruction)",
+    requestBody: noBody(),
+    responses: {
+      "200": ok("The approved milestone, the contract, and the release split. The release is recorded as ledger instructions (freelancer net + platform fee, status \"recorded\") for the parent app to execute — this call does not itself pay anyone.", obj(
+        ["milestone", "contract", "release"],
+        {
+          milestone: milestoneView, contract: contractView,
+          release: obj(["grossMinor", "feeMinor", "netMinor"], {
+            grossMinor: int({ minimum: 1, maximum: MAX_SAFE }),
+            feeMinor: int({ minimum: 0, maximum: MAX_SAFE }),
+            netMinor: int({ minimum: 0, maximum: MAX_SAFE }),
+          }),
+        },
+      )),
+      "403": err("403 FORBIDDEN — only the contract's client can approve."),
+      "404": err("404 NOT_FOUND — unknown milestone id."),
+      "409": err("409 INVALID_STATE — milestone is not submitted."),
+      "503": err("503 MODULE_DISABLED — milestones kill switch is off."),
+    },
+  },
+  // ---- creator (Wave 26) ---------------------------------------------------
+  "GET /api/v1/creator/creators": {
+    summary: "Public creator discovery (active profiles only)",
+    parameters: [
+      queryParam("category", { type: "string" },
+        "Trimmed and lowercased against the category allowlist; unknown is 400 INVALID_CATEGORY. An empty value is ignored."),
+      queryParam("language", { type: "string" }, "Lowercased exact language-code match; empty is ignored."),
+      queryParam("q", { type: "string" },
+        "Lowercased substring over displayName/handle/bio; empty is ignored (no length cap)."),
+      queryParam("limit", { type: "string" },
+        "Read with Number() and truncated (default 50); a non-numeric value falls back to the default, but 0 or > 200 is 400 VALIDATION, never clamped."),
+      queryParam("offset", { type: "string" },
+        "Read with Number() and truncated (default 0); non-numeric falls back to 0, negative is 400 VALIDATION."),
+    ],
+    responses: {
+      "200": ok("A page of active creators by handle; payout/KYC internals and ownerId are stripped.", obj(["total", "items"], {
+        total: int({ minimum: 0 }),
+        items: { type: "array", items: profilePublic },
+      })),
+      "400": err("400 VALIDATION (paging) or INVALID_CATEGORY."),
+    },
+  },
+  "GET /api/v1/creator/creators/:id": {
+    summary: "Get a creator profile by id or handle (public view)",
+    responses: {
+      "200": ok("The public profile with follower/published/active-tier counts; ownerId and payout/KYC/suspension fields are stripped. Suspended/closed profiles remain visible here; drafts do not.", profilePublic),
+      "404": err("404 NOT_FOUND — unknown id/handle, or the profile is still a draft."),
+    },
+  },
+  "GET /api/v1/creator/creators/:id/tiers": {
+    summary: "A creator's active membership tiers (public)",
+    responses: {
+      "200": ok("Active tiers only, oldest first; draft/paused/archived tiers are not listed. Prices are the tier's asking price — no membership is sold by this read.", obj(["tiers"], {
+        tiers: { type: "array", items: tierView },
+      })),
+      "404": err("404 NOT_FOUND — unknown profile id/handle."),
+    },
+  },
+  "POST /api/v1/creator/profiles": {
+    summary: "Create the caller's creator profile (draft)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["handle", "displayName"],
+      properties: {
+        handle: str({
+          maxLength: 30,
+          description: "Trimmed and lowercased; then 3-30 chars of a-z 0-9 _ - starting alphanumeric, not reserved (admin, ops, creator, ...).",
+        }),
+        displayName: str({ minLength: 2, maxLength: 80, description: "Trimmed, 2-80 chars; guaranteed-income copy is 400 MISLEADING_CLAIM." }),
+        bio: {
+          type: ["string", "null"], maxLength: 1000,
+          description: "Absent or null means none; otherwise trimmed non-empty <= 1000 chars. Guaranteed-income copy is 400 MISLEADING_CLAIM.",
+        },
+        categories: {
+          type: ["array", "null"], maxItems: 5,
+          items: { type: "string", enum: creatorCategories },
+          description: "Absent or null means []; entries trimmed/lowercased against the allowlist and de-duplicated.",
+        },
+        languages: languageListField,
+        ...creatorPhysical,
+      },
+    }, "Only the named fields are read; owner-naming fields are " +
+       "ignored. One non-closed profile per account."),
+    responses: {
+      "201": ok("The draft profile in the owner's full view (payoutEligibility starts not_verified).", profileOwn),
+      "400": err("400 VALIDATION (handle/name bound), INVALID_CATEGORY, MISLEADING_CLAIM or DIGITAL_ONLY."),
+      "409": err("409 PROFILE_EXISTS (caller already has a non-closed profile) or HANDLE_TAKEN."),
+      "503": err("503 MODULE_DISABLED — publishing kill switch is off."),
+    },
+  },
+  "PATCH /api/v1/creator/profiles/:id": {
+    summary: "Edit own creator profile (handle is permanent)",
+    requestBody: jsonBody({
+      type: "object",
+      properties: {
+        displayName: str({ minLength: 2, maxLength: 80, description: "Trimmed, 2-80 chars; null is refused." }),
+        bio: {
+          type: ["string", "null"], maxLength: 1000,
+          description: "Null clears the bio; otherwise trimmed non-empty <= 1000 chars.",
+        },
+        categories: {
+          type: ["array", "null"], maxItems: 5,
+          items: { type: "string", enum: creatorCategories },
+          description: "Null clears to []; otherwise trimmed/lowercased and de-duplicated.",
+        },
+        languages: languageListField,
+        handle: {
+          description: "Forwarded precisely to be refused: sending handle at all (even null or the same value) is 400 VALIDATION — handles never change or recycle.",
+        },
+        ...creatorPhysical,
+      },
+    }, "Partial update: absent fields keep their values."),
+    responses: {
+      "200": ok("The updated profile in the owner's full view.", profileOwn),
+      "400": err("400 VALIDATION (including any handle field), INVALID_CATEGORY, MISLEADING_CLAIM or DIGITAL_ONLY."),
+      "403": err("403 FORBIDDEN — only the profile owner can edit it."),
+      "404": err("404 NOT_FOUND — unknown profile id/handle."),
+      "409": err("409 INVALID_STATE — a closed or suspended profile cannot be edited."),
+      "503": err("503 MODULE_DISABLED — publishing kill switch is off."),
+    },
+  },
+  "POST /api/v1/creator/profiles/:id/tiers": {
+    summary: "Create a membership tier (draft)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["name", "interval", "priceMinor", "currency"],
+      properties: {
+        name: str({ minLength: 2, maxLength: 80, description: "Trimmed, 2-80 chars; guaranteed-income copy is 400 MISLEADING_CLAIM." }),
+        description: {
+          type: ["string", "null"], maxLength: 1000,
+          description: "Absent or null means none; otherwise trimmed non-empty <= 1000 chars.",
+        },
+        interval: {
+          type: "string", enum: ["monthly", "yearly"],
+          description: "Exact value only — not lowercased, \"Monthly\" is 400 VALIDATION.",
+        },
+        benefits: {
+          type: "array", maxItems: 20,
+          items: str({ minLength: 1, maxLength: 200 }),
+          description: "Absent means []; null is refused. Each benefit trimmed non-empty <= 200 chars.",
+        },
+        priceMinor: minorField("Safe integer minor units >= 1 per interval; floats refused. This records the asking price — no membership payment is taken here."),
+        currency: upperCurrencyField("3-letter code, trimmed and UPPERCASED server-side."),
+        ...creatorPhysical,
+      },
+    }),
+    responses: {
+      "201": ok("The draft tier (not yet sellable; activation also needs an active profile).", tierView),
+      "400": err("400 VALIDATION, MISLEADING_CLAIM or DIGITAL_ONLY."),
+      "403": err("403 FORBIDDEN — only the profile owner can create tiers."),
+      "404": err("404 NOT_FOUND — unknown profile id/handle."),
+      "409": err("409 INVALID_STATE — a closed or suspended profile cannot create tiers."),
+      "503": err("503 MODULE_DISABLED — memberships kill switch is off."),
+    },
+  },
+  "PATCH /api/v1/creator/tiers/:id": {
+    summary: "Edit a draft/paused tier (interval/benefits are not read)",
+    requestBody: jsonBody({
+      type: "object",
+      properties: {
+        name: str({ minLength: 2, maxLength: 80, description: "Trimmed, 2-80 chars; null is refused." }),
+        description: {
+          type: ["string", "null"], maxLength: 1000,
+          description: "Null clears the description; otherwise trimmed non-empty <= 1000 chars.",
+        },
+        priceMinor: minorField("Safe integer minor units >= 1; null is refused. Applies to new members only."),
+        currency: upperCurrencyField("3-letter code, trimmed and UPPERCASED; null is refused."),
+      },
+    }, "Only name/description/priceMinor/currency are read; interval, " +
+       "benefits and physical fields are ignored, not rejected."),
+    responses: {
+      "200": ok("The updated tier.", tierView),
+      "400": err("400 VALIDATION or MISLEADING_CLAIM."),
+      "403": err("403 FORBIDDEN — only the owning creator can edit the tier."),
+      "404": err("404 NOT_FOUND — unknown tier id."),
+      "409": err("409 INVALID_STATE — pause the tier before editing; active/archived tiers are frozen."),
+      "503": err("503 MODULE_DISABLED — memberships kill switch is off."),
+    },
+  },
+  "POST /api/v1/creator/profiles/:id/contents": {
+    summary: "Create content (draft; paid/members access recorded, not sold)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["title", "kind", "category"],
+      properties: {
+        title: str({ minLength: 3, maxLength: 160, description: "Trimmed, 3-160 chars; guaranteed-income copy is 400 MISLEADING_CLAIM." }),
+        summary: {
+          type: ["string", "null"], maxLength: 1000,
+          description: "Absent or null means none; otherwise trimmed non-empty <= 1000 chars.",
+        },
+        bodyRef: {
+          description: "Https URL without embedded credentials, normalised. A falsy value (absent, null, \"\", false, 0) is ignored as absent.",
+        },
+        bodyText: {
+          type: ["string", "null"], maxLength: 200000,
+          description: "Absent or null means none; otherwise trimmed non-empty <= 200000 chars. At least one of bodyRef/bodyText is required.",
+        },
+        kind: {
+          type: "string", enum: contentKinds,
+          description: "Trimmed and lowercased; only digital kinds exist, anything else is 400 INVALID_KIND.",
+        },
+        category: {
+          type: "string", enum: creatorCategories,
+          description: "Trimmed and lowercased; unknown is 400 INVALID_CATEGORY.",
+        },
+        languages: languageListField,
+        tags: slugListField(15,
+          "Absent or null means []; trimmed, lowercased, spaces " +
+          "become hyphens, de-duplicated, at most 15."),
+        access: {
+          type: ["string", "null"], enum: ["free", "paid", "members", null],
+          description: "Absent or null defaults to \"free\"; exact value otherwise (not lowercased).",
+        },
+        priceMinor: {
+          type: ["integer", "null"], minimum: 1, maximum: MAX_SAFE,
+          description: "Required >= 1 when access is paid; for free/members it is ignored and stored as null, even if sent.",
+        },
+        currency: {
+          type: ["string", "null"], minLength: 3, maxLength: 3,
+          pattern: "^[A-Za-z]{3}$",
+          description: "Required with paid access (trimmed, UPPERCASED); ignored and stored null for free/members.",
+        },
+        tierId: {
+          type: ["string", "null"], maxLength: 200,
+          description: "Required for members access and must be the creator's own non-archived tier; ignored and stored null otherwise.",
+        },
+        publishAt: isoCoercedField(
+          "Absent or null means publish immediately once approved; " +
+          "otherwise new Date()-coerced and normalised to ISO " +
+          "(scheduling happens at publish time)."),
+        ...creatorPhysical,
+      },
+    }, "Only the named fields are read; entitlement/paid claims in " +
+       "the body are ignored."),
+    responses: {
+      "201": ok("The draft content in the owner's full view, body included. Paid/members pricing is recorded only — nothing is sold or unlocked by creating it.", contentOwn),
+      "400": err("400 VALIDATION (bound, missing body, paid price/currency, members tier), INVALID_KIND, INVALID_CATEGORY, MISLEADING_CLAIM or DIGITAL_ONLY."),
+      "403": err("403 FORBIDDEN — only the profile owner can create content."),
+      "404": err("404 NOT_FOUND — unknown profile, or a members tierId that does not exist."),
+      "409": err("409 INVALID_STATE — closed/suspended profile, or members content referencing an archived tier."),
+      "503": err("503 MODULE_DISABLED — publishing kill switch is off."),
+    },
+  },
+  "GET /api/v1/creator/contents": {
+    summary: "Public content discovery (published, active creators)",
+    parameters: [
+      queryParam("profileId", { type: "string" },
+        "Profile id or handle filter; an unknown value is 404 NOT_FOUND once a published row is compared (an empty catalog answers 200)."),
+      queryParam("category", { type: "string" },
+        "Trimmed and lowercased against the allowlist; unknown is 400 INVALID_CATEGORY. Empty is ignored."),
+      queryParam("kind", { type: "string" },
+        "Trimmed and lowercased against the digital kinds; unknown is 400 INVALID_KIND. Empty is ignored."),
+      queryParam("access", { type: "string", enum: ["free", "paid", "members"] },
+        "Exact value only; anything else is 400 VALIDATION. Empty is ignored."),
+      queryParam("language", { type: "string" }, "Lowercased exact language-code match; empty is ignored."),
+      queryParam("q", { type: "string" },
+        "Lowercased substring over title/summary/tags; empty is ignored."),
+      queryParam("limit", { type: "string" },
+        "Read with Number() and truncated (default 50); non-numeric falls back to the default, 0 or > 200 is 400 VALIDATION."),
+      queryParam("offset", { type: "string" },
+        "Read with Number() and truncated (default 0); non-numeric falls back to 0, negative is 400 VALIDATION."),
+    ],
+    responses: {
+      "200": ok("A page of published content, newest first. Paid/members items are locked with bodyRef/bodyText absent; free items carry their body.", obj(["total", "items"], {
+        total: int({ minimum: 0 }),
+        items: { type: "array", items: contentView },
+      })),
+      "400": err("400 VALIDATION (access/paging), INVALID_CATEGORY or INVALID_KIND."),
+      "404": err("404 NOT_FOUND — profileId names no creator (when rows exist to compare)."),
+    },
+  },
+  "GET /api/v1/creator/contents/:id": {
+    summary: "Get one published content (public view)",
+    responses: {
+      "200": ok("The published content; paid/members bodies are locked and absent for anonymous callers, free bodies are included. Review/takedown internals are stripped.", contentView),
+      "404": err("404 NOT_FOUND — unknown id, or the content is not published."),
+    },
+  },
+  "GET /api/v1/creator/contents/:id/access": {
+    summary: "Get content with the caller's entitlement applied",
+    responses: {
+      "200": ok("The content unlocked only for the owner, moderation ops, free access, or a host-verified entitlement/membership. The wired app injects no entitlement lookup, so paid/members content stays locked for every non-owner today — a client-supplied paid/entitlement claim is never read.", contentView),
+      "404": err("404 NOT_FOUND — unknown id, or unpublished content the caller does not own."),
+    },
+  },
+  "POST /api/v1/creator/profiles/:id/follow": {
+    summary: "Follow a creator (idempotent)",
+    requestBody: noBody(),
+    responses: {
+      "200": ok("Following state and the counted follower total; repeating the call changes nothing.", obj(
+        ["profileId", "following", "followerCount"],
+        {
+          profileId: str(),
+          following: { type: "boolean", const: true },
+          followerCount: int({ minimum: 0 }),
+        },
+      )),
+      "400": err("400 VALIDATION — a creator cannot follow themselves."),
+      "404": err("404 NOT_FOUND — unknown profile id/handle."),
+      "409": err("409 INVALID_STATE — only an active creator can be followed."),
+      "503": err("503 MODULE_DISABLED — follows kill switch is off."),
+    },
+  },
+  "POST /api/v1/creator/profiles/:id/payouts": {
+    summary: "Request a payout of available earnings (reserves, does not pay)",
+    parameters: [
+      {
+        name: "Idempotency-Key", in: "header", required: false,
+        description: "Alternative to the body's idempotencyKey; the body string wins when both are sent. One of the two is required.",
+        schema: { type: "string", minLength: 8, maxLength: 200 },
+      },
+    ],
+    requestBody: jsonBody({
+      type: "object",
+      required: ["methodId", "amountMinor", "currency"],
+      properties: {
+        methodId: str({
+          description: "The caller's own verified payout method id; an unknown or foreign id is 404 NOT_FOUND.",
+        }),
+        amountMinor: minorField(
+          "Safe integer minor units >= 1, at least the configured " +
+          "minimum (default 1000) and at most the available balance " +
+          "in this currency; floats refused."),
+        currency: upperCurrencyField("3-letter code, trimmed and UPPERCASED server-side."),
+        idempotencyKey: str({
+          minLength: 8, maxLength: 200,
+          description: "8-200 chars after trimming (or the Idempotency-Key header). Same key + same method/amount/currency replays the original payout with replayed: true, still 201; same key + different details is 409 CONFLICT.",
+        }),
+        ...creatorSecretProps,
+      },
+    }, "The payout is created as \"requested\" with earnings " +
+       "reserved — no money moves until ops approve, a provider " +
+       "processes it, and ops record the provider's exact-amount " +
+       "confirmation."),
+    responses: {
+      "201": ok("The requested payout (or its idempotent replay) with FIFO earning allocations reserved.", payoutView),
+      "400": err("400 VALIDATION (key/amount/currency bound) or RAW_SECRET_REJECTED."),
+      "403": err("403 FORBIDDEN — only the profile owner can request its payouts."),
+      "404": err("404 NOT_FOUND — unknown profile, or methodId is not the caller's method."),
+      "409": err("409 CONFLICT — idempotencyKey reused with different payout details."),
+      "422": err("422 PAYOUT_NOT_ELIGIBLE (KYC not verified), METHOD_NOT_VERIFIED, BELOW_MINIMUM, or INSUFFICIENT_AVAILABLE (hold/shortfall detail in the message)."),
+      "503": err("503 MODULE_DISABLED — payouts kill switch is off."),
+    },
+  },
+  // ---- portfolio (Wave 26) -------------------------------------------------
+  "GET /api/v1/portfolio/public": {
+    summary: "Public portfolio directory (published snapshots only)",
+    parameters: [
+      queryParam("skill", { type: "string" },
+        "Normalised like a skill slug (trimmed, lowercased, spaces become hyphens); an invalid value is 400 VALIDATION. Empty is ignored."),
+      queryParam("q", { type: "string" },
+        "Trimmed, lowercased substring over the snapshot's displayName/headline/bio, <= 120 chars; empty is ignored."),
+      queryParam("theme", { type: "string" },
+        "Trimmed and lowercased theme filter; unknown is 400 VALIDATION. Empty is ignored."),
+      queryParam("limit", { type: "string" },
+        "Read with Number() and truncated (default 20); non-numeric falls back to 20, but 0 or > 100 is 400 VALIDATION, never clamped."),
+      queryParam("offset", { type: "string" },
+        "Read with Number() and truncated (default 0); non-numeric falls back to 0, negative or > 100000 is 400 VALIDATION."),
+    ],
+    responses: {
+      "200": ok("Published portfolios by slug, from their frozen snapshots; unpublished/draft/private data never appears.", obj(["total", "items"], {
+        total: int({ minimum: 0 }),
+        items: {
+          type: "array",
+          items: obj(["slug", "displayName", "headline", "theme", "skills", "projectCount"], {
+            slug: str(), displayName: str(), headline: nullableStr(),
+            theme: snapshotContent.properties.theme,
+            skills: { type: "array", items: str() },
+            projectCount: int({ minimum: 0 }),
+          }),
+        },
+      })),
+      "400": err("400 VALIDATION — skill/q/theme filter or paging bound."),
+    },
+  },
+  "GET /api/v1/portfolio/public/:slug": {
+    summary: "A published portfolio site snapshot by slug",
+    responses: {
+      "200": ok("The frozen published snapshot (slug in the path is trimmed and lowercased). Later edits, drafts and private items are not in it until the owner republishes; contact details appear only where the owner opted in.", obj(
+        ["slug", "publishVersion", "contentHash", "publishedAt",
+         ...Object.keys(snapshotContent.properties)],
+        {
+          slug: str(), publishVersion: int({ minimum: 1 }),
+          contentHash: str({ pattern: "^[0-9a-f]{64}$" }),
+          publishedAt: dateTime(),
+          ...snapshotContent.properties,
+        },
+      )),
+      "404": err("404 NOT_FOUND — no published site at this slug (unpublished existence is not leaked)."),
+    },
+  },
+  "GET /api/v1/portfolio/public/:slug/cv": {
+    summary: "Public CV export (structured JSON from the snapshot)",
+    responses: {
+      "200": ok("The CV document generated from the published snapshot only — no PDF is claimed and no entry is invented. Email/phone are null unless the owner opted to show them.", cvDocument),
+      "404": err("404 NOT_FOUND — no published site at this slug."),
+    },
+  },
+  "POST /api/v1/portfolio/portfolios": {
+    summary: "Create the caller's portfolio (draft)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["slug", "displayName"],
+      properties: portfolioFields,
+    }, "Only the named fields are read; owner-naming fields are " +
+       "ignored. One non-archived portfolio per account; contact " +
+       "details are private by default."),
+    responses: {
+      "201": ok("The draft portfolio in the owner's full view (or its idempotent replay).", portfolioOwn),
+      "400": err("400 VALIDATION (slug/name/contact/links/sections) or RESERVED_SLUG."),
+      "403": err("403 PROVENANCE_FORBIDDEN — owner writes cannot claim verified provenance."),
+      "409": err("409 CONFLICT (caller already has a non-archived portfolio), SLUG_TAKEN or IDEMPOTENCY_CONFLICT."),
+      "422": err("422 LIMIT_EXCEEDED — more links than the default cap of 10."),
+      "503": err("503 MODULE_DISABLED — profile creation kill switch is off."),
+    },
+  },
+  "GET /api/v1/portfolio/my-portfolio": {
+    summary: "The caller's portfolio and counted summary",
+    responses: {
+      "200": ok("The caller's non-archived portfolio (null when none exists — not an error) with counts from recorded rows only.", obj(["portfolio", "summary"], {
+        portfolio: {
+          anyOf: [portfolioOwn, { type: "null" }],
+        },
+        summary: {
+          anyOf: [
+            obj(["ownerId", "portfolio", "source"], {
+              ownerId: str(), portfolio: { type: "null" },
+              source: { type: "string", const: "recorded_rows_only" },
+            }),
+            obj(["ownerId", "portfolioId", "slug", "status",
+                 "publishVersion", "projects", "cvEntries", "skills", "source"], {
+              ownerId: str(), portfolioId: str(), slug: str(),
+              status: portfolioOwn.properties.status,
+              publishVersion: int({ minimum: 0 }),
+              projects: obj(["total", "published", "draft", "verified"], {
+                total: int({ minimum: 0 }), published: int({ minimum: 0 }),
+                draft: int({ minimum: 0 }), verified: int({ minimum: 0 }),
+              }),
+              cvEntries: obj(["total", "published", "draft", "verified"], {
+                total: int({ minimum: 0 }), published: int({ minimum: 0 }),
+                draft: int({ minimum: 0 }), verified: int({ minimum: 0 }),
+              }),
+              skills: obj(["total", "verified"], {
+                total: int({ minimum: 0 }), verified: int({ minimum: 0 }),
+              }),
+              source: { type: "string", const: "recorded_rows_only" },
+            }),
+          ],
+        },
+      })),
+    },
+  },
+  "GET /api/v1/portfolio/portfolios/:id": {
+    summary: "Get a portfolio (owner or moderation ops)",
+    responses: {
+      "200": ok("The portfolio in the owner's full view, snapshot and publish history included.", portfolioOwn),
+      "403": err("403 FORBIDDEN — only the owner (or platform.content.moderate ops) can view it."),
+      "404": err("404 NOT_FOUND — unknown portfolio id."),
+    },
+  },
+  "PATCH /api/v1/portfolio/portfolios/:id": {
+    summary: "Edit own portfolio (optimistic version check)",
+    requestBody: jsonBody({
+      type: "object",
+      properties: {
+        displayName: str({ minLength: 2, maxLength: 80, description: "Trimmed, 2-80 chars; null is refused." }),
+        headline: portfolioOptText(160),
+        bio: portfolioOptText(3000),
+        locationText: portfolioOptText(120),
+        avatarFileRef: portfolioOptText(512),
+        contactEmail: portfolioFields.contactEmail,
+        contactPhone: portfolioFields.contactPhone,
+        links: portfolioFields.links,
+        theme: {
+          type: "string",
+          enum: ["minimal", "classic", "modern", "academic", "creative"],
+          description: "Trimmed and lowercased; null is refused on PATCH (no default).",
+        },
+        sections: portfolioFields.sections,
+        slug: str({
+          minLength: 3, maxLength: 50,
+          description: "Changeable only before first publish; after that any slug field is 409 INVALID_STATE. Trimmed/lowercased, reserved names 400 RESERVED_SLUG.",
+        }),
+        expectedVersion: {
+          description: "Optional optimistic lock: absent or null skips the check; any other value must strictly equal the current version (a string \"1\" never equals 1) or 409 VERSION_CONFLICT.",
+        },
+        ...provenanceProps,
+      },
+    }, "Partial update: absent fields keep their values; \"\"/null " +
+       "clears optional text/contact fields, links null clears to " +
+       "[], sections null resets to all-visible. showEmail/showPhone " +
+       "are not read here (see contact-visibility); clearing a " +
+       "contact field also turns its show flag off. Edits do not " +
+       "change the published snapshot until republish."),
+    responses: {
+      "200": ok("The updated portfolio in the owner's full view.", portfolioOwn),
+      "400": err("400 VALIDATION or RESERVED_SLUG."),
+      "403": err("403 FORBIDDEN (not the owner) or PROVENANCE_FORBIDDEN."),
+      "404": err("404 NOT_FOUND — unknown portfolio id."),
+      "409": err("409 VERSION_CONFLICT, SLUG_TAKEN, or INVALID_STATE (suspended/archived portfolio, or slug change after first publish)."),
+      "422": err("422 LIMIT_EXCEEDED — more links than the default cap of 10."),
+      "503": err("503 MODULE_DISABLED — module kill switch is off."),
+    },
+  },
+  "POST /api/v1/portfolio/portfolios/:id/publish": {
+    summary: "Publish the portfolio site (freezes a snapshot)",
+    requestBody: noBody(),
+    responses: {
+      "200": ok("Publish receipt. Republishing identical content answers unchanged: true with the same publishVersion instead of minting a new snapshot.", obj(
+        ["portfolioId", "slug", "publishVersion", "contentHash", "publishedAt", "unchanged"],
+        {
+          portfolioId: str(), slug: str(),
+          publishVersion: int({ minimum: 1 }),
+          contentHash: str({ pattern: "^[0-9a-f]{64}$" }),
+          publishedAt: dateTime(), unchanged: bool(),
+        },
+      )),
+      "400": err("400 VALIDATION — publishing requires a headline, a bio of at least 40 chars, and at least one published public project or CV entry in a visible section."),
+      "403": err("403 FORBIDDEN — only the owner can publish."),
+      "404": err("404 NOT_FOUND — unknown portfolio id."),
+      "409": err("409 INVALID_STATE — suspended or archived portfolio."),
+      "503": err("503 MODULE_DISABLED — publishing kill switch is off."),
+    },
+  },
+  "POST /api/v1/portfolio/portfolios/:id/projects": {
+    summary: "Add a project (draft, self-reported)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["title"],
+      properties: {
+        title: str({ minLength: 3, maxLength: 140, description: "Trimmed, 3-140 chars." }),
+        slug: {
+          description:
+            "Optional project slug (trimmed/lowercased, 3-50 kebab, " +
+            "reserved names refused); a falsy value (absent, null, " +
+            "\"\") derives one from the title, suffixing -2, -3 on " +
+            "collision, while an explicit taken slug is 409 SLUG_TAKEN.",
+        },
+        summary: portfolioOptText(300),
+        description: portfolioOptText(8000),
+        role: portfolioOptText(120),
+        skills: slugListField(20,
+          "Absent or null means []; trimmed, lowercased, spaces " +
+          "become hyphens, de-duplicated, at most 20."),
+        liveUrl: {
+          type: ["string", "null"], maxLength: 2048,
+          description: "Absent, null or \"\" means none; otherwise an https URL without embedded credentials, normalised.",
+        },
+        repoUrl: {
+          type: ["string", "null"], maxLength: 2048,
+          description: "Absent, null or \"\" means none; otherwise an https URL without embedded credentials, normalised.",
+        },
+        media: {
+          type: ["array", "null"], maxItems: 10,
+          items: {
+            type: "object", required: ["alt"],
+            properties: {
+              url: {
+                type: ["string", "null"], maxLength: 2048,
+                description: "Https URL; exactly one of url/fileRef per item (\"\" counts as absent).",
+              },
+              fileRef: portfolioOptText(512,
+                "Opaque file reference; exactly one of url/fileRef per item (\"\" counts as absent)."),
+              alt: str({ minLength: 3, maxLength: 200, description: "Trimmed, 3-200 chars." }),
+            },
+          },
+          description: "Absent or null means []; more than 10 (default limit) is 422 LIMIT_EXCEEDED.",
+        },
+        startDate: {
+          type: ["string", "null"], format: "date",
+          description: "Absent, null or \"\" means none; otherwise a real YYYY-MM-DD calendar date exactly.",
+        },
+        endDate: {
+          type: ["string", "null"], format: "date",
+          description: "Absent, null or \"\" means none; must not precede startDate, and a current project cannot have one.",
+        },
+        current: {
+          type: ["boolean", "null"],
+          description: "Absent or null defaults to false; a non-boolean is 400 VALIDATION, never coerced.",
+        },
+        featured: {
+          type: ["boolean", "null"],
+          description: "Absent or null defaults to false; a non-boolean is 400 VALIDATION, never coerced.",
+        },
+        visibility: {
+          type: ["string", "null"], enum: ["public", "private", null],
+          description: "Absent or null defaults to \"public\"; trimmed and lowercased otherwise.",
+        },
+        sortOrder: {
+          type: ["integer", "null"], minimum: 0, maximum: 100000,
+          description: "Absent or null defaults to the current live project count (append).",
+        },
+        idempotencyKey: portfolioFields.idempotencyKey,
+        ...provenanceProps,
+      },
+    }),
+    responses: {
+      "201": ok("The draft project, provenance self_reported (or its idempotent replay).", projectView),
+      "400": err("400 VALIDATION (bound, dates, media shape, underivable slug) or RESERVED_SLUG."),
+      "403": err("403 FORBIDDEN (not the owner) or PROVENANCE_FORBIDDEN."),
+      "404": err("404 NOT_FOUND — unknown portfolio id."),
+      "409": err("409 SLUG_TAKEN, IDEMPOTENCY_CONFLICT, or INVALID_STATE (suspended/archived portfolio)."),
+      "422": err("422 LIMIT_EXCEEDED — project or media cap reached (defaults 100 / 10)."),
+      "503": err("503 MODULE_DISABLED — projects kill switch is off."),
+    },
+  },
+  "PATCH /api/v1/portfolio/projects/:id": {
+    summary: "Edit a project (substantive edits reset verification)",
+    requestBody: jsonBody({
+      type: "object",
+      properties: {
+        title: str({ minLength: 3, maxLength: 140, description: "Trimmed, 3-140 chars; null is refused." }),
+        summary: portfolioOptText(300),
+        description: portfolioOptText(8000),
+        role: portfolioOptText(120),
+        skills: slugListField(20, "Null clears to []; otherwise normalised as on create."),
+        liveUrl: {
+          type: ["string", "null"], maxLength: 2048,
+          description: "Null or \"\" clears it; otherwise https without credentials.",
+        },
+        repoUrl: {
+          type: ["string", "null"], maxLength: 2048,
+          description: "Null or \"\" clears it; otherwise https without credentials.",
+        },
+        media: {
+          type: ["array", "null"], maxItems: 10,
+          items: {
+            type: "object", required: ["alt"],
+            properties: {
+              url: { type: ["string", "null"], maxLength: 2048 },
+              fileRef: portfolioOptText(512),
+              alt: str({ minLength: 3, maxLength: 200 }),
+            },
+          },
+          description: "Null clears to []; each item needs exactly one of url/fileRef and an alt.",
+        },
+        startDate: {
+          type: ["string", "null"], format: "date",
+          description: "Null or \"\" clears it; otherwise a real YYYY-MM-DD date.",
+        },
+        endDate: {
+          type: ["string", "null"], format: "date",
+          description: "Null or \"\" clears it; date-range rules re-checked against the merged entry.",
+        },
+        current: {
+          type: ["boolean", "null"],
+          description: "Null becomes false; a non-boolean is 400 VALIDATION.",
+        },
+        featured: {
+          type: ["boolean", "null"],
+          description: "Null becomes false; a non-boolean is 400 VALIDATION.",
+        },
+        visibility: {
+          type: "string", enum: ["public", "private"],
+          description: "Trimmed and lowercased; null is refused on PATCH.",
+        },
+        sortOrder: {
+          type: ["integer", "null"], minimum: 0, maximum: 100000,
+          description: "Null is stored as null (no default on PATCH).",
+        },
+        expectedVersion: {
+          description: "Optional optimistic lock: absent/null skips it; otherwise must strictly equal the current version or 409 VERSION_CONFLICT.",
+        },
+        ...provenanceProps,
+      },
+    }, "Partial update; slug is not read. Changing title/summary/" +
+       "description/role/skills/urls/dates on a verified project " +
+       "resets its provenance to self_reported."),
+    responses: {
+      "200": ok("The updated project.", projectView),
+      "400": err("400 VALIDATION — field bound, dates, or media shape."),
+      "403": err("403 FORBIDDEN (not the owner) or PROVENANCE_FORBIDDEN."),
+      "404": err("404 NOT_FOUND — unknown project id."),
+      "409": err("409 VERSION_CONFLICT or INVALID_STATE (archived project, suspended/archived portfolio)."),
+      "422": err("422 LIMIT_EXCEEDED — more media than the default cap of 10."),
+      "503": err("503 MODULE_DISABLED — projects kill switch is off."),
+    },
+  },
+  "POST /api/v1/portfolio/portfolios/:id/skills": {
+    summary: "Add a skill (self-reported)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["name"],
+      properties: {
+        name: str({
+          description: "Normalised to a slug (trimmed, lowercased, spaces become hyphens, <= 40 chars); a duplicate normalised name is 409 CONFLICT.",
+        }),
+        level: {
+          type: ["string", "null"],
+          enum: ["beginner", "intermediate", "advanced", "expert", null],
+          description: "Absent or null defaults to \"intermediate\"; trimmed and lowercased otherwise.",
+        },
+        yearsExperience: {
+          type: ["integer", "null"], minimum: 0, maximum: 60,
+          description: "Absent or null means unstated.",
+        },
+        visibility: {
+          type: ["string", "null"], enum: ["public", "private", null],
+          description: "Absent or null defaults to \"public\"; trimmed and lowercased otherwise.",
+        },
+        ...provenanceProps,
+      },
+    }),
+    responses: {
+      "201": ok("The skill, provenance self_reported until a non-owner verifier stamps it.", skillView),
+      "400": err("400 VALIDATION — name/level/years/visibility bound."),
+      "403": err("403 FORBIDDEN (not the owner) or PROVENANCE_FORBIDDEN."),
+      "404": err("404 NOT_FOUND — unknown portfolio id."),
+      "409": err("409 CONFLICT (skill already exists) or INVALID_STATE (suspended/archived portfolio)."),
+      "422": err("422 LIMIT_EXCEEDED — skill cap reached (default 50)."),
+      "503": err("503 MODULE_DISABLED — cv kill switch is off."),
+    },
+  },
+  "POST /api/v1/portfolio/portfolios/:id/cv-entries": {
+    summary: "Add a CV entry (draft, self-reported)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["type", "title"],
+      properties: {
+        type: {
+          type: "string",
+          enum: ["experience", "education", "certification", "award",
+                 "publication", "language", "volunteering", "course"],
+          description: "Trimmed and lowercased server-side; null is refused.",
+        },
+        title: str({ minLength: 2, maxLength: 160, description: "Trimmed, 2-160 chars." }),
+        organization: portfolioOptText(160),
+        locationText: portfolioOptText(120),
+        description: portfolioOptText(4000),
+        highlights: slugListField(20,
+          "Absent or null means []; entries are slug-normalised " +
+          "(trimmed, lowercased, spaces become hyphens — free-text " +
+          "sentences do not survive as written), at most 20."),
+        level: portfolioOptText(40,
+          "Absent, null or \"\" means none; required (truthy) for language entries."),
+        credentialId: portfolioOptText(120),
+        credentialUrl: {
+          type: ["string", "null"], maxLength: 2048,
+          description: "Absent, null or \"\" means none; otherwise https without embedded credentials.",
+        },
+        startDate: {
+          type: ["string", "null"], format: "date",
+          description: "Absent, null or \"\" means none; otherwise a real YYYY-MM-DD date.",
+        },
+        endDate: {
+          type: ["string", "null"], format: "date",
+          description: "Absent, null or \"\" means none; must not precede startDate, and a current entry cannot have one.",
+        },
+        current: {
+          type: ["boolean", "null"],
+          description: "Absent or null defaults to false; a non-boolean is 400 VALIDATION.",
+        },
+        expiresDate: {
+          type: ["string", "null"], format: "date",
+          description: "Certifications only; absent/null/\"\" means none, otherwise a real YYYY-MM-DD date not before startDate.",
+        },
+        visibility: {
+          type: ["string", "null"], enum: ["public", "private", null],
+          description: "Absent or null defaults to \"public\"; trimmed and lowercased otherwise.",
+        },
+        sortOrder: {
+          type: ["integer", "null"], minimum: 0, maximum: 100000,
+          description: "Absent or null defaults to the current live entry count (append).",
+        },
+        idempotencyKey: portfolioFields.idempotencyKey,
+        ...provenanceProps,
+      },
+    }),
+    responses: {
+      "201": ok("The draft CV entry, provenance self_reported (or its idempotent replay).", cvEntryView),
+      "400": err("400 VALIDATION — type/title bound, dates, expiresDate on a non-certification, language without level."),
+      "403": err("403 FORBIDDEN (not the owner) or PROVENANCE_FORBIDDEN."),
+      "404": err("404 NOT_FOUND — unknown portfolio id."),
+      "409": err("409 IDEMPOTENCY_CONFLICT or INVALID_STATE (suspended/archived portfolio)."),
+      "422": err("422 LIMIT_EXCEEDED — CV entry cap reached (default 100)."),
+      "503": err("503 MODULE_DISABLED — cv kill switch is off."),
+    },
+  },
+  // ---- jobs (Wave 26) ------------------------------------------------------
+  "GET /api/v1/jobs/board": {
+    summary: "Public remote-job board (published, verified employers)",
+    parameters: [
+      queryParam("category", { type: "string" },
+        "Trimmed and lowercased against the remote categories; unknown is 400 INVALID_CATEGORY. Empty is ignored."),
+      queryParam("employmentType", { type: "string" },
+        "Trimmed and lowercased; unknown is 400 VALIDATION. Empty is ignored."),
+      queryParam("experienceLevel", { type: "string" },
+        "Trimmed and lowercased; unknown is 400 VALIDATION. Empty is ignored."),
+      queryParam("skill", { type: "string" },
+        "Normalised like a skill slug (spaces become hyphens); invalid is 400 VALIDATION. Empty is ignored."),
+      queryParam("language", { type: "string" },
+        "Normalised language code; invalid is 400 VALIDATION. Empty is ignored."),
+      queryParam("country", { type: "string" },
+        "Trimmed and uppercased alpha-2; jobs with no eligibleCountries (worldwide) always match. Invalid is 400 VALIDATION."),
+      queryParam("currency", { type: "string" },
+        "Trimmed and uppercased 3-letter code matched against salaryCurrency; malformed is 400 VALIDATION."),
+      queryParam("minSalaryMinor", { type: "string" },
+        "Read with Number() and truncated; non-numeric is ignored (no floor). Negative is 400 VALIDATION; jobs without a salary never match a floor."),
+      queryParam("q", { type: "string" },
+        "Trimmed, lowercased substring over title/description/skills; empty is ignored."),
+      queryParam("limit", { type: "string" },
+        "Read with Number() and truncated (default 50); non-numeric falls back to 50, 0 or > 200 is 400 VALIDATION."),
+      queryParam("offset", { type: "string" },
+        "Read with Number() and truncated (default 0); non-numeric falls back to 0, negative is 400 VALIDATION."),
+    ],
+    responses: {
+      "200": ok("Published, in-deadline jobs of currently verified employers, newest first. No application counts or contact data on the board; empty is empty, never seeded.", obj(["total", "jobs"], {
+        total: int({ minimum: 0 }),
+        jobs: { type: "array", items: jobView },
+      })),
+      "400": err("400 VALIDATION (filter/paging) or INVALID_CATEGORY."),
+    },
+  },
+  "GET /api/v1/jobs/employers": {
+    summary: "Public employer directory (suspended hidden)",
+    parameters: [
+      queryParam("verifiedOnly", { type: "string", enum: ["true"] },
+        "Only the exact value \"true\" filters to currently verified employers; anything else lists all non-suspended."),
+      queryParam("q", { type: "string" },
+        "Trimmed, lowercased substring over name/description/industry; empty is ignored."),
+      queryParam("limit", { type: "string" },
+        "Read with Number() and truncated (default 50); non-numeric falls back to 50, 0 or > 200 is 400 VALIDATION."),
+      queryParam("offset", { type: "string" },
+        "Read with Number() and truncated (default 0); non-numeric falls back to 0, negative is 400 VALIDATION."),
+    ],
+    responses: {
+      "200": ok("Employers oldest first in the public view (no contact email, members or evidence).", obj(["total", "employers"], {
+        total: int({ minimum: 0 }),
+        employers: { type: "array", items: employerPublic },
+      })),
+      "400": err("400 VALIDATION — paging bound."),
+    },
+  },
+  "POST /api/v1/jobs/employers": {
+    summary: "Register an employer (unverified; owner forced from session)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["name", "websiteUrl", "description", "contactEmail"],
+      properties: {
+        name: str({ minLength: 2, maxLength: 120, description: "Trimmed, 2-120 chars." }),
+        slug: {
+          type: ["string", "null"], maxLength: 80,
+          description: "Absent or null derives the slug from name; otherwise trimmed, lowercased and slugified (non-alphanumerics become hyphens), 2-80 chars. An empty string is refused, not derived.",
+        },
+        websiteUrl: str({
+          maxLength: 2048,
+          description: "Required https URL without embedded credentials, normalised.",
+        }),
+        description: str({ minLength: 20, maxLength: 2000, description: "Trimmed, 20-2000 chars." }),
+        industry: {
+          type: ["string", "null"], maxLength: 80,
+          description: "Absent or null means none; otherwise trimmed non-empty <= 80 chars.",
+        },
+        country: {
+          type: ["string", "null"],
+          description: "A falsy value (absent, null, \"\") means none; otherwise trimmed and UPPERCASED alpha-2.",
+        },
+        contactEmail: str({
+          maxLength: 254,
+          description: "Required; trimmed and lowercased. Never shown in the public view.",
+        }),
+        ...jobsEmployerForbidden,
+      },
+    }, "Only the named fields are read. Honest limit: on-site fields " +
+       "are forwarded but employer registration does not check them — " +
+       "they are silently ignored here (only sensitive document " +
+       "numbers are rejected); the remote-only check runs on job " +
+       "postings and applications. The employer starts unverified " +
+       "and cannot publish until ops verify it."),
+    responses: {
+      "201": ok("The employer in the owner's member view, verificationStatus unverified.", employerOwn),
+      "400": err("400 VALIDATION (name/slug/website/description/email/country) or SENSITIVE_DATA."),
+      "409": err("409 SLUG_TAKEN — employer slug already registered."),
+      "422": err("422 LIMIT_EXCEEDED — owner already has the maximum employers (default 10)."),
+      "503": err("503 MODULE_DISABLED — employer registration kill switch is off."),
+    },
+  },
+  "GET /api/v1/jobs/employers/:id": {
+    summary: "Get an employer (public view)",
+    responses: {
+      "200": ok("The public employer view: verified is computed live, publishedJobCount counted from rows; no contact email, members or evidence.", employerPublic),
+      "404": err("404 NOT_FOUND — unknown employer id."),
+    },
+  },
+  "POST /api/v1/jobs/jobs": {
+    summary: "Create a remote job draft for an employer",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["employerId", "title", "description", "category",
+                 "employmentType", "skills", "applicationDeadline"],
+      properties: {
+        employerId: str({
+          description: "The employer the caller belongs to (owner/admin/recruiter); unknown is 404, non-member is 403.",
+        }),
+        ...jobFields,
+      },
+    }, "Drafts may be prepared before employer verification; " +
+       "publishing is the gate. This module never collects fees from " +
+       "applicants and never pays salaries."),
+    responses: {
+      "201": ok("The draft job with its application count (0).", jobView),
+      "400": err("400 VALIDATION (field/salary/skills), INVALID_CATEGORY, REMOTE_ONLY or SENSITIVE_DATA."),
+      "403": err("403 FORBIDDEN (not an owner/admin/recruiter member) or EMPLOYER_SUSPENDED."),
+      "404": err("404 NOT_FOUND — unknown employerId."),
+      "422": err("422 LIMIT_EXCEEDED — employer already has the maximum active jobs (default 100)."),
+      "503": err("503 MODULE_DISABLED — job posting kill switch is off."),
+    },
+  },
+  "GET /api/v1/jobs/jobs/:id": {
+    summary: "Get one job (drafts hidden from non-members)",
+    responses: {
+      "200": ok("The job; applicationCount is present only for employer members/ops. Non-draft jobs are visible to any signed-in caller.", jobView),
+      "404": err("404 NOT_FOUND — unknown id, or a draft the caller is not a member/ops for."),
+    },
+  },
+  "PATCH /api/v1/jobs/jobs/:id": {
+    summary: "Edit a draft/paused job (merged-field validation)",
+    requestBody: jsonBody({
+      type: "object",
+      properties: jobFields,
+    }, "Partial update validated as a merged whole: absent fields " +
+       "keep their values, but a field sent as null counts as " +
+       "provided — title/description/category/employmentType/" +
+       "applicationDeadline null is refused, skills null becomes [] " +
+       "and is refused, languages/eligibleCountries null clears, " +
+       "experienceLevel null resets to \"mid\", openings null resets " +
+       "to 1, screeningQuestions null clears (refused once " +
+       "applications exist if that changes them), and clearing one " +
+       "salary bound without the other is refused."),
+    responses: {
+      "200": ok("The updated job with its application count.", jobView),
+      "400": err("400 VALIDATION, INVALID_CATEGORY, REMOTE_ONLY or SENSITIVE_DATA."),
+      "403": err("403 FORBIDDEN — only owner/admin/recruiter members can edit."),
+      "404": err("404 NOT_FOUND — unknown job id."),
+      "409": err("409 INVALID_STATE — job is not draft/paused, or screeningQuestions change after applications exist."),
+      "503": err("503 MODULE_DISABLED — job posting kill switch is off."),
+    },
+  },
+  "POST /api/v1/jobs/jobs/:id/publish": {
+    summary: "Publish a job (verified employer + future deadline)",
+    requestBody: noBody(),
+    responses: {
+      "200": ok("The published job, now on the public board and accepting applications.", jobView),
+      "400": err("400 VALIDATION — applicationDeadline must be in the future to publish."),
+      "403": err("403 EMPLOYER_NOT_VERIFIED, VERIFICATION_EXPIRED or EMPLOYER_SUSPENDED — only a currently verified, non-suspended employer can publish; also FORBIDDEN for non-members."),
+      "404": err("404 NOT_FOUND — unknown job id."),
+      "409": err("409 INVALID_STATE — job is not draft/paused."),
+      "503": err("503 MODULE_DISABLED — job posting kill switch is off."),
+    },
+  },
+  "POST /api/v1/jobs/jobs/:id/applications": {
+    summary: "Apply to a published job",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["coverLetter"],
+      properties: {
+        coverLetter: str({ minLength: 20, maxLength: 5000, description: "Trimmed, 20-5000 chars." }),
+        resumeRef: {
+          type: ["string", "null"], minLength: 3, maxLength: 512,
+          description: "Opaque uploaded-file reference (no whitespace or \"..\"); exactly one of resumeRef/resumeUrl — sending both or neither (null counts as absent) is 400 VALIDATION.",
+        },
+        resumeUrl: {
+          type: ["string", "null"], maxLength: 2048,
+          description: "Https resume link without embedded credentials; exactly one of resumeRef/resumeUrl.",
+        },
+        portfolioUrl: {
+          description: "Optional https link; a falsy value (absent, null, \"\") means none.",
+        },
+        answers: {
+          type: ["array", "null"],
+          items: str({ minLength: 1, maxLength: 2000 }),
+          description: "Absent or null means []; must contain exactly one trimmed answer per screening question, else 400 VALIDATION.",
+        },
+        expectedSalaryMinor: {
+          type: ["integer", "null"], minimum: 1, maximum: MAX_SAFE,
+          description: "Absent or null means unstated (expectedSalaryCurrency is then ignored); otherwise safe integer minor units >= 1.",
+        },
+        expectedSalaryCurrency: {
+          type: ["string", "null"], minLength: 3, maxLength: 3,
+          pattern: "^[A-Za-z]{3}$",
+          description: "With an expected salary: absent/null defaults to the job's salaryCurrency (refused if the job has none); otherwise trimmed and UPPERCASED.",
+        },
+        ...jobsForbidden,
+      },
+    }, "Only the named fields are read; applicant-naming fields are " +
+       "ignored. No fee is ever collected from applicants."),
+    responses: {
+      "201": ok("The submitted application in the applicant view (no internal notes).", applicationApplicant),
+      "400": err("400 VALIDATION (cover letter, resume choice, answers count), REMOTE_ONLY or SENSITIVE_DATA."),
+      "403": err("403 FORBIDDEN (employer members cannot apply to their own jobs), EMPLOYER_NOT_VERIFIED, VERIFICATION_EXPIRED or EMPLOYER_SUSPENDED."),
+      "404": err("404 NOT_FOUND — unknown job id."),
+      "409": err("409 DUPLICATE_APPLICATION (live application exists, or already rejected/hired for this job) or INVALID_STATE (job not published)."),
+      "422": err("422 DEADLINE_PASSED, or LIMIT_EXCEEDED (application cap, default 1000)."),
+      "503": err("503 MODULE_DISABLED — applications kill switch is off."),
+    },
+  },
+  "GET /api/v1/jobs/jobs/:id/applications": {
+    summary: "List a job's applications (employer side or ops)",
+    parameters: [
+      queryParam("status", { type: "string" },
+        "Trimmed and lowercased application-status filter; unknown is 400 VALIDATION. Empty is ignored."),
+    ],
+    responses: {
+      "200": ok("Applications oldest first in the employer view, internal notes included. Viewers (role viewer) and other applicants never see this list.", obj(["applications"], {
+        applications: { type: "array", items: applicationEmployer },
+      })),
+      "400": err("400 VALIDATION — unknown status filter."),
+      "403": err("403 FORBIDDEN — only the employer's owner/admin/recruiter (or non-member ops) can list applications."),
+      "404": err("404 NOT_FOUND — unknown job id."),
+    },
+  },
+  "POST /api/v1/jobs/applications/:id/transition": {
+    summary: "Move an application along the hiring pipeline",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["to"],
+      properties: {
+        to: {
+          type: "string",
+          enum: ["submitted", "screening", "shortlisted", "interview",
+                 "offer", "hired", "rejected", "withdrawn"],
+          description: "Trimmed and lowercased. Pipeline: submitted -> screening/shortlisted/rejected, screening -> shortlisted/interview/rejected, shortlisted -> interview/offer/rejected, interview -> offer/rejected, offer -> hired/rejected. \"withdrawn\" here is 400 VALIDATION (applicant-only), \"submitted\" is never a legal target.",
+        },
+        rejectionReason: {
+          type: ["string", "null"],
+          enum: ["not_qualified", "experience_mismatch", "skills_mismatch",
+                 "salary_expectation", "position_filled", "no_response",
+                 "other", null],
+          description: "Required (trimmed/lowercased) when to is \"rejected\"; ignored for other targets.",
+        },
+        rejectionNote: {
+          type: ["string", "null"], maxLength: 1000,
+          description: "Optional with a rejection (absent/null means none, otherwise trimmed non-empty); ignored for other targets. It is visible in the applicant view.",
+        },
+      },
+    }),
+    responses: {
+      "200": ok("The application in the employer view with its new status and history entry.", applicationEmployer),
+      "400": err("400 VALIDATION — unknown/withdrawn target or missing rejectionReason."),
+      "403": err("403 FORBIDDEN — only the employer's owner/admin/recruiter can move applications."),
+      "404": err("404 NOT_FOUND — unknown application id."),
+      "409": err("409 INVALID_STATE — the pipeline does not allow this move from the current status (terminal states never move)."),
+      "422": err("422 LIMIT_EXCEEDED — hiring beyond the job's openings."),
+      "503": err("503 MODULE_DISABLED — applications kill switch is off."),
+    },
+  },
+  "POST /api/v1/jobs/applications/:id/withdraw": {
+    summary: "Withdraw own application",
+    requestBody: noBody(),
+    responses: {
+      "200": ok("The withdrawn application in the applicant view. A withdrawn applicant may apply again; rejected/hired may not.", applicationApplicant),
+      "403": err("403 FORBIDDEN — only the applicant can withdraw."),
+      "404": err("404 NOT_FOUND — unknown application id."),
+      "409": err("409 INVALID_STATE — hired/rejected/withdrawn applications cannot be withdrawn."),
+      "503": err("503 MODULE_DISABLED — module kill switch is off (withdrawal is a safety exit, never sub-flag gated)."),
+    },
+  },
+  // ---- booking (Wave 26) ---------------------------------------------------
+  "GET /api/v1/booking/offerings": {
+    summary: "Public offering catalog (published only)",
+    parameters: [
+      queryParam("hostId", { type: "string" },
+        "Exact host filter; there is no limit/offset on this list."),
+    ],
+    responses: {
+      "200": ok("Published offerings oldest first; meetingRef is always null here.", obj(["offerings"], {
+        offerings: { type: "array", items: offeringView },
+      })),
+    },
+  },
+  "POST /api/v1/booking/offerings": {
+    summary: "Create a session offering (draft; host forced from session)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["slug", "title", "durationMinutes"],
+      properties: offeringFields,
+    }, "Only the named fields are read; host-naming fields are " +
+       "ignored. Defaults apply to absent fields only — an explicit " +
+       "null for priceMinor/capacity/bufferMinutes/minNoticeMinutes/" +
+       "fullRefundBeforeHours is refused, not defaulted."),
+    responses: {
+      "201": ok("The draft offering in the host view.", offeringView),
+      "400": err("400 VALIDATION_FAILED (slug/title/duration/policy bounds), INVALID_PRICE, or INVALID_CURRENCY (paid without an uppercase code)."),
+      "409": err("409 SLUG_TAKEN — offering slug already in use."),
+      "503": err("503 MODULE_DISABLED — publishing kill switch is off."),
+    },
+  },
+  "GET /api/v1/booking/offerings/:id": {
+    summary: "Get one published offering (public view)",
+    responses: {
+      "200": ok("The published offering; meetingRef is null for non-hosts.", offeringView),
+      "404": err("404 OFFERING_NOT_FOUND — unknown id, or the offering is draft/archived."),
+    },
+  },
+  "PATCH /api/v1/booking/offerings/:id": {
+    summary: "Edit own offering (price/policy apply to future bookings)",
+    requestBody: jsonBody({
+      type: "object",
+      properties: Object.fromEntries(
+        Object.entries(offeringFields).filter(([k]) => k !== "slug")),
+    }, "Partial update; slug is not read. Absent fields keep their " +
+       "values; null clears description/meetingRef/maxAdvanceDays/" +
+       "partial-refund pair, but null priceMinor/durationMinutes/" +
+       "capacity/bufferMinutes/minNoticeMinutes/fullRefundBeforeHours " +
+       "is refused. Duration/capacity/buffer are frozen once live " +
+       "slots exist; existing bookings keep their price/policy snapshot."),
+    responses: {
+      "200": ok("The updated offering in the host/admin view.", offeringView),
+      "400": err("400 VALIDATION_FAILED, INVALID_PRICE or INVALID_CURRENCY."),
+      "403": err("403 FORBIDDEN — only the host (or an admin) can edit."),
+      "404": err("404 OFFERING_NOT_FOUND — unknown offering id."),
+      "409": err("409 OFFERING_HAS_SLOTS — duration/capacity/buffer change after slots exist."),
+      "503": err("503 MODULE_DISABLED — publishing kill switch is off."),
+    },
+  },
+  "POST /api/v1/booking/offerings/:id/publish": {
+    summary: "Publish an offering (idempotent)",
+    requestBody: noBody(),
+    responses: {
+      "200": ok("The published offering; publishing an already-published offering returns it unchanged.", offeringView),
+      "403": err("403 FORBIDDEN — only the host (or an admin) can publish."),
+      "404": err("404 OFFERING_NOT_FOUND — unknown offering id."),
+      "409": err("409 INVALID_STATE — an archived offering cannot be re-published."),
+      "503": err("503 MODULE_DISABLED — publishing kill switch is off."),
+    },
+  },
+  "POST /api/v1/booking/offerings/:id/availability": {
+    summary: "Add a weekly availability window",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["weekday", "startTime", "endTime", "timezone"],
+      properties: {
+        weekday: int({ minimum: 0, maximum: 6, description: "0 = Sunday .. 6 = Saturday; null is refused." }),
+        startTime: str({
+          pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          description: "Exact HH:MM 24h wall time in the given timezone.",
+        }),
+        endTime: str({
+          pattern: "^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$",
+          description: "Exact HH:MM wall time (\"24:00\" allowed only as the end); must be after startTime the same local day, and the window must fit at least one session.",
+        }),
+        timezone: str({
+          description: "IANA timezone name (e.g. Asia/Dhaka); unknown names are 400 INVALID_TIMEZONE.",
+        }),
+        effectiveFrom: {
+          type: ["string", "null"], format: "date",
+          description: "Absent or null means effective immediately; otherwise a real YYYY-MM-DD local date.",
+        },
+        effectiveTo: {
+          type: ["string", "null"], format: "date",
+          description: "Absent or null means open-ended; otherwise a real YYYY-MM-DD date >= effectiveFrom.",
+        },
+      },
+    }),
+    responses: {
+      "201": ok("The availability rule; no slots exist until they are generated.", availabilityView),
+      "400": err("400 VALIDATION_FAILED (weekday/time/window/dates) or INVALID_TIMEZONE."),
+      "403": err("403 FORBIDDEN — only the host (or an admin) can add availability."),
+      "404": err("404 OFFERING_NOT_FOUND — unknown offering id."),
+      "503": err("503 MODULE_DISABLED — publishing kill switch is off."),
+    },
+  },
+  "POST /api/v1/booking/offerings/:id/blackouts": {
+    summary: "Black out a local date (duplicate returns the existing row)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["date"],
+      properties: {
+        date: {
+          type: "string", format: "date",
+          description: "Real YYYY-MM-DD local date; generation skips it, but slots already generated for that date are NOT cancelled.",
+        },
+        reason: {
+          type: ["string", "null"], maxLength: 500,
+          description: "Absent or null means none; a string is stored as sent (empty allowed). On a duplicate date the original reason is kept, not updated.",
+        },
+      },
+    }),
+    responses: {
+      "201": ok("The blackout (the pre-existing one, unchanged, when the date was already blacked out — still 201).", blackoutView),
+      "400": err("400 VALIDATION_FAILED — date is not a real YYYY-MM-DD date, or reason too long."),
+      "403": err("403 FORBIDDEN — only the host (or an admin) can add blackouts."),
+      "404": err("404 OFFERING_NOT_FOUND — unknown offering id."),
+      "503": err("503 MODULE_DISABLED — publishing kill switch is off."),
+    },
+  },
+  "GET /api/v1/booking/offerings/:id/slots": {
+    summary: "Public slot calendar for a published offering",
+    parameters: [
+      queryParam("from", { type: "string", format: "date-time" },
+        "Inclusive start bound; must be a parseable date-time string or 400 VALIDATION_FAILED. Empty is ignored."),
+      queryParam("to", { type: "string", format: "date-time" },
+        "Exclusive end bound; must be a parseable date-time string or 400 VALIDATION_FAILED. Empty is ignored."),
+      queryParam("onlyAvailable", { type: "string", enum: ["true"] },
+        "Only the exact value \"true\" filters to open, future slots with remaining capacity; anything else lists all non-cancelled slots (closed and past included)."),
+    ],
+    responses: {
+      "200": ok("Slots by start time with live booked/remaining counts; meetingRef is never in a slot view.", obj(["slots"], {
+        slots: { type: "array", items: slotView },
+      })),
+      "400": err("400 VALIDATION_FAILED — from/to is not a parseable date-time."),
+      "404": err("404 OFFERING_NOT_FOUND — unknown id, or the offering is not published."),
+    },
+  },
+  "POST /api/v1/booking/offerings/:id/slots/generate": {
+    summary: "Generate slots from weekly availability (idempotent)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["fromDate", "toDate"],
+      properties: {
+        fromDate: {
+          type: "string", format: "date",
+          description: "Real YYYY-MM-DD local date, inclusive.",
+        },
+        toDate: {
+          type: "string", format: "date",
+          description: "Real YYYY-MM-DD local date, inclusive, >= fromDate; the range may span at most 92 days.",
+        },
+      },
+    }, "Existing live slots, blackout dates, past starts and " +
+       "host-overlapping starts are skipped and counted, never " +
+       "silently dropped or duplicated. Honest quirk: a range over " +
+       "92 days fails only after the first 92 days were processed, " +
+       "so those slots may already have been created."),
+    responses: {
+      "200": ok("Generation counts and the newly created slots (skipped ones are counted, not returned).", obj(
+        ["created", "skippedExisting", "skippedBlackout", "skippedPast",
+         "skippedHostOverlap", "slots"],
+        {
+          created: int({ minimum: 0 }),
+          skippedExisting: int({ minimum: 0 }),
+          skippedBlackout: int({ minimum: 0 }),
+          skippedPast: int({ minimum: 0 }),
+          skippedHostOverlap: int({ minimum: 0 }),
+          slots: { type: "array", items: slotView },
+        },
+      )),
+      "400": err("400 VALIDATION_FAILED — bad dates, toDate before fromDate, or a range over 92 days."),
+      "403": err("403 FORBIDDEN — only the host (or an admin) can generate slots."),
+      "404": err("404 OFFERING_NOT_FOUND — unknown offering id."),
+      "409": err("409 OFFERING_ARCHIVED — archived offerings take no new slots."),
+      "422": err("422 NO_AVAILABILITY — add weekly availability before generating."),
+      "503": err("503 MODULE_DISABLED — publishing kill switch is off."),
+    },
+  },
+  "POST /api/v1/booking/slots/:id/book": {
+    summary: "Book a slot (paid = pending_payment hold, free = confirmed)",
+    parameters: [
+      {
+        name: "Idempotency-Key", in: "header", required: false,
+        description: "Alternative to the body's idempotencyKey; a body string wins, otherwise the header is used.",
+        schema: { type: "string", maxLength: 200 },
+      },
+    ],
+    requestBody: jsonBody({
+      type: "object",
+      properties: {
+        idempotencyKey: str({
+          maxLength: 200,
+          description: "Optional; when present (body string or header) it must be non-blank <= 200 chars. Same key + same slot replays the original booking (still 201, even if it has since expired/cancelled; notes are not re-read); same key + different slot is 409 IDEMPOTENCY_CONFLICT.",
+        }),
+        notes: {
+          type: ["string", "null"], maxLength: 2000,
+          description: "Absent or null means none; a string is stored as sent (empty allowed), <= 2000 chars.",
+        },
+      },
+    }, "A paid booking is only a time-boxed hold (default 15 " +
+       "minutes) in pending_payment — it is not confirmed and no " +
+       "money is taken until confirm-payment verifies a real " +
+       "payment. A free booking confirms immediately."),
+    responses: {
+      "201": ok("The booking with price/policy snapshots; meetingRef is revealed only once confirmed.", bookingView),
+      "400": err("400 VALIDATION_FAILED — malformed idempotencyKey or notes."),
+      "403": err("403 FORBIDDEN — the host cannot book their own session."),
+      "404": err("404 SLOT_NOT_FOUND — unknown slot id."),
+      "409": err("409 ALREADY_BOOKED, SLOT_FULL, CLIENT_OVERLAP (overlapping live booking) or IDEMPOTENCY_CONFLICT."),
+      "422": err("422 OFFERING_NOT_PUBLISHED, SLOT_NOT_OPEN, SLOT_IN_PAST, TOO_SOON (min notice) or TOO_FAR_AHEAD (max advance)."),
+      "503": err("503 MODULE_DISABLED — booking kill switch is off."),
+    },
+  },
+  "GET /api/v1/booking/bookings/:id": {
+    summary: "Get a booking (client, host or admin)",
+    responses: {
+      "200": ok("The booking; an unpaid hold past its deadline reads as expired, and meetingRef is present only for a confirmed/completed booking.", bookingView),
+      "403": err("403 FORBIDDEN — only the client, host or an admin can view it."),
+      "404": err("404 BOOKING_NOT_FOUND — unknown booking id."),
+    },
+  },
+  "POST /api/v1/booking/bookings/:id/cancel": {
+    summary: "Cancel a booking (refund owed is pending, never claimed paid)",
+    requestBody: jsonBody({
+      type: "object",
+      properties: {
+        reason: {
+          type: ["string", "null"], maxLength: 500,
+          description: "Absent or null means none; a string is stored as sent (empty allowed). On an already-cancelled booking the call is idempotent and the reason is not even validated.",
+        },
+      },
+    }, "Host/admin cancel owes 100% of a paid price; client cancel " +
+       "follows the booking's policy snapshot (full/partial/none). " +
+       "The refund is recorded as refundStatus pending — no money " +
+       "moves in this call, and with no refund processor wired it " +
+       "stays pending. Cancellation is never kill-switch gated."),
+    responses: {
+      "200": ok("The cancelled booking (or the unchanged already-cancelled one) with its refund state.", bookingView),
+      "400": err("400 VALIDATION_FAILED — reason over 500 chars."),
+      "403": err("403 FORBIDDEN — only the client, host or an admin can cancel."),
+      "404": err("404 BOOKING_NOT_FOUND — unknown booking id."),
+      "409": err("409 INVALID_STATE — completed/no-show/expired bookings cannot be cancelled."),
+      "422": err("422 SESSION_ALREADY_STARTED — mark completed/no-show instead."),
+    },
+  },
+  "POST /api/v1/booking/bookings/:id/confirm-payment": {
+    summary: "Confirm a paid booking by verified payment id",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["paymentId"],
+      properties: {
+        paymentId: str({
+          maxLength: 200,
+          description: "Non-blank payment reference <= 200 chars (stored as sent, not trimmed). One paymentId confirms exactly one booking, ever; replaying it on its own confirmed booking returns the booking unchanged.",
+        }),
+      },
+    }, "Confirmation needs the injected paymentVerifier to report " +
+       "succeeded with the exact price/currency/client/offering " +
+       "snapshot. The wired app injects no verifier, so today a " +
+       "pending_payment booking answers 503 and stays " +
+       "pending_payment — it is never confirmed on a client claim."),
+    responses: {
+      "200": ok("The confirmed booking, meetingRef now revealed to the client.", bookingView),
+      "400": err("400 VALIDATION_FAILED — paymentId missing, blank or over 200 chars."),
+      "403": err("403 FORBIDDEN — only the booking's client can confirm its payment."),
+      "404": err("404 BOOKING_NOT_FOUND — unknown booking id."),
+      "409": err("409 PAYMENT_ALREADY_USED (payment confirmed another booking) or INVALID_STATE (booking not pending_payment, incl. a free confirmed booking)."),
+      "422": err("422 HOLD_EXPIRED (hold lapsed, slot released) or PAYMENT_NOT_VERIFIED (verifier did not confirm the exact snapshot)."),
+      "503": err("503 PAYMENT_VERIFIER_NOT_CONFIGURED (no verifier wired — the current wired default; booking stays pending_payment) or MODULE_DISABLED."),
     },
   },
 });

@@ -132,7 +132,7 @@ test("route table: verify + resend exist and are public", () => {
 test("every route declares a rate-limit policy (counted)", () => {
   const { service } = makeFakeService();
   const routes = identityRoutes(service);
-  assert.equal(routes.length, 30);
+  assert.equal(routes.length, 33);
   let declared = 0;
   for (const route of routes) {
     assert.ok(route.rateLimit, `${route.method} ${route.path} declares rateLimit`);
@@ -145,8 +145,9 @@ test("every route declares a rate-limit policy (counted)", () => {
     declared++;
   }
   assert.equal(declared, routes.length);
-  // 33 default policies for 30 routes (SEC-30 MFA/step-up added 5+5;
-  // Wave 23 added login/mfa, terms x3, kill-switch x2 = 6+6):
+  // 36 default policies for 33 routes (SEC-30 MFA/step-up added 5+5;
+  // Wave 23 added login/mfa, terms x3, kill-switch x2 = 6+6;
+  // Wave 26 added terms admin x3 = 3+3):
   // the three session routes
   // (GET /auth/session, POST /auth/session/refresh,
   // POST /auth/sessions/revoke-all, session design 2.2/2.3/2.6) have
@@ -154,7 +155,7 @@ test("every route declares a rate-limit policy (counted)", () => {
   // of their handlers. Counted exactly both ways, and every live
   // route must have a default — a new route or policy without its
   // counterpart fails here.
-  assert.equal(Object.keys(DEFAULT_IDENTITY_RATE_LIMITS).length, 33);
+  assert.equal(Object.keys(DEFAULT_IDENTITY_RATE_LIMITS).length, 36);
   for (const route of routes) {
     assert.ok(
       DEFAULT_IDENTITY_RATE_LIMITS[`${route.method} ${route.path}`],

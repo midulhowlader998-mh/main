@@ -1249,16 +1249,20 @@ export class PostgresIdentityRepository implements IdentityRepository {
     };
   }
 
-  /** Upsert one version row (seed/hydrate write-back). */
-  async upsertTermsVersion(record: {
-    version: string; status: string; contentRef: string | null;
-    contentHash?: string | null; contentVerified?: boolean;
-    placeholder: boolean; effectiveFrom: string | null;
-    acceptedUntil?: string | null; registeredAt: string;
-    retiredAt: string | null;
-  }): Promise<void> {
-    await this.termsQuery(
-      () => this.db.query(
+  private async upsertTermsVersionOn(
+    db: PostgresDbPort,
+    record: {
+      version: string; status: string; contentRef: string | null;
+      contentHash?: string | null; contentVerified?: boolean;
+      placeholder: boolean; effectiveFrom: string | null;
+      acceptedUntil?: string | null; registeredAt?: string;
+      retiredAt?: string | null;
+    },
+    withHash: boolean,
+  ): Promise<void> {
+    const registeredAt = record.registeredAt ?? new Date().toISOString();
+    if (withHash) {
+      await db.query(
         "INSERT INTO platform_terms_versions (version, status, content_ref, " +
           "content_hash, content_verified, placeholder, effective_from, " +
           "accepted_until, registered_at, retired_at) " +
@@ -1274,9 +1278,10 @@ export class PostgresIdentityRepository implements IdentityRepository {
         [record.version, record.status, record.contentRef,
           record.contentHash ?? null, record.contentVerified === true,
           record.placeholder, record.effectiveFrom,
-          record.acceptedUntil ?? null, record.registeredAt,
-          record.retiredAt]),
-      () => this.db.query(
+          record.acceptedUntil ?? null, registeredAt,
+          record.retiredAt ?? null]);
+    } else {
+      await db.query(
         "INSERT INTO platform_terms_versions (version, status, content_ref, " +
           "placeholder, effective_from, accepted_until, registered_at, retired_at) " +
           "VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (version) DO UPDATE SET " +
@@ -1287,7 +1292,67 @@ export class PostgresIdentityRepository implements IdentityRepository {
           "retired_at = EXCLUDED.retired_at",
         [record.version, record.status, record.contentRef, record.placeholder,
           record.effectiveFrom, record.acceptedUntil ?? null,
-          record.registeredAt, record.retiredAt]));
+          registeredAt, record.retiredAt ?? null]);
+    }
+  }
+
+  /** Upsert one version row (seed/hydrate write-back). */
+  async upsertTermsVersion(record: {
+    version: string; status: string; contentRef: string | null;
+    contentHash?: string | null; contentVerified?: boolean;
+    placeholder: boolean; effectiveFrom: string | null;
+    acceptedUntil?: string | null; registeredAt: string;
+    retiredAt: string | null;
+  }): Promise<void> {
+    await this.termsQuery(
+      () => this.upsertTermsVersionOn(this.db, record, true),
+      () => this.upsertTermsVersionOn(this.db, record, false));
+  }
+
+  /**
+   * Write the full version list back in ONE transaction (Wave 26
+   * admin register/effective). Non-effective rows land first and
+   * the effective row last, so the one-effective partial unique
+   * index never sees two effective rows mid-sync. All-or-nothing:
+   * a failure leaves the stored registry exactly as it was, and
+   * the caller rolls its in-memory registry back to match. Until
+   * migration 0006 lands the whole transaction retries in the
+   * 0005 shape (a 42703 inside a transaction aborts it, so the
+   * fallback must be a fresh transaction, never a retry inside).
+   */
+  async syncTermsVersions(records: {
+    version: string; status: string; contentRef: string | null;
+    contentHash?: string | null; contentVerified?: boolean;
+    placeholder: boolean; effectiveFrom: string | null;
+    acceptedUntil?: string | null; registeredAt?: string;
+    retiredAt?: string | null;
+  }[]): Promise<void> {
+    if (!Array.isArray(records) || records.length === 0) {
+      throw new TypeError("syncTermsVersions needs at least one version row");
+    }
+    const effective = records.filter((r) => r.status === "effective");
+    if (effective.length > 1) {
+      throw new TypeError(
+        "syncTermsVersions refuses more than one effective version");
+    }
+    const ordered = [
+      ...records.filter((r) => r.status !== "effective"),
+      ...effective,
+    ];
+    const run = (withHash: boolean) => this.db.transaction(async (tx) => {
+      for (const record of ordered) {
+        await this.upsertTermsVersionOn(tx, record, withHash);
+      }
+    });
+    try {
+      await run(true);
+    } catch (err) {
+      if ((err as { code?: unknown })?.code === "42703") {
+        await run(false);
+        return;
+      }
+      throw err;
+    }
   }
 
   async insertTermsAcceptance(record: TermsAcceptanceRecord): Promise<void> {

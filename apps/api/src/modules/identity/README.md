@@ -125,7 +125,18 @@ account accepts the real version itself. The legal text is the
 operator's to write; none is invented here. In database mode the
 registry hydrates from `platform_terms_versions/acceptances`
 (migration 0005 seeds v1, 0006 adds hash/consent-kind) and
-acceptances write through.
+acceptances write through. Wave 26 admin routes:
+`GET /identity/terms/versions` (`platform.audit.read`, list +
+current + readiness), `POST /identity/terms/versions` and
+`POST /identity/terms/versions/:version/effective`
+(`platform.terms.manage`, super-admin only, rbac migration 0004).
+Admin registration takes real versions only (`contentRef` +
+`contentHash` mandatory, `content` verified when supplied) — a
+placeholder cannot be created there or edited into a real
+version. In database mode each admin change writes all version
+rows back in one transaction (retired before effective) before
+success is reported; a write-back failure rolls the registry
+back and fails the call.
 
 **Contacts are claims until verified.** `POST /api/v1/identity/contacts`
 requires `kind` to be exactly `"email"` or `"phone"` (anything else is a

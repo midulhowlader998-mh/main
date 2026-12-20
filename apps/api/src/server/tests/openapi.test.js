@@ -238,7 +238,7 @@ test("drift: committed docs/api/parts match the wired route table", async () => 
   assert.ok(doc.tags.length >= 40, `expected >=40 module tags, got ${doc.tags.length}`);
 });
 
-test("core overrides: 135 documented operations with real fields, rest envelope-only", async () => {
+test("core overrides: 197 documented operations with real fields, rest envelope-only", async () => {
   const app = await createWiredApp({ rateLimit: { enabled: false } });
   let doc;
   try {
@@ -251,12 +251,13 @@ test("core overrides: 135 documented operations with real fields, rest envelope-
     for (const [method, op] of Object.entries(item)) ops.push([method.toUpperCase(), path, op]);
   }
   const documented = ops.filter(([, , op]) => op["x-schema-status"] === "documented");
-  assert.equal(documented.length, 135,
+  assert.equal(documented.length, 197,
     "auth 9 + tenant 2 + wallet destinations 5 + wallet 10 + billing 6 + " +
     "payments 4 + institution 2 + exam 2 + fees 9 + community 12 + " +
     "chat 10 + support 10 + notifications 9 + learning 11 + courses 11 + " +
-    "books 11 + shop 12");
-  assert.equal(Object.keys(CORE_SCHEMA_OVERRIDES).length, 135);
+    "books 11 + shop 12 + freelance 12 + creator 13 + portfolio 12 + " +
+    "jobs 12 + booking 13");
+  assert.equal(Object.keys(CORE_SCHEMA_OVERRIDES).length, 197);
   for (const [, , op] of ops) {
     if (op["x-schema-status"] !== "documented") {
       assert.equal(op["x-schema-status"], "envelope-only");
@@ -547,6 +548,109 @@ test("core overrides: 135 documented operations with real fields, rest envelope-
     "buyer pre-delivery items carry no assetRef");
   const myOrders = doc.paths["/api/v1/shop/my-orders"].get;
   assert.ok(myOrders.parameters.some((x) => x.name === "as"));
+  // Wave 26 marketplace batch: escrow/paid honesty is in the schema.
+  const gigCreate = doc.paths["/api/v1/freelance/gigs"].post;
+  assert.deepEqual(
+    gigCreate.requestBody.content["application/json"].schema.required,
+    ["kind", "title", "description", "category", "skills",
+     "amountMinor", "currency", "deliveryDays"]);
+  assert.match(
+    gigCreate.requestBody.content["application/json"].schema
+      .properties.currency.description, /UPPERCASED/,
+    "freelance currency coercion is documented, not hidden");
+  const gigPublic = doc.paths["/api/v1/freelance/gigs"].get
+    .responses["200"].content["application/json"]
+    .schema.properties.data.properties.gigs.items;
+  assert.ok(!("ownerId" in gigPublic.properties) &&
+    !("closedReason" in gigPublic.properties),
+    "public gig view strips owner and close reason");
+  const fund = doc.paths["/api/v1/freelance/milestones/{id}/fund"].post;
+  assert.ok("503" in fund.responses && "422" in fund.responses,
+    "unconfigured escrow verifier is documented, not hidden");
+  assert.match(fund.requestBody.description, /pending_funding/);
+  const approve = doc.paths["/api/v1/freelance/milestones/{id}/approve"].post;
+  assert.match(approve.responses["200"].description, /ledger instructions/,
+    "milestone release is an instruction, not a payment claim");
+
+  const profileCreate = doc.paths["/api/v1/creator/profiles"].post;
+  assert.deepEqual(
+    profileCreate.requestBody.content["application/json"].schema.required,
+    ["handle", "displayName"]);
+  const contentPublic = doc.paths["/api/v1/creator/contents/{id}"].get
+    .responses["200"].content["application/json"]
+    .schema.properties.data;
+  assert.ok(contentPublic.required.includes("locked") &&
+    !contentPublic.required.includes("bodyText"),
+    "locked paid body is absent, not null, and the schema says so");
+  const access = doc.paths["/api/v1/creator/contents/{id}/access"].get;
+  assert.match(access.responses["200"].description, /no entitlement lookup/);
+  const creatorPayout = doc.paths["/api/v1/creator/profiles/{id}/payouts"].post;
+  assert.ok(creatorPayout.parameters.some((x) => x.name === "Idempotency-Key"));
+  assert.ok("422" in creatorPayout.responses);
+  assert.match(
+    creatorPayout.responses["201"].content["application/json"]
+      .schema.properties.data.properties.status.description,
+    /no money has moved/);
+
+  const portfolioCreate = doc.paths["/api/v1/portfolio/portfolios"].post;
+  assert.deepEqual(
+    portfolioCreate.requestBody.content["application/json"].schema.required,
+    ["slug", "displayName"]);
+  assert.ok("provenance" in
+    portfolioCreate.requestBody.content["application/json"].schema.properties,
+    "self-verification fields are documented as rejected, not omitted");
+  assert.ok("403" in portfolioCreate.responses);
+  const publicSite = doc.paths["/api/v1/portfolio/public/{slug}"].get
+    .responses["200"].content["application/json"]
+    .schema.properties.data;
+  assert.ok(!("ownerId" in publicSite.properties) &&
+    !("contactEmail" in publicSite.properties),
+    "public snapshot carries no owner id or raw contact fields");
+  const publish = doc.paths["/api/v1/portfolio/portfolios/{id}/publish"].post;
+  assert.ok(publish.responses["200"].content["application/json"]
+    .schema.properties.data.required.includes("unchanged"));
+
+  const board = doc.paths["/api/v1/jobs/board"].get;
+  assert.ok(board.parameters.some((x) => x.name === "minSalaryMinor"));
+  const boardJob = board.responses["200"].content["application/json"]
+    .schema.properties.data.properties.jobs.items;
+  assert.ok(!boardJob.required.includes("applicationCount"),
+    "public board carries no application counts");
+  const jobCreate = doc.paths["/api/v1/jobs/jobs"].post;
+  assert.deepEqual(
+    jobCreate.requestBody.content["application/json"].schema.required,
+    ["employerId", "title", "description", "category",
+     "employmentType", "skills", "applicationDeadline"]);
+  assert.ok("officeAddress" in
+    jobCreate.requestBody.content["application/json"].schema.properties,
+    "on-site fields are documented as rejected, not omitted");
+  const transitionJob = doc.paths["/api/v1/jobs/applications/{id}/transition"].post;
+  assert.match(
+    transitionJob.requestBody.content["application/json"].schema
+      .properties.to.description, /Pipeline:/);
+  const apply = doc.paths["/api/v1/jobs/jobs/{id}/applications"].post;
+  assert.ok("422" in apply.responses && "409" in apply.responses);
+
+  const offeringCreate = doc.paths["/api/v1/booking/offerings"].post;
+  assert.deepEqual(
+    offeringCreate.requestBody.content["application/json"].schema.required,
+    ["slug", "title", "durationMinutes"]);
+  assert.match(
+    offeringCreate.requestBody.content["application/json"].schema
+      .properties.currency.description, /never uppercased/,
+    "booking currency is exact-uppercase, unlike freelance/creator/jobs");
+  const book = doc.paths["/api/v1/booking/slots/{id}/book"].post;
+  assert.match(book.requestBody.description, /pending_payment/);
+  assert.ok(book.parameters.some((x) => x.name === "Idempotency-Key"));
+  const confirmPayment =
+    doc.paths["/api/v1/booking/bookings/{id}/confirm-payment"].post;
+  assert.ok("503" in confirmPayment.responses &&
+    "422" in confirmPayment.responses,
+    "unconfigured payment verifier is documented, not hidden");
+  const cancelBooking = doc.paths["/api/v1/booking/bookings/{id}/cancel"].post;
+  assert.match(cancelBooking.requestBody.description, /stays pending/,
+    "cancelled refund is pending, never claimed paid");
+
   assert.deepEqual(validateOpenApiDocument(doc), []);
 });
 
@@ -728,7 +832,7 @@ test("live wired openapi.json serves the same CORE overrides as docs/api", async
     const documented = Object.values(live.paths)
       .flatMap((item) => Object.values(item))
       .filter((op) => op["x-schema-status"] === "documented");
-    assert.equal(documented.length, 135);
+    assert.equal(documented.length, 197);
     const payout = live.paths["/api/v1/wallet/payouts"].post;
     assert.equal(payout["x-schema-status"], "documented");
     assert.deepEqual(

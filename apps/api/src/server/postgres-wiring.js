@@ -477,6 +477,10 @@ export async function createPostgresWiring({
         onKillSwitchChange: (record) => repo.setKillSwitchFlag(record),
         termsRegistry,
         onTermsAcceptance: (record) => repo.insertTermsAcceptance(record),
+        // Wave 26: admin register/effective writes every version
+        // row back in one transaction before success is reported;
+        // failure rolls the in-memory registry back (service).
+        onTermsVersionsChange: (versions) => repo.syncTermsVersions(versions),
       };
     }
     if (deps.tenantDeps?.repo) callerInjected.push("tenant");

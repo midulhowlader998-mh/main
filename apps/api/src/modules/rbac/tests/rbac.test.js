@@ -24,12 +24,12 @@ function seeded(over = {}) {
 }
 const code = (fn) => { try { fn(); } catch (e) { return e.code; } return null; };
 
-test("catalog/matrix invariants: 70 permissions, 9 roles, scope-pure, counted", () => {
-  assert.equal(PERMISSIONS.length, 70);
-  assert.equal(PLATFORM_PERMISSIONS.length, 24);
+test("catalog/matrix invariants: 71 permissions, 9 roles, scope-pure, counted", () => {
+  assert.equal(PERMISSIONS.length, 71);
+  assert.equal(PLATFORM_PERMISSIONS.length, 25);
   assert.equal(TENANT_PERMISSIONS.length, 46);
   assert.equal(ROLE_DEFINITIONS.length, 9);
-  assert.equal(ROLE_DEFINITIONS.reduce((n, r) => n + r.permissions.length, 0), 197);
+  assert.equal(ROLE_DEFINITIONS.reduce((n, r) => n + r.permissions.length, 0), 198);
   for (const r of ROLE_DEFINITIONS) {
     assert.ok(r.permissions.every((c) => c.startsWith(`${r.scope}.`)), r.code);
     assert.equal(new Set(r.permissions).size, r.permissions.length, r.code);
@@ -68,7 +68,9 @@ test("catalog/matrix invariants: 70 permissions, 9 roles, scope-pure, counted", 
   assert.ok(!byCode.tenant_member.includes("tenant.billing.sell"),
     "members buy, they do not set prices");
   for (const c of ["platform.wallet.operate", "platform.wallet.points",
-    "platform.payment.operate", "platform.billing.refund"]) {
+    "platform.payment.operate", "platform.billing.refund",
+    // Wave 26: terms publishing is super-admin only, never delegatable.
+    "platform.terms.manage"]) {
     assert.ok(!byCode.tenant_owner.includes(c), `${c} must stay out of tenant scope`);
     assert.ok(byCode.platform_super_admin.includes(c), c);
     assert.ok(!byCode.platform_ops.includes(c), `${c} is super-admin only in the matrix`);
@@ -97,19 +99,25 @@ test("catalog/matrix invariants: 70 permissions, 9 roles, scope-pure, counted", 
     "tenant.integration.manage",
     // Wave 11 money ops: platform-only, never custom-role delegatable.
     "platform.wallet.operate", "platform.wallet.points",
-    "platform.payment.operate", "platform.billing.refund"]) {
+    "platform.payment.operate", "platform.billing.refund",
+    "platform.terms.manage"]) {
     assert.equal(PERMISSIONS.find((x) => x.code === c).delegatable, false, c);
   }
 });
 
 test("migration seed equals the code matrix exactly (no drift)", () => {
-  const sql = readFileSync(new URL("../migrations/0001_rbac.sql", import.meta.url), "utf8");
+  // 0001 seed + later grant migrations (0004 terms.manage); 0001
+  // itself is never edited after apply (checksum drift).
+  const sql = ["0001_rbac.sql", "0004_rbac_terms_permission.sql"]
+    .map((f) => readFileSync(
+      new URL(`../migrations/${f}`, import.meta.url), "utf8"))
+    .join("\n");
   const seededPairs = [...sql.matchAll(/\('role_([a-z_]+)', '([a-z]+\.[a-z0-9_.]+)'\)/g)]
     .map((m) => `${m[1]}|${m[2]}`).sort();
   const codePairs = ROLE_DEFINITIONS
     .flatMap((r) => r.permissions.map((c) => `${r.code}|${c}`)).sort();
   assert.deepEqual(seededPairs, codePairs);
-  assert.equal(seededPairs.length, 197);
+  assert.equal(seededPairs.length, 198);
 });
 
 test("deny-by-default: no assignment, unknown permission, missing tenant", () => {

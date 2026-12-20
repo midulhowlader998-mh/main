@@ -29,7 +29,7 @@ const p = (code, description, opts = {}) => Object.freeze({
 });
 
 export const PERMISSIONS = Object.freeze([
-  // ---- platform scope (24) ----
+  // ---- platform scope (25) ----
   p("platform.tenant.read", "View tenants on the platform"),
   p("platform.tenant.review", "Review and activate tenants submitted for review"),
   p("platform.tenant.create", "Create / provision a tenant"),
@@ -59,6 +59,11 @@ export const PERMISSIONS = Object.freeze([
   p("platform.support.reply", "Reply to support tickets"),
   p("platform.system.configure", "Change platform system configuration", { sensitive: true, delegatable: false }),
   p("platform.kill_switch.toggle", "Toggle module kill-switches", { sensitive: true, delegatable: false }),
+  // Wave 26: publishing terms is a legal act, separable from general
+  // system configuration — its own sensitive, non-delegatable code.
+  // Only platform_super_admin holds it (via PLATFORM_PERMISSIONS);
+  // platform_ops deliberately does not.
+  p("platform.terms.manage", "Register and make effective platform terms versions", { sensitive: true, delegatable: false }),
   // ---- tenant scope (46) ----
   p("tenant.profile.read", "View the tenant profile / public site identity"),
   p("tenant.profile.update", "Update the tenant profile"),

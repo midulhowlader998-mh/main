@@ -90,10 +90,14 @@ test("pre-context lookups do NOT set tenant context", async () => {
     { match: "FROM tenant_tenants WHERE slug", rows: [tenantRow] },
     { match: "FROM tenant_memberships WHERE account_id", rows: [membershipRow] },
     { match: "FROM tenant_invites WHERE id", rows: [inviteRow] },
+    { match: "FROM tenant_invites WHERE account_id", rows: [inviteRow] },
   ]);
   assert.equal((await repo.findTenantBySlug("green-school"))?.id, "ten_1");
   assert.equal((await repo.listMembershipsForAccount("acc_1")).length, 1);
   assert.deepEqual(await repo.findInviteById("inv_1"), invite);
+  // Wave 26 "my invites": bound to the caller's own account id.
+  assert.deepEqual(await repo.listInvitesForAccount("acc_2"), [invite]);
+  assert.deepEqual(calls.at(-1)?.params, ["acc_2"]);
   assert.ok(!calls.some((c) => c.sql.includes("set_config")));
 });
 

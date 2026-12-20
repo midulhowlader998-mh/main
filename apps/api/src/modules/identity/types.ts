@@ -828,6 +828,10 @@ export interface TermsVersionRecord {
   contentVerified: boolean;
   placeholder: boolean;
   effectiveFrom: string | null;
+  /** Grace window end for a retired version; null/absent = none. */
+  acceptedUntil?: string | null;
+  registeredAt?: string;
+  retiredAt?: string | null;
 }
 
 export interface TermsAcceptanceRecord {
@@ -863,6 +867,36 @@ export interface TermsRegistryPort {
   }): TermsAcceptanceRecord;
   latestAcceptance(accountId: string): TermsAcceptanceRecord | null;
   hasAcceptedCurrent(accountId: string): boolean;
+  /**
+   * Admin surface (Wave 26). Optional in the port so read-only
+   * fakes stay valid; the wired registry implements all of it and
+   * the service refuses admin calls honestly when any is missing.
+   * registerVersion/makeEffective enforce SEC-36 in the registry:
+   * real versions need contentRef + hash, supplied content must
+   * verify, placeholders are immutable and never become real.
+   */
+  listVersions?(): TermsVersionRecord[];
+  registerVersion?(input: {
+    version: string;
+    contentRef?: string | null;
+    contentHash?: string | null;
+    content?: string | null;
+    effectiveFrom?: string | null;
+  }): TermsVersionRecord;
+  makeEffective?(version: string, options?: {
+    effectiveFrom?: string | null;
+    acceptPreviousUntil?: string | null;
+    content?: string | null;
+  }): TermsVersionRecord;
+  /** Snapshot/restore: admin rollback when durable write-back fails. */
+  snapshot?(): {
+    versions: TermsVersionRecord[];
+    acceptances: TermsAcceptanceRecord[];
+  };
+  restore?(snapshot: {
+    versions: TermsVersionRecord[];
+    acceptances: TermsAcceptanceRecord[];
+  }): unknown;
 }
 
 export interface IdentityDeps {
@@ -919,6 +953,18 @@ export interface IdentityDeps {
    */
   onTermsAcceptance?: (record: TermsAcceptanceRecord) => void | Promise<void>;
   onTermsAcceptanceError?: (error: unknown, record: TermsAcceptanceRecord) => void;
+  /**
+   * Durable write-back for terms VERSION rows (Wave 26): called
+   * with the full version list after an admin register/effective,
+   * before success is reported. Unlike acceptance appends this is
+   * fatal on failure — the registry rolls back in memory and the
+   * admin call fails, so a restart can never silently undo a
+   * publish that was reported done (kill-switch discipline).
+   * Database mode wires this to platform_terms_versions.
+   */
+  onTermsVersionsChange?: (
+    versions: TermsVersionRecord[],
+  ) => void | Promise<void>;
   /**
    * Key material (>=32 chars) encrypting MFA secrets at rest. Hosts
    * with durable storage MUST inject a stable value (outside the DB);

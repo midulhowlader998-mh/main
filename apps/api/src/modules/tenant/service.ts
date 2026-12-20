@@ -46,6 +46,19 @@ export interface TenantInviteView {
   createdAt: string;
 }
 
+/** One pending invite addressed to the caller ("my invites", Wave 26). */
+export interface MyTenantInviteView {
+  id: string;
+  tenantId: string;
+  tenantSlug: string;
+  tenantName: string;
+  tenantStatus: TenantStatus;
+  role: TenantRole;
+  status: "pending";
+  expiresAt: string;
+  createdAt: string;
+}
+
 export interface TenantView {
   id: string;
   slug: string;
@@ -74,6 +87,7 @@ export class TenantService {
   private readonly config: TenantConfig;
   private readonly planLimits: TenantDeps["planLimits"];
   private readonly accountExists: TenantDeps["accountExists"];
+  private readonly resolveInviteTarget: TenantDeps["resolveInviteTarget"];
   private readonly now: () => Date;
   private readonly newId: () => string;
   readonly killSwitch: KillSwitch;
@@ -91,6 +105,7 @@ export class TenantService {
     }
     this.planLimits = deps.planLimits;
     this.accountExists = deps.accountExists;
+    this.resolveInviteTarget = deps.resolveInviteTarget;
     this.now = deps.now ?? (() => new Date());
     this.newId = deps.newId ?? (() => randomUUID());
     this.killSwitch = deps.killSwitch ?? new KillSwitch({
@@ -525,6 +540,106 @@ export class TenantService {
     return (await this.repo.listInvites(tenantId))
       .filter((i) => i.status === "pending" && new Date(i.expiresAt) > now)
       .map((i) => this.inviteView(i));
+  }
+
+  /**
+   * Pending invites addressed to the caller, across all tenants
+   * (Wave 26). Bound to the authenticated account id only — there is
+   * no parameter that could name someone else, so another account's
+   * invites are unreachable, and invite ids never need to be handed
+   * around out of band. Expired, accepted, declined and revoked
+   * invites are excluded; invites from closed tenants are excluded
+   * (accept would refuse them anyway). Suspended tenants stay listed
+   * with their status, so the client can explain why accept waits.
+   */
+  async listMyInvites(accountId: string): Promise<MyTenantInviteView[]> {
+    if (typeof accountId !== "string" || accountId.trim().length === 0) {
+      throw new TenantError("TENANT_ACCESS_DENIED");
+    }
+    const now = this.now();
+    const mine = (await this.repo.listInvitesForAccount(accountId))
+      .filter((i) => i.accountId === accountId &&
+        i.status === "pending" && new Date(i.expiresAt) > now)
+      .sort((a, b) => a.expiresAt.localeCompare(b.expiresAt) ||
+        a.id.localeCompare(b.id))
+      .slice(0, 100);
+    const result: MyTenantInviteView[] = [];
+    for (const invite of mine) {
+      const tenant = await this.repo.findTenantById(invite.tenantId);
+      if (!tenant || tenant.status === "closed") continue;
+      result.push({
+        id: invite.id,
+        tenantId: tenant.id,
+        tenantSlug: tenant.slug,
+        tenantName: tenant.settings.displayName,
+        tenantStatus: tenant.status,
+        role: invite.role,
+        status: "pending",
+        expiresAt: invite.expiresAt,
+        createdAt: invite.createdAt,
+      });
+    }
+    return result;
+  }
+
+  /**
+   * Invite by exact email or handle (Wave 26) — the lookup IS the
+   * invite. There is deliberately no "does this account exist?"
+   * answer: the response is the same { inviteSent: true } whether
+   * the identifier matches an account, matches an existing member,
+   * matches nobody, or the tenant is at its member cap, and no
+   * account id, handle or invite id is ever returned. Only
+   * actor-side failures surface (not a member, no manage permission,
+   * role above the actor's rank, suspended tenant, malformed
+   * identifier shape, membership kill switch) because none of those
+   * depend on whether the target exists. Probing is additionally
+   * bounded by the server rate-limit bucket for this route.
+   * Without a host resolver this fails closed as unavailable rather
+   * than pretending an invite was sent.
+   */
+  async inviteByIdentifier(
+    tenantId: string,
+    actorAccountId: string,
+    identifierRaw: unknown,
+    roleRaw: unknown,
+  ): Promise<{ inviteSent: true }> {
+    this.killSwitch.assertEnabled("membership");
+    if (typeof identifierRaw !== "string") {
+      throw new TenantError("VALIDATION_ERROR", { field: "identifier" });
+    }
+    const trimmed = identifierRaw.trim().toLowerCase();
+    const value = trimmed.startsWith("@") && !trimmed.includes("@", 1)
+      ? trimmed.slice(1) : trimmed;
+    if (value.length === 0 || value.length > 254 || /[\s\u0000-\u001f\u007f]/.test(value)) {
+      throw new TenantError("VALIDATION_ERROR", { field: "identifier" });
+    }
+    const kind = value.includes("@") ? "email" as const : "handle" as const;
+    // Actor-side checks first, identical for every target: a caller
+    // who may not manage members learns nothing about the identifier.
+    const { tenant, membership: actor } = await this.requireMembership(tenantId, actorAccountId);
+    this.requirePermission(actor, "tenant:members:manage");
+    this.requireNotSuspended(tenant);
+    const role = this.assertRole(roleRaw);
+    if (ROLE_RANK[role] > ROLE_RANK[actor.role]) {
+      throw new TenantError("ESCALATION_BLOCKED", { role });
+    }
+    if (!this.resolveInviteTarget) {
+      throw new TenantError("MODULE_DISABLED", { reason: "invite-lookup-unavailable" });
+    }
+    const targetAccountId = await this.resolveInviteTarget({ kind, value });
+    if (targetAccountId) {
+      try {
+        await this.inviteMember(tenantId, actorAccountId, targetAccountId, role);
+      } catch (err) {
+        // Target-dependent outcomes stay invisible: already a member,
+        // account closed since resolution, or tenant at cap must look
+        // exactly like "no such account" from the outside.
+        const code = err instanceof TenantError ? err.code : "";
+        if (code !== "MEMBER_DUPLICATE" && code !== "MEMBER_NOT_FOUND" &&
+            code !== "QUOTA_EXCEEDED") throw err;
+      }
+    }
+    return { inviteSent: true };
   }
 
   /**

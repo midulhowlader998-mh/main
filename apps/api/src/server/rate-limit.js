@@ -20,7 +20,9 @@
  *    /api/v1/<module>/webhooks/<provider> — signature-verification CPU
  *    flood; keyed per provider so one gateway cannot exhaust another's
  *    bucket), slug (tenant create + slug/domain claim/rename/release
- *    and slug check/suggestions enumeration).
+ *    and slug check/suggestions enumeration), invite (Wave 26:
+ *    tenant invite creation incl. invite-by-email/handle — the
+ *    response is uniform, this bounds probing/spam volume).
  * Exceeding either answers 429 RATE_LIMITED with Retry-After and
  * RateLimit-Limit / -Remaining / -Reset headers.
  *
@@ -61,6 +63,8 @@ export const DEFAULT_RATE_LIMIT = Object.freeze({
   webhookMax: 300,
   slugWindowMs: 15 * 60_000,
   slugMax: 30,
+  inviteWindowMs: 15 * 60_000,
+  inviteMax: 30,
   trustProxy: false,
   maxKeys: 10_000,
 });
@@ -68,7 +72,7 @@ export const DEFAULT_RATE_LIMIT = Object.freeze({
 export function normalizeRateLimitConfig(input) {
   if (input === false) return Object.freeze({ ...DEFAULT_RATE_LIMIT, enabled: false });
   const config = { ...DEFAULT_RATE_LIMIT, ...(input ?? {}) };
-  for (const key of ["windowMs", "max", "authWindowMs", "authMax", "accountWindowMs", "accountMax", "ssoWindowMs", "ssoMax", "webhookWindowMs", "webhookMax", "slugWindowMs", "slugMax", "maxKeys"]) {
+  for (const key of ["windowMs", "max", "authWindowMs", "authMax", "accountWindowMs", "accountMax", "ssoWindowMs", "ssoMax", "webhookWindowMs", "webhookMax", "slugWindowMs", "slugMax", "inviteWindowMs", "inviteMax", "maxKeys"]) {
     if (!Number.isInteger(config[key]) || config[key] <= 0) {
       throw new TypeError(`rateLimit.${key} must be a positive integer: ${config[key]}`);
     }
@@ -209,6 +213,9 @@ export function strictRateLimitBucket(method, pathname) {
       // Per module+provider: a flooding gateway cannot starve another.
       return { bucket: "webhook", keySuffix: `:${webhook[1]}/${webhook[2]}` };
     }
+    if (/^\/api\/v1\/tenants\/[^/]+\/members(\/invite)?$/.test(pathname)) {
+      return { bucket: "invite", keySuffix: "" };
+    }
     if (pathname === "/api/v1/tenants" || // slug claim at tenant create
         pathname === "/api/v1/domains/slug" ||
         pathname === "/api/v1/domains/custom") {
@@ -233,6 +240,7 @@ export function strictBucketLimits(config, bucket) {
     sso: { max: config.ssoMax, windowMs: config.ssoWindowMs },
     webhook: { max: config.webhookMax, windowMs: config.webhookWindowMs },
     slug: { max: config.slugMax, windowMs: config.slugWindowMs },
+    invite: { max: config.inviteMax, windowMs: config.inviteWindowMs },
   }[bucket];
   if (!limits) throw new TypeError(`unknown strict rate-limit bucket: ${bucket}`);
   return limits;

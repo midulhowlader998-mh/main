@@ -1,6 +1,6 @@
 export { TenantError, type TenantErrorCode } from "./errors.ts";
 export { TenantService } from "./service.ts";
-export type { CreateTenantInput, TenantInviteView, TenantView } from "./service.ts";
+export type { CreateTenantInput, MyTenantInviteView, TenantInviteView, TenantView } from "./service.ts";
 export { InMemoryTenantRepository } from "./memory-repository.ts";
 export {
   PostgresTenantRepository,

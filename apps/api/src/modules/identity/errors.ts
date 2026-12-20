@@ -26,7 +26,12 @@ export type IdentityErrorCode =
   | "ACCOUNT_NOT_FOUND"
   | "ACCOUNT_CLOSED"
   | "MODULE_DISABLED"
-  | "PERMISSION_DENIED";
+  | "PERMISSION_DENIED"
+  // Terms admin (Wave 26): registry refusals keep their exact
+  // TERMS_* reason in details.reason; these codes carry the status.
+  | "TERMS_NOT_FOUND"
+  | "TERMS_CONFLICT"
+  | "TERMS_CONTENT_REJECTED";
 
 const CATALOG: Record<
   IdentityErrorCode,
@@ -154,6 +159,21 @@ const CATALOG: Record<
     status: 403,
     en: "You do not have permission for this action.",
     bn: "এই কাজের অনুমতি আপনার নেই।",
+  },
+  TERMS_NOT_FOUND: {
+    status: 404,
+    en: "That terms version is not registered.",
+    bn: "এই শর্তাবলির সংস্করণ নিবন্ধিত নয়।",
+  },
+  TERMS_CONFLICT: {
+    status: 409,
+    en: "That terms version change conflicts with the current registry state.",
+    bn: "শর্তাবলির এই পরিবর্তন বর্তমান অবস্থার সঙ্গে সাংঘর্ষিক।",
+  },
+  TERMS_CONTENT_REJECTED: {
+    status: 422,
+    en: "The terms content does not verify against its pinned hash.",
+    bn: "শর্তাবলির লেখা নির্ধারিত হ্যাশের সঙ্গে মেলেনি।",
   },
 };
 

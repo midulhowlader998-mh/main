@@ -184,7 +184,8 @@ export interface IdentityRoute {
   path: string;
   permission:
     | "public" | "authenticated"
-    | "platform.audit.read" | "platform.kill_switch.toggle";
+    | "platform.audit.read" | "platform.kill_switch.toggle"
+    | "platform.terms.manage";
   rateLimit: RateLimitPolicy;
   handler: (ctx: RouteContext) => Promise<RouteResult>;
 }
@@ -247,6 +248,20 @@ export const DEFAULT_IDENTITY_RATE_LIMITS: Readonly<Record<string, RateLimitPoli
     { key: "account", limit: 60, windowMs: MINUTE },
   ),
   "POST /api/v1/identity/terms/accept": policy(
+    { key: "ip", limit: 30, windowMs: HOUR },
+    { key: "account", limit: 20, windowMs: HOUR },
+  ),
+  // Terms admin (Wave 26): operator-only, tight buckets like the
+  // kill-switch toggle — publishing terms is rare and sensitive.
+  "GET /api/v1/identity/terms/versions": policy(
+    { key: "ip", limit: 60, windowMs: MINUTE },
+    { key: "account", limit: 60, windowMs: MINUTE },
+  ),
+  "POST /api/v1/identity/terms/versions": policy(
+    { key: "ip", limit: 30, windowMs: HOUR },
+    { key: "account", limit: 20, windowMs: HOUR },
+  ),
+  "POST /api/v1/identity/terms/versions/:version/effective": policy(
     { key: "ip", limit: 30, windowMs: HOUR },
     { key: "account", limit: 20, windowMs: HOUR },
   ),
@@ -1024,6 +1039,59 @@ export function identityRoutes(
       body: await service.acceptTerms(
         requireAccount(ctx), ctx.body.termsVersion ?? ctx.body.version),
     })),
+    // Terms admin (Wave 26): list/status is audit-readable;
+    // register/effective need platform.terms.manage. Handlers
+    // re-check ctx.platformPermissions (host-derived from RBAC,
+    // never the body), same discipline as kill-switch below. The
+    // service/registry enforce SEC-36: real versions only
+    // (contentRef + hash), content verified when supplied,
+    // placeholder immutable, hash mismatch refuses.
+    route("GET", "/api/v1/identity/terms/versions", "platform.audit.read",
+      async (ctx) => {
+        if (!(ctx.platformPermissions ?? []).includes("platform.audit.read")) {
+          throw new IdentityError("PERMISSION_DENIED", {
+            permission: "platform.audit.read",
+          });
+        }
+        return { status: 200, body: service.listTermsVersions() };
+      }),
+    route("POST", "/api/v1/identity/terms/versions", "platform.terms.manage",
+      async (ctx) => {
+        if (!(ctx.platformPermissions ?? []).includes("platform.terms.manage")) {
+          throw new IdentityError("PERMISSION_DENIED", {
+            permission: "platform.terms.manage",
+          });
+        }
+        requireAccount(ctx);
+        return {
+          status: 201,
+          body: await service.registerTermsVersion({
+            version: ctx.body.version,
+            contentRef: ctx.body.contentRef,
+            contentHash: ctx.body.contentHash,
+            content: ctx.body.content,
+            effectiveFrom: ctx.body.effectiveFrom,
+            placeholder: ctx.body.placeholder,
+          }),
+        };
+      }),
+    route("POST", "/api/v1/identity/terms/versions/:version/effective",
+      "platform.terms.manage", async (ctx) => {
+        if (!(ctx.platformPermissions ?? []).includes("platform.terms.manage")) {
+          throw new IdentityError("PERMISSION_DENIED", {
+            permission: "platform.terms.manage",
+          });
+        }
+        requireAccount(ctx);
+        return {
+          status: 200,
+          body: await service.makeTermsVersionEffective(ctx.params.version, {
+            content: ctx.body.content,
+            acceptPreviousUntil: ctx.body.acceptPreviousUntil,
+            effectiveFrom: ctx.body.effectiveFrom,
+          }),
+        };
+      }),
     // Kill switch (Wave 23): platform toggle, same gates as every
     // other module (GET platform.audit.read, POST
     // platform.kill_switch.toggle). The handler re-checks

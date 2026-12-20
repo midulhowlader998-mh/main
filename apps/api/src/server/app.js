@@ -592,6 +592,8 @@ export function configFromEnv(env = process.env) {
       webhookWindowMs: envInt(env, "RATE_LIMIT_WEBHOOK_WINDOW_MS", 60_000),
       slugMax: envInt(env, "RATE_LIMIT_SLUG_MAX", 30),
       slugWindowMs: envInt(env, "RATE_LIMIT_SLUG_WINDOW_MS", 15 * 60_000),
+      inviteMax: envInt(env, "RATE_LIMIT_INVITE_MAX", 30),
+      inviteWindowMs: envInt(env, "RATE_LIMIT_INVITE_WINDOW_MS", 15 * 60_000),
       // Only behind a proxy you control that overwrites X-Forwarded-For.
       trustProxy: envBool(env, "TRUST_PROXY", false),
     },

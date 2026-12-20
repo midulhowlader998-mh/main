@@ -35,6 +35,19 @@
  *    is the design shape; the applied migrations are identity
  *    0005 (tables) and 0006 (content hash / consent kind).
  *
+ * Wave 26: operator admin routes exist — GET
+ * /api/v1/identity/terms/versions (platform.audit.read),
+ * POST .../terms/versions and POST .../terms/versions/:version/
+ * effective (platform.terms.manage, super-admin only). Admin
+ * registration accepts real versions only (contentRef + hash,
+ * content verified when supplied); a placeholder can neither be
+ * created there nor edited into a real version. In database mode
+ * every admin change writes all version rows back in one
+ * transaction (retired before effective) before success is
+ * reported, rolling the registry back on failure; boot still
+ * never writes, so an empty table hydrates the default v1 in
+ * memory until the first admin change syncs it. No admin UI yet.
+ *
  * SEC-36 (Wave 25): placeholder consent is named as such on every
  * path — acceptance records carry consentKind
  * "placeholder-consent" (vs "terms-consent" for a real version),

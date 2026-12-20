@@ -239,6 +239,16 @@ export class PostgresTenantRepository implements TenantRepository {
       `SELECT ${INVITE_COLS} FROM tenant_invites WHERE id = $1`, [id]));
     return rows.length ? toInvite(rows[0]) : undefined;
   }
+  async listInvitesForAccount(accountId: string): Promise<TenantInvite[]> {
+    // Pre-context like findInviteById: the invitee is not a member of
+    // the inviting tenants yet, and the query is bound to the caller's
+    // own account id, so it can only ever return their own invites.
+    const { rows } = await this.plain((q) => q.query(
+      `SELECT ${INVITE_COLS} FROM tenant_invites WHERE account_id = $1 ` +
+        "ORDER BY expires_at, id",
+      [accountId]));
+    return rows.map(toInvite);
+  }
   async listInvites(tenantId: string): Promise<TenantInvite[]> {
     const { rows } = await this.scoped(tenantId, (q) => q.query(
       `SELECT ${INVITE_COLS} FROM tenant_invites WHERE tenant_id = $1 ` +

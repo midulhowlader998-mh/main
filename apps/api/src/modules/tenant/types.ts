@@ -183,6 +183,9 @@ export interface TenantRepository {
   updateInvite(invite: TenantInvite): Promise<void>;
   findInviteById(id: string): Promise<TenantInvite | undefined>;
   listInvites(tenantId: string): Promise<TenantInvite[]>;
+  /** Cross-tenant, invitee-scoped ("my invites"): only rows addressed
+   * to this exact account, like listMembershipsForAccount. */
+  listInvitesForAccount(accountId: string): Promise<TenantInvite[]>;
 }
 
 export interface TenantConfig {
@@ -227,6 +230,18 @@ export interface TenantDeps {
    * be accepted by an authenticated session for that exact account id.
    */
   accountExists?: (accountId: string) => Promise<boolean> | boolean;
+  /**
+   * Host-only identifier resolver for invite-by-email/handle (Wave 26).
+   * Returns the account id for an exact, already-normalized identifier,
+   * or undefined. The result NEVER reaches the caller: the invite
+   * endpoint answers one uniform shape whether the account exists,
+   * is already a member, or does not exist, so it cannot be used as
+   * an existence oracle. The host wires this to the identity module,
+   * which owns normalization and which accounts are invitable.
+   */
+  resolveInviteTarget?: (
+    identifier: { kind: "email" | "handle"; value: string },
+  ) => Promise<string | undefined> | string | undefined;
   now?: () => Date;
   newId?: () => string;
   /** Kill switch (Wave 22); host may inject a persisted one. */
