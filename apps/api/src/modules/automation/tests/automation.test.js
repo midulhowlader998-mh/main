@@ -223,17 +223,23 @@ test("cancel queued run; tenant isolation; trigger mismatch; event filter", asyn
 
 // ---- webhooks -----------------------------------------------------------
 test("webhook sign/verify: ok, tamper, stale, malformed", () => {
-  const { header, body } = signWebhook("s3cret", { a: 1 }, 1000);
-  assert.equal(verifyWebhook("s3cret", body, header, { nowSec: 1100 }).ok, true);
-  assert.equal(verifyWebhook("s3cret", '{"a":2}', header, { nowSec: 1100 }).reason, "mismatch");
-  assert.equal(verifyWebhook("s3cret", body, header, { nowSec: 2000 }).reason, "stale");
-  assert.equal(verifyWebhook("s3cret", body, "junk", { nowSec: 1000 }).reason, "malformed");
+  const { header, body } = signWebhook("test-only-webhook-secret-0123456789abcdef", { a: 1 }, 1000);
+  assert.equal(verifyWebhook("test-only-webhook-secret-0123456789abcdef", body, header, { nowSec: 1100 }).ok, true);
+  assert.equal(verifyWebhook("test-only-webhook-secret-0123456789abcdef", '{"a":2}', header, { nowSec: 1100 }).reason, "mismatch");
+  assert.equal(verifyWebhook("test-only-webhook-secret-0123456789abcdef", body, header, { nowSec: 2000 }).reason, "stale");
+  assert.equal(verifyWebhook("test-only-webhook-secret-0123456789abcdef", body, "junk", { nowSec: 1000 }).reason, "malformed");
+});
+test("SEC-26: empty/short webhook secret never signs or verifies", () => {
+  for (const weak of ["", "x", "x".repeat(31)]) {
+    assert.throws(() => signWebhook(weak, { a: 1 }, 1000), (e) => e.code === "WEAK_WEBHOOK_SECRET");
+    assert.equal(verifyWebhook(weak, "{}", "t=1000,v1=" + "0".repeat(64), { nowSec: 1000 }).reason, "weak_secret");
+  }
 });
 test("inbound webhook verifies, dedupes replay, rejects bad signature", async () => {
-  const s = svc({ secretResolver: async (ref) => (ref === "wh-secret-1" ? "topsecret" : null) });
+  const s = svc({ secretResolver: async (ref) => (ref === "wh-secret-1" ? "test-only-inbound-secret-0123456789abcdef" : null) });
   const wf = enabled(s, simpleDef({ trigger: { type: "webhook", config: { secretRef: "wh-secret-1" } } }));
   const body = JSON.stringify({ name: "Hook", amount: 7 });
-  const { header } = signWebhook("topsecret", body, Math.floor(s.clock().getTime() / 1000));
+  const { header } = signWebhook("test-only-inbound-secret-0123456789abcdef", body, Math.floor(s.clock().getTime() / 1000));
   const a = await s.receiveWebhook({ tenantId: T, workflowId: wf.id, rawBody: body, signatureHeader: header, eventId: "evt-1" });
   const b = await s.receiveWebhook({ tenantId: T, workflowId: wf.id, rawBody: body, signatureHeader: header, eventId: "evt-1" });
   assert.equal(b.deduplicated, true); assert.equal(a.run.id, b.run.id);
@@ -243,18 +249,18 @@ test("inbound webhook verifies, dedupes replay, rejects bad signature", async ()
 });
 test("outbound send_webhook is engine-signed; no transport = no_handler", async () => {
   let delivered = null;
-  const s = svc({ secretResolver: async () => "outsecret",
+  const s = svc({ secretResolver: async () => "test-only-outbound-secret-0123456789abcde",
     handlers: { send_webhook: async (payload) => { delivered = payload; return { status: 200 }; } } });
   const wf = enabled(s, simpleDef({ steps: [
     { id: "hook", action: "send_webhook", config: { url: "https://hooks.example.com/x",
       secretRef: "out-1", payload: { total: "{{trigger.amount}}" } } }] }));
   const { run } = s.triggerRun({ tenantId: T, workflowId: wf.id, payload: { amount: 99 } });
   assert.equal((await s.executeRun(T, run.id)).status, "succeeded");
-  const verdict = verifyWebhook("outsecret", delivered.body,
+  const verdict = verifyWebhook("test-only-outbound-secret-0123456789abcde", delivered.body,
     delivered.headers["x-automation-signature"], { nowSec: Math.floor(s.clock().getTime() / 1000) });
   assert.equal(verdict.ok, true);
   assert.equal(JSON.parse(delivered.body).data.total, 99);
-  assert.ok(!JSON.stringify(delivered).includes("outsecret"));
+  assert.ok(!JSON.stringify(delivered).includes("test-only-outbound-secret-0123456789abcde"));
 });
 
 // ---- marketplace --------------------------------------------------------
@@ -355,7 +361,9 @@ test("onError goto, version conflict, template-injected SSRF, oversize output", 
   const r2 = s.triggerRun({ tenantId: T, workflowId: wf2.id,
     payload: { url: "https://127.0.0.1/admin" } }).run;
   const done2 = await s.executeRun(T, r2.id);
-  assert.equal(done2.status, "failed"); assert.equal(done2.steps[0].errorCode, "URL_INVALID");
+  // SEC-21: schema url validation now refuses the private host at
+  // config-check time (CONFIG_INVALID) before the engine's own guard.
+  assert.equal(done2.status, "failed"); assert.equal(done2.steps[0].errorCode, "CONFIG_INVALID");
 
   const wf3 = enabled(s, simpleDef({ steps: [
     { id: "make", action: "create_record", config: { collection: "leads", fields: {} } }] }));

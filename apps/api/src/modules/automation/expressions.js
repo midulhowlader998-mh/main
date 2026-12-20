@@ -7,14 +7,23 @@ const TEMPLATE_RE = /\{\{\s*([^{}]+?)\s*\}\}/g;
 const PATH_RE = /^(trigger|vars|steps\.[a-z][a-z0-9_-]{0,63}\.output)(\.[a-zA-Z0-9_]+)*$/;
 const BLOCKED = new Set(["__proto__","constructor","prototype"]);
 
-export function templatePaths(value, out = []) {
+// SEC-22: recursion depth cap — a deeply nested config/trigger value
+// must fail as a validation error, not stack-overflow the process.
+export const MAX_TEMPLATE_DEPTH = 32;
+
+export function templatePaths(value, out = [], depth = 0) {
+  if (depth > MAX_TEMPLATE_DEPTH)
+    throw new AutomationError("TEMPLATE_TOO_DEEP", `value nested deeper than ${MAX_TEMPLATE_DEPTH}`);
   if (typeof value === "string") for (const m of value.matchAll(TEMPLATE_RE)) out.push(m[1].trim());
-  else if (Array.isArray(value)) value.forEach((v) => templatePaths(v, out));
-  else if (isPlainObject(value)) Object.values(value).forEach((v) => templatePaths(v, out));
+  else if (Array.isArray(value)) value.forEach((v) => templatePaths(v, out, depth + 1));
+  else if (isPlainObject(value)) Object.values(value).forEach((v) => templatePaths(v, out, depth + 1));
   return out;
 }
 export function validateTemplates(value, path, stepIds, errors) {
-  for (const p of templatePaths(value)) {
+  let paths;
+  try { paths = templatePaths(value); }
+  catch { errors.push(`${path}: nested deeper than ${MAX_TEMPLATE_DEPTH}`); return; }
+  for (const p of paths) {
     if (!PATH_RE.test(p) || p.split(".").some((s) => BLOCKED.has(s))) {
       errors.push(`${path}: invalid template {{${p}}} (allowed: trigger.*, vars.*, steps.<id>.output.*)`); continue;
     }
@@ -33,7 +42,9 @@ export function resolvePath(path, ctx) {
   return cur;
 }
 /** Whole-string template preserves type; embedded templates stringify primitives. */
-export function resolveTemplates(value, ctx) {
+export function resolveTemplates(value, ctx, depth = 0) {
+  if (depth > MAX_TEMPLATE_DEPTH)
+    throw new AutomationError("TEMPLATE_TOO_DEEP", `value nested deeper than ${MAX_TEMPLATE_DEPTH}`);
   if (typeof value === "string") {
     const whole = value.match(/^\{\{\s*([^{}]+?)\s*\}\}$/);
     if (whole) return structuredClone(resolvePath(whole[1].trim(), ctx) ?? null);
@@ -44,8 +55,8 @@ export function resolveTemplates(value, ctx) {
       return String(v).slice(0, 2000);
     });
   }
-  if (Array.isArray(value)) return value.map((v) => resolveTemplates(v, ctx));
-  if (isPlainObject(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, resolveTemplates(v, ctx)]));
+  if (Array.isArray(value)) return value.map((v) => resolveTemplates(v, ctx, depth + 1));
+  if (isPlainObject(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, resolveTemplates(v, ctx, depth + 1)]));
   return value;
 }
 

@@ -10,8 +10,15 @@
  *     amount + currency exactly match the payment intent.
  *  3. No registered gateway (no merchant account) => GATEWAY_UNAVAILABLE.
  *     Honest failure, no fake success, no invented endpoints.
- *  4. Idempotency key on every money write; webhook events deduped by
- *     (gateway, eventId) so replays never double-credit or double-invoice.
+ *  4. Idempotency key on every money write, scoped tenant+principal+
+ *     operation (SEC-17): another actor in the same tenant reusing a key
+ *     gets their own record — never someone else's replay, never a
+ *     conflict oracle. The principal is the acting account, except for
+ *     ops-on-resource work (renew/refund) where it is the resource, so a
+ *     retry by a different operator still dedupes instead of double-
+ *     charging/refunding; those paths are permission-gated before the
+ *     claim, so the replay is only ever shown to an authorized caller.
+ *     Webhook events deduped by (gateway, eventId).
  *  5. Refunds go to the original payment method only (the gateway port
  *     has no destination input) and never exceed the captured amount.
  *  6. Split parts always sum exactly to the total (largest-remainder).
@@ -91,6 +98,11 @@ export class BillingService {
   private readonly store: BillingStore;
   private readonly config: BillingServiceConfig;
   private lock: Promise<unknown> = Promise.resolve();
+  // SEC-29: process-local claims for operations whose external call
+  // runs unlocked (webhook event/intent). Crash-safe because the
+  // gateway/ledger calls carry idempotency keys and a retry after
+  // restart re-claims cleanly.
+  private inFlight = new Set<string>();
 
   constructor(config: BillingServiceConfig, store: BillingStore = new InMemoryBillingStore()) {
     this.config = config;
@@ -126,13 +138,31 @@ export class BillingService {
     return actor.permissions.includes(permission);
   }
 
-  private claimOperation<T extends { id: string }>(
-    tenantId: string,
+  /**
+   * SEC-17 scope key: tenant + principal + operation + key, JSON-encoded
+   * so no component can forge another scope with separator characters.
+   * Operation comes from the payload's own `op`, so claim and record can
+   * never disagree about it.
+   */
+  private operationScopeKey(
+    actor: ActorContext,
+    principal: string,
     idempotencyKey: string,
-    payload: unknown,
+    payload: { op: string },
+  ): string {
+    return JSON.stringify([actor.tenantId, principal, payload.op, idempotencyKey]);
+  }
+
+  private claimOperation<T extends { id: string }>(
+    actor: ActorContext,
+    principal: string,
+    idempotencyKey: string,
+    payload: { op: string },
     lookup: (recordId: string) => T | undefined,
   ): T | null {
-    const existing = this.store.operationIndex.get(`${tenantId}:${idempotencyKey}`);
+    const existing = this.store.operationIndex.get(
+      this.operationScopeKey(actor, principal, idempotencyKey, payload),
+    );
     if (!existing) return null;
     if (existing.payloadHash !== payloadHash(payload)) {
       throw new BillingError("IDEMPOTENCY_CONFLICT", { idempotencyKey });
@@ -140,11 +170,25 @@ export class BillingService {
     return lookup(existing.recordId) ?? null;
   }
 
-  private recordOperation(tenantId: string, idempotencyKey: string, payload: unknown, recordId: string): void {
-    this.store.operationIndex.set(`${tenantId}:${idempotencyKey}`, {
+  private recordOperation(
+    actor: ActorContext,
+    principal: string,
+    idempotencyKey: string,
+    payload: { op: string },
+    recordId: string,
+  ): void {
+    this.store.operationIndex.set(this.operationScopeKey(actor, principal, idempotencyKey, payload), {
       payloadHash: payloadHash(payload),
       recordId,
     });
+  }
+
+  /** Scoped key handed to the gateway, so two actors sharing a raw key
+   *  never collide at the provider either. */
+  private gatewayIdempotencyKey(actor: ActorContext, principal: string, op: string, key: string): string {
+    return createHash("sha256")
+      .update(JSON.stringify([actor.tenantId, principal, op, key]))
+      .digest("hex");
   }
 
   // -- prices ------------------------------------------------------------------
@@ -273,7 +317,7 @@ export class BillingService {
       subscriptionId: input.subscriptionId ?? null,
     };
     return this.withLock(async () => {
-      const replay = this.claimOperation(actor.tenantId, key, payload, (id) =>
+      const replay = this.claimOperation(actor, `account:${actor.accountId}`, key, payload, (id) =>
         this.store.checkouts.get(id),
       );
       if (replay) return replay;
@@ -305,12 +349,13 @@ export class BillingService {
         updatedAt: this.nowIso(),
       };
       this.store.checkouts.set(checkout.id, checkout);
-      this.recordOperation(actor.tenantId, key, payload, checkout.id);
+      this.recordOperation(actor, `account:${actor.accountId}`, key, payload, checkout.id);
       return checkout;
     });
   }
 
-  private openCheckoutForBuyer(actor: ActorContext, checkoutId: string): CheckoutSession {
+  /** Existence + ownership only (no status): the pre-replay check. */
+  private checkoutForBuyer(actor: ActorContext, checkoutId: string): CheckoutSession {
     const checkout = this.store.checkouts.get(checkoutId);
     if (
       !checkout ||
@@ -319,6 +364,11 @@ export class BillingService {
     ) {
       throw new BillingError("CHECKOUT_INVALID", { reason: "checkout_not_found" });
     }
+    return checkout;
+  }
+
+  private openCheckoutForBuyer(actor: ActorContext, checkoutId: string): CheckoutSession {
+    const checkout = this.checkoutForBuyer(actor, checkoutId);
     if (checkout.status === "open" && this.nowIso() > checkout.expiresAt) {
       checkout.status = "expired";
       checkout.updatedAt = this.nowIso();
@@ -344,11 +394,24 @@ export class BillingService {
     const key = requireIdempotencyKey(input.idempotencyKey);
     const gatewayId = assertId(input.gatewayId, "gatewayId");
     const payload = { op: "payment.create", checkoutSessionId: input.checkoutSessionId, gatewayId };
-    return this.withLock(async () => {
-      const replay = this.claimOperation(actor.tenantId, key, payload, (id) =>
+    // SEC-29 claim -> call -> settle: state is claimed under the
+    // lock, the gateway call happens UNLOCKED (a slow gateway must
+    // not stall every tenant's money operations), and the result is
+    // settled under the lock. The intent + operation record exist
+    // before the call, so a concurrent retry replays the claimed
+    // intent instead of creating a second charge; the gateway also
+    // receives a scoped idempotency key.
+    const claimed = await this.withLock(async () => {
+      // Ownership before replay (SEC-17): the checkout must be the
+      // actor's (or ops) before any stored intent is shown back. The
+      // principal is the buyer, so an ops-created intent still dedupes
+      // for the buyer's own retry with the same key.
+      const owned = this.checkoutForBuyer(actor, input.checkoutSessionId);
+      const principal = `account:${owned.buyerAccountId}`;
+      const replay = this.claimOperation(actor, principal, key, payload, (id) =>
         this.store.paymentIntents.get(id),
       );
-      if (replay) return replay;
+      if (replay) return { replay };
       const checkout = this.openCheckoutForBuyer(actor, input.checkoutSessionId);
       const gateway = this.config.gateways[gatewayId];
       if (!gateway) {
@@ -370,23 +433,33 @@ export class BillingService {
         updatedAt: this.nowIso(),
       };
       this.store.paymentIntents.set(intent.id, intent);
-      this.recordOperation(actor.tenantId, key, payload, intent.id);
-      try {
-        const created = await gateway.createPayment({
-          amountMinor: intent.amountMinor,
-          currency: intent.currency,
-          idempotencyKey: key,
-          metadata: { checkoutSessionId: checkout.id, tenantId: actor.tenantId },
-        });
-        intent.gatewayRef = created.gatewayRef;
-        intent.status = "processing";
-        intent.updatedAt = this.nowIso();
-        return { ...intent, redirectUrl: created.redirectUrl, clientSecret: created.clientSecret };
-      } catch {
-        intent.status = "failed";
-        intent.updatedAt = this.nowIso();
-        throw new BillingError("GATEWAY_UNAVAILABLE", { gatewayId, paymentIntentId: intent.id });
-      }
+      this.recordOperation(actor, principal, key, payload, intent.id);
+      return { intent, gateway, checkout, principal };
+    });
+    if (claimed.replay) return claimed.replay;
+    const { intent, gateway, checkout, principal } = claimed;
+    let created;
+    try {
+      created = await gateway.createPayment({
+        amountMinor: intent.amountMinor,
+        currency: intent.currency,
+        idempotencyKey: this.gatewayIdempotencyKey(actor, principal, payload.op, key),
+        metadata: { checkoutSessionId: checkout.id, tenantId: actor.tenantId },
+      });
+    } catch {
+      await this.withLock(async () => {
+        if (intent.status === "requires_payment") {
+          intent.status = "failed";
+          intent.updatedAt = this.nowIso();
+        }
+      });
+      throw new BillingError("GATEWAY_UNAVAILABLE", { gatewayId, paymentIntentId: intent.id });
+    }
+    return this.withLock(async () => {
+      intent.gatewayRef = created.gatewayRef;
+      if (intent.status === "requires_payment") intent.status = "processing";
+      intent.updatedAt = this.nowIso();
+      return { ...intent, redirectUrl: created.redirectUrl, clientSecret: created.clientSecret };
     });
   }
 
@@ -456,14 +529,20 @@ export class BillingService {
     } catch {
       throw new BillingError("WEBHOOK_SIGNATURE_INVALID", { gatewayId });
     }
-    return this.withLock(async () => {
+    // SEC-29 claim -> ledger (unlocked) -> settle. The claim marks
+    // this event AND this intent in-flight, so a concurrent duplicate
+    // delivery (same or different event id) cannot double-record the
+    // ledger or double-issue the invoice while the first is settling.
+    const eventClaim = `event:${gatewayId}:${event.eventId}`;
+    const claimed = await this.withLock(async () => {
       const already = this.store.webhookEvents.find(
         (e) => e.gatewayId === gatewayId && e.eventId === event.eventId && e.status === "processed",
       );
       const intent = [...this.store.paymentIntents.values()].find(
         (p) => p.gatewayId === gatewayId && p.gatewayRef === event.gatewayRef,
       );
-      if (already) {
+      if (already || this.inFlight.has(eventClaim) ||
+          (intent && this.inFlight.has(`intent:${intent.id}`))) {
         this.store.webhookEvents.push({
           id: this.newId("whe"),
           gatewayId,
@@ -473,7 +552,7 @@ export class BillingService {
           status: "duplicate",
           receivedAt: this.nowIso(),
         });
-        return { status: "duplicate" as const, paymentIntentId: intent?.id ?? null, invoiceId: null };
+        return { done: { status: "duplicate" as const, paymentIntentId: intent?.id ?? null, invoiceId: null } };
       }
       if (!intent) {
         this.recordWebhook(gatewayId, event, "unknown_payment");
@@ -481,67 +560,85 @@ export class BillingService {
       }
       if (event.amountMinor !== intent.amountMinor || event.currency !== intent.currency) {
         this.recordWebhook(gatewayId, event, "amount_mismatch");
+        // SEC-28: never return the expected amount/currency — a
+        // caller probing amounts must not learn the right answer.
         throw new BillingError("PAYMENT_AMOUNT_MISMATCH", {
-          expectedMinor: intent.amountMinor,
-          receivedMinor: event.amountMinor,
-          expectedCurrency: intent.currency,
-          receivedCurrency: event.currency,
+          paymentIntentId: intent.id,
         });
       }
       if (intent.status === "succeeded" && event.type === "payment.succeeded") {
         this.recordWebhook(gatewayId, event, "duplicate");
-        return { status: "duplicate" as const, paymentIntentId: intent.id, invoiceId: null };
+        return { done: { status: "duplicate" as const, paymentIntentId: intent.id, invoiceId: null } };
       }
-
-      let invoiceId: string | null = null;
-      if (event.type === "payment.succeeded") {
-        const checkout = this.store.checkouts.get(intent.checkoutSessionId);
-        if (!checkout) throw new BillingError("CHECKOUT_INVALID", { reason: "checkout_missing" });
-        // Ledger first: if recording fails, nothing is marked succeeded and
-        // the gateway's retry can complete the flow (no fake paid state).
-        if (this.config.ledger) {
-          await this.config.ledger.recordPayment({
-            tenantId: intent.tenantId,
-            amountMinor: intent.amountMinor,
-            currency: intent.currency,
-            reference: checkout.id,
-            idempotencyKey: `webhook:${gatewayId}:${event.eventId}`,
-          });
-        }
-        intent.status = "succeeded";
-        intent.updatedAt = this.nowIso();
-        checkout.status = "completed";
-        checkout.updatedAt = this.nowIso();
-        const price = this.store.prices.get(checkout.priceId);
-        const invoice = this.issuePaidInvoice({
-          tenantId: intent.tenantId,
-          accountId: checkout.buyerAccountId,
-          subscriptionId: checkout.subscriptionId,
-          checkout,
-          paymentIntentId: intent.id,
-          productRef: price?.productRef ?? checkout.priceId,
-        });
-        invoiceId = invoice.id;
-        if (checkout.subscriptionId) {
-          const sub = this.store.subscriptions.get(checkout.subscriptionId);
-          if (sub && (sub.status === "incomplete" || sub.status === "past_due")) {
-            const interval = price?.interval ?? "month";
-            sub.status = "active";
-            sub.currentPeriodStart = this.nowIso();
-            sub.currentPeriodEnd = addInterval(this.now(), interval).toISOString();
-            sub.failedRenewals = 0;
-            sub.updatedAt = this.nowIso();
-          }
-        }
-      } else if (event.type === "payment.failed") {
+      if (event.type === "payment.failed") {
         if (intent.status !== "succeeded") {
           intent.status = "failed";
           intent.updatedAt = this.nowIso();
         }
         // Checkout stays open until expiry so the buyer can retry payment.
+        this.recordWebhook(gatewayId, event, "processed");
+        return { done: { status: "processed" as const, paymentIntentId: intent.id, invoiceId: null } };
+      }
+      const checkout = this.store.checkouts.get(intent.checkoutSessionId);
+      if (!checkout) throw new BillingError("CHECKOUT_INVALID", { reason: "checkout_missing" });
+      this.inFlight.add(eventClaim);
+      this.inFlight.add(`intent:${intent.id}`);
+      return { intent, checkout };
+    });
+    if (claimed.done) return claimed.done;
+    const { intent, checkout } = claimed;
+    try {
+      // Ledger first, unlocked (SEC-29): if recording fails, nothing
+      // is marked succeeded and the gateway's retry can complete the
+      // flow (no fake paid state). The ledger key is per-event, so a
+      // retry after a crash here is idempotent at the ledger too.
+      if (this.config.ledger) {
+        await this.config.ledger.recordPayment({
+          tenantId: intent.tenantId,
+          amountMinor: intent.amountMinor,
+          currency: intent.currency,
+          reference: checkout.id,
+          idempotencyKey: `webhook:${gatewayId}:${event.eventId}`,
+        });
+      }
+    } catch (err) {
+      this.inFlight.delete(eventClaim);
+      this.inFlight.delete(`intent:${intent.id}`);
+      throw err;
+    }
+    return this.withLock(async () => {
+      this.inFlight.delete(eventClaim);
+      this.inFlight.delete(`intent:${intent.id}`);
+      if (intent.status === "succeeded") {
+        this.recordWebhook(gatewayId, event, "duplicate");
+        return { status: "duplicate" as const, paymentIntentId: intent.id, invoiceId: null };
+      }
+      intent.status = "succeeded";
+      intent.updatedAt = this.nowIso();
+      checkout.status = "completed";
+      checkout.updatedAt = this.nowIso();
+      const price = this.store.prices.get(checkout.priceId);
+      const invoice = this.issuePaidInvoice({
+        tenantId: intent.tenantId,
+        accountId: checkout.buyerAccountId,
+        subscriptionId: checkout.subscriptionId,
+        checkout,
+        paymentIntentId: intent.id,
+        productRef: price?.productRef ?? checkout.priceId,
+      });
+      if (checkout.subscriptionId) {
+        const sub = this.store.subscriptions.get(checkout.subscriptionId);
+        if (sub && (sub.status === "incomplete" || sub.status === "past_due")) {
+          const interval = price?.interval ?? "month";
+          sub.status = "active";
+          sub.currentPeriodStart = this.nowIso();
+          sub.currentPeriodEnd = addInterval(this.now(), interval).toISOString();
+          sub.failedRenewals = 0;
+          sub.updatedAt = this.nowIso();
+        }
       }
       this.recordWebhook(gatewayId, event, "processed");
-      return { status: "processed" as const, paymentIntentId: intent.id, invoiceId };
+      return { status: "processed" as const, paymentIntentId: intent.id, invoiceId: invoice.id };
     });
   }
 
@@ -581,7 +678,7 @@ export class BillingService {
     const key = requireIdempotencyKey(input.idempotencyKey);
     const payload = { op: "subscription.create", accountId: actor.accountId, priceId: input.priceId };
     return this.withLock(async () => {
-      const replay = this.claimOperation(actor.tenantId, key, payload, (id) =>
+      const replay = this.claimOperation(actor, `account:${actor.accountId}`, key, payload, (id) =>
         this.store.subscriptions.get(id),
       );
       if (replay) return replay;
@@ -624,7 +721,7 @@ export class BillingService {
         updatedAt: this.nowIso(),
       };
       this.store.subscriptions.set(sub.id, sub);
-      this.recordOperation(actor.tenantId, key, payload, sub.id);
+      this.recordOperation(actor, `account:${actor.accountId}`, key, payload, sub.id);
       return sub;
     });
   }
@@ -680,8 +777,11 @@ export class BillingService {
     if (!this.has(actor, BILLING_PERMISSIONS.ops)) throw new BillingError("FORBIDDEN");
     const key = requireIdempotencyKey(input.idempotencyKey);
     const payload = { op: "subscription.renew", subscriptionId, paymentSucceeded: input.paymentSucceeded };
+    // Ops-on-resource: principal is the subscription, so any operator's
+    // retry with the same key dedupes (ops permission checked above).
+    const principal = `resource:subscription:${subscriptionId}`;
     return this.withLock(async () => {
-      const replay = this.claimOperation(actor.tenantId, key, payload, (id) =>
+      const replay = this.claimOperation(actor, principal, key, payload, (id) =>
         this.store.subscriptions.get(id),
       );
       if (replay) return replay;
@@ -693,7 +793,7 @@ export class BillingService {
         sub.status = "cancelled";
         sub.cancelAtPeriodEnd = false;
         sub.updatedAt = this.nowIso();
-        this.recordOperation(actor.tenantId, key, payload, sub.id);
+        this.recordOperation(actor, principal, key, payload, sub.id);
         return sub;
       }
       const price = this.store.prices.get(sub.priceId);
@@ -737,7 +837,7 @@ export class BillingService {
         sub.status = sub.failedRenewals >= maxFailed ? "expired" : "past_due";
         sub.updatedAt = this.nowIso();
       }
-      this.recordOperation(actor.tenantId, key, payload, sub.id);
+      this.recordOperation(actor, principal, key, payload, sub.id);
       return sub;
     });
   }
@@ -893,11 +993,17 @@ export class BillingService {
     const reason = assertId(input.reason, "reason");
     const key = requireIdempotencyKey(input.idempotencyKey);
     const payload = { op: "refund.create", paymentIntentId: input.paymentIntentId, amountMinor, reason };
-    return this.withLock(async () => {
-      const replay = this.claimOperation(actor.tenantId, key, payload, (id) =>
+    // Ops-on-resource principal (see renew): cross-operator retry dedupes.
+    const principal = `resource:payment-intent:${input.paymentIntentId}`;
+    // SEC-29 claim -> gateway (unlocked) -> settle. Pending refunds
+    // count against the captured amount at claim time, so two
+    // concurrent refunds cannot both pass the cap while their
+    // gateway calls are in flight.
+    const claimed = await this.withLock(async () => {
+      const replay = this.claimOperation(actor, principal, key, payload, (id) =>
         this.store.refunds.get(id),
       );
-      if (replay) return replay;
+      if (replay) return { replay };
       const intent = this.store.paymentIntents.get(input.paymentIntentId);
       if (!intent || intent.tenantId !== actor.tenantId) {
         throw new BillingError("PAYMENT_NOT_FOUND", { paymentIntentId: input.paymentIntentId });
@@ -906,7 +1012,8 @@ export class BillingService {
         throw new BillingError("REFUND_NOT_ALLOWED", { status: intent.status });
       }
       const alreadyRefunded = [...this.store.refunds.values()]
-        .filter((r) => r.paymentIntentId === intent.id && r.status === "succeeded")
+        .filter((r) => r.paymentIntentId === intent.id &&
+          (r.status === "succeeded" || r.status === "pending"))
         .reduce((sum, r) => sum + r.amountMinor, 0);
       if (alreadyRefunded + amountMinor > intent.amountMinor) {
         throw new BillingError("REFUND_NOT_ALLOWED", {
@@ -938,25 +1045,39 @@ export class BillingService {
         updatedAt: this.nowIso(),
       };
       this.store.refunds.set(refund.id, refund);
-      this.recordOperation(actor.tenantId, key, payload, refund.id);
-      try {
-        const result = await gateway.refund({
-          gatewayRef: intent.gatewayRef,
-          amountMinor,
-          currency: intent.currency,
-          idempotencyKey: key,
-        });
-        refund.status = "succeeded";
-        refund.gatewayRefundRef = result.gatewayRefundRef;
-        if (invoice) {
-          invoice.amountRefundedMinor += amountMinor;
-          invoice.updatedAt = this.nowIso();
+      this.recordOperation(actor, principal, key, payload, refund.id);
+      return { refund, gateway, intent, invoice };
+    });
+    if (claimed.replay) return claimed.replay;
+    const { refund, gateway, intent, invoice } = claimed;
+    let result = null;
+    let failure = null;
+    try {
+      result = await gateway.refund({
+        gatewayRef: intent.gatewayRef as string,
+        amountMinor,
+        currency: intent.currency,
+        idempotencyKey: this.gatewayIdempotencyKey(actor, principal, payload.op, key),
+      });
+    } catch (err) {
+      failure = err;
+    }
+    return this.withLock(async () => {
+      if (refund.status === "pending") {
+        if (result) {
+          refund.status = "succeeded";
+          refund.gatewayRefundRef = result.gatewayRefundRef;
+          if (invoice) {
+            invoice.amountRefundedMinor += amountMinor;
+            invoice.updatedAt = this.nowIso();
+          }
+        } else {
+          refund.status = "failed";
+          refund.failureReason = failure instanceof Error
+            ? failure.message : "gateway_refund_failed";
         }
-      } catch (err) {
-        refund.status = "failed";
-        refund.failureReason = err instanceof Error ? err.message : "gateway_refund_failed";
+        refund.updatedAt = this.nowIso();
       }
-      refund.updatedAt = this.nowIso();
       return refund;
     });
   }
@@ -984,7 +1105,7 @@ export class BillingService {
     const key = requireIdempotencyKey(input.idempotencyKey);
     const payload = { op: "split.record", orderRef, totalMinor, currency, shares: input.shares };
     return this.withLock(async () => {
-      const replay = this.claimOperation(actor.tenantId, key, payload, (id) =>
+      const replay = this.claimOperation(actor, `account:${actor.accountId}`, key, payload, (id) =>
         this.store.splits.get(id),
       );
       if (replay) return replay;
@@ -999,7 +1120,7 @@ export class BillingService {
         createdAt: this.nowIso(),
       };
       this.store.splits.set(record.id, record);
-      this.recordOperation(actor.tenantId, key, payload, record.id);
+      this.recordOperation(actor, `account:${actor.accountId}`, key, payload, record.id);
       return record;
     });
   }

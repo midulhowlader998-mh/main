@@ -25,7 +25,7 @@ export interface BillingStore {
   refunds: Map<string, Refund>;
   splits: Map<string, SplitRecord>;
   webhookEvents: WebhookEventRecord[];
-  /** tenant-scoped idempotency key -> { payloadHash, recordId } */
+  /** SEC-17 scope JSON [tenant, principal, op, key] -> { payloadHash, recordId } */
   operationIndex: Map<string, { payloadHash: string; recordId: string }>;
   /** tenantId -> last invoice sequence number */
   invoiceSequences: Map<string, number>;

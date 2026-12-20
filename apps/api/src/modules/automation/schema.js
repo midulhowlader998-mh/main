@@ -1,6 +1,11 @@
 // Declarative config-schema validation. Config is data only: a schema can
 // never declare a code/script/function field, so no definition can smuggle
 // executable content into a workflow.
+// SEC-21/22: `url` fields are https + public-host only, and user
+// `pattern`s run on the linear-time NFA in shared/safe-regex.js —
+// never `new RegExp`, so a catastrophic pattern cannot pin the process.
+import { compileSafeRegex } from "../../shared/safe-regex.js";
+import { isSafeHttpsUrl } from "../../shared/url-safety.js";
 export const FIELD_TYPES = Object.freeze(["string","number","integer","boolean","enum","array","object","url","secret_ref","any"]);
 const FORBIDDEN_KEYS = new Set(["__proto__","constructor","prototype","script","code","eval","function","shell","command","handler","module","require","import"]);
 export const isPlainObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
@@ -34,7 +39,10 @@ export function validateFieldDefs(fields, path = "fields") {
     if (!/^[a-z][a-zA-Z0-9_]{0,63}$/.test(name)) errors.push(`${path}.${name}: invalid field name`);
     if (!isPlainObject(f) || !FIELD_TYPES.includes(f.type)) { errors.push(`${path}.${name}: type must be one of ${FIELD_TYPES.join("|")}`); continue; }
     if (f.type === "enum" && (!Array.isArray(f.values) || !f.values.length)) errors.push(`${path}.${name}: enum needs non-empty values`);
-    if (f.pattern) { try { new RegExp(f.pattern); } catch { errors.push(`${path}.${name}: invalid pattern`); } }
+    if (f.pattern !== undefined) {
+      try { compileSafeRegex(f.pattern); }
+      catch (err) { errors.push(`${path}.${name}: invalid pattern (${err.message})`); }
+    }
   }
   return errors;
 }
@@ -53,10 +61,16 @@ export function validateConfig(fields, config, path = "config") {
       case "string": case "url": case "secret_ref": {
         if (typeof v !== "string" || !v.length) { errors.push(`${p} must be a non-empty string`); break; }
         if (f.maxLength && v.length > f.maxLength) errors.push(`${p} exceeds maxLength ${f.maxLength}`);
-        if (f.pattern && !(new RegExp(f.pattern)).test(v)) errors.push(`${p} does not match required pattern`);
+        if (f.pattern !== undefined) {
+          let matched = false;
+          try { matched = compileSafeRegex(f.pattern).test(v); }
+          catch (err) { errors.push(`${p}: invalid pattern (${err.message})`); matched = true; }
+          if (!matched) errors.push(`${p} does not match required pattern`);
+        }
         if (f.type === "secret_ref" && !/^[a-zA-Z0-9][a-zA-Z0-9._-]{2,127}$/.test(v))
           errors.push(`${p} must be a secret reference id, never a secret value`);
-        if (f.type === "url") { try { new URL(v); } catch { errors.push(`${p} must be a valid URL`); } }
+        if (f.type === "url" && !isSafeHttpsUrl(v))
+          errors.push(`${p} must be a public https URL (no credentials, no private/internal host)`);
         break;
       }
       case "number": case "integer": {

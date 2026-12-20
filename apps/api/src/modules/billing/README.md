@@ -57,8 +57,15 @@ test double (real HMAC, fake money) and must never ship.
   not hold it), `billing:ops` (refunds, renewal outcomes, corrections).
   Tenant + owner isolation: other tenants'/buyers' records return
   not-found (IDOR). Kill-switch via `enabled: false`.
-- Idempotency key required on every money write; same key + same payload
-  replays, same key + different payload conflicts.
+- Idempotency key required on every money write, scoped
+  tenant+principal+operation (SEC-17, Wave 14): same scope + same
+  payload replays, same scope + different payload conflicts; another
+  actor in the tenant reusing a key gets their own record, never a
+  replay or conflict oracle. Principal is the acting account, except
+  ops-on-resource renew/refund where it is the resource (permission-
+  gated before the claim), so a different operator's retry dedupes
+  instead of double-charging/refunding. Gateway calls receive a
+  SHA-256 of the scope, never the raw client key.
 
 ## HTTP contract
 
@@ -69,15 +76,29 @@ gateway signature, not a user session — the shared server layer must
 pass the **raw body** and signature header through untouched. Errors:
 `{ error: { code, message: {bn, en} }, requestId }`.
 
+Wired (Wave 11 Dev1, `server/money-wiring.js`): all 12 routes mounted
+with dotted RBAC gates — `tenant.billing.read/write/sell`, webhook
+`public:signature-verified` (raw body passed through), refunds
+`platform.billing.refund` only. Default gateways `{}` (honest
+`GATEWAY_UNAVAILABLE`); host injects `billingDeps.gateways`/`ledger`.
+
 ## Persistence
 
 `InMemoryBillingStore` is real working storage for local dev/tests, not
 production persistence. `migrations/0001_billing.sql` is the PostgreSQL
 schema (tenant_id + RLS, processed-webhook uniqueness, idempotency
-uniques, subtotal+tax=total and refund≤paid checks). Implementing the
-Postgres store (one DB transaction per money movement incl. the wallet
-ledger write, ADR-008) is the next step when the shared DB layer lands;
-service rules must not change.
+uniques, subtotal+tax=total and refund≤paid checks), with 0002 FORCE RLS
+(webhook events deny-all for the app role) and 0003 SEC-17 scope.
+`postgres-store.ts` (`PostgresBillingStore`, Wave 15 Dev1) is the durable
+layer beside the synchronous service over the `packages/db` adapter:
+`hydrate(tenantId)` loads a tenant snapshot (operation index rebuilt,
+invoice sequence derived from issued numbers), write methods persist
+prices/checkouts/intents/subscriptions/invoices/refunds/splits inside
+`withTenant`, and webhook events run on the service-role connection
+only. It is **not** yet wired into the live service (one DB transaction
+per money movement incl. the wallet ledger write, ADR-008, is
+host/coordinator work) and has not run against a live PostgreSQL —
+tests use a recording fake pool (`tests/postgres-store.test.ts`, 7 tests).
 
 Known limits, stated plainly: renewal charging itself (calling the
 gateway on schedule) is a worker outside this module — `renewSubscription`

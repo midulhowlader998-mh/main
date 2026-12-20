@@ -8,6 +8,7 @@ export { BillingService, BILLING_PERMISSIONS, MAX_TRIAL_DAYS, addInterval } from
 export { createBillingRouter, billingRoutes } from "./routes.ts";
 export type { BillingHttpRequest, BillingHttpResponse, BillingRoute } from "./routes.ts";
 export { InMemoryBillingStore } from "./store.ts";
+export { PostgresBillingStore, createPostgresBillingStore, billingScopeKey, invoiceSequenceOf } from "./postgres-store.ts";
 export type { BillingStore } from "./store.ts";
 export { computeSplit, computeTax } from "./money.ts";
 export type { SplitPart, SplitShare, TaxBreakdown } from "./money.ts";

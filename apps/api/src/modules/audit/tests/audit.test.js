@@ -26,7 +26,7 @@ test("append: seq, genesis prevHash, hash chain links, frozen entry", () => {
   assert.ok(Object.isFrozen(a) && Object.isFrozen(a.metadata));
   assert.deepEqual(s.verify("tenant-a"), {
     valid: true, tenantId: "tenant-a", checked: 2, headSeq: 2, headHash: b.hash,
-    anchor: null, truncationChecked: false, errors: [],
+    anchor: null, truncationChecked: false, keyed: false, errors: [],
   });
 });
 
@@ -142,7 +142,7 @@ test("context.ip is fingerprinted, never stored raw; requestId kept", () => {
   assert.match(entry.context.ipHash, /^[0-9a-f]{64}$/);
   assert.equal(entry.context.requestId, "req-1");
   assert.ok(!JSON.stringify(entry).includes("203.0.113.7"));
-  const keyed = svc({ ipHashKey: "test-key" });
+  const keyed = svc({ ipHashKey: "test-only-ip-hash-key-0123456789abcdef" });
   assert.notEqual(keyed.append(ev({ context: { ip: "203.0.113.7" } })).entry.context.ipHash, entry.context.ipHash);
 });
 

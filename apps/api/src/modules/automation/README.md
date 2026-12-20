@@ -104,3 +104,15 @@ are the parent app's job. Nothing here claims a live scheduler, mailer, or
 payment gateway.
 
 Run: `node --test tests/*.test.js`
+
+## PostgreSQL adapter (Wave 16)
+
+`postgres-store.js` exports `PostgresAutomationStore` over the `packages/db` adapter port,
+persisting tenant-scoped workflows/templates/installs/runs+steps (idempotent run creation), quota usage/limits, audit and current kill-switch flags (history is not stored in the existing schema). `hydrate()` loads a snapshot at boot into the existing
+synchronous service; the write methods persist each record in the exact
+shapes the service produces. Honest scope: this is the durable layer
+beside the in-memory service, not yet a drop-in database-backed service —
+wiring every mutation through to these writes (and the service/BYPASSRLS
+connection for hydrate) is host/coordinator work. Tests
+(`tests/postgres-store.test.js`) run the real `packages/db` adapter over a
+recording fake pool; no live PostgreSQL has been exercised.

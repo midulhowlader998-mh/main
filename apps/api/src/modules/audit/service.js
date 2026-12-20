@@ -1,5 +1,6 @@
 import { fail } from "./errors.js";
-import { CHAIN_VERSION, entryHash, ipFingerprint } from "./hash.js";
+import { CHAIN_VERSION, KEYED_CHAIN_VERSION, entryHash, ipFingerprint } from "./hash.js";
+import { secretWeakness } from "../../shared/secret-policy.js";
 import { KillSwitch } from "./kill-switch.js";
 import { redact } from "./redaction.js";
 import { AuditStore } from "./store.js";
@@ -31,9 +32,18 @@ export class AuditService {
     maxBackfillDays = 90,
     maxExport = 10_000,
     ipHashKey = null,
+    chainKey = null,
   } = {}) {
     if (!(retentionDays >= minRetentionDays)) fail("VALIDATION", "retentionDays must be at least minRetentionDays");
-    Object.assign(this, { store, killSwitch, now, retentionDays, minRetentionDays, maxBackfillDays, maxExport, ipHashKey });
+    // SEC-23/34: a configured chain key must be strong; a weak one is
+    // worse than none because it looks like protection.
+    if (chainKey !== null && secretWeakness(chainKey)) {
+      fail("VALIDATION", `chainKey is weak (${secretWeakness(chainKey)}); use at least 32 random characters held outside the database`);
+    }
+    if (ipHashKey !== null && secretWeakness(ipHashKey)) {
+      fail("VALIDATION", `ipHashKey is weak (${secretWeakness(ipHashKey)}); use at least 32 random characters`);
+    }
+    Object.assign(this, { store, killSwitch, now, retentionDays, minRetentionDays, maxBackfillDays, maxExport, ipHashKey, chainKey });
     this.lastRecordedMs = new Map(); // per tenant, keeps recordedAt monotonic
   }
 
@@ -46,7 +56,7 @@ export class AuditService {
     const changes = v.changes === null ? { value: null, redactions: [] } : redact(v.changes, "changes");
     const redactions = [...meta.redactions, ...changes.redactions];
     const body = {
-      version: CHAIN_VERSION,
+      version: this.chainKey ? KEYED_CHAIN_VERSION : CHAIN_VERSION,
       tenantId: v.tenantId,
       actorId: v.actorId, actorType: v.actorType,
       action: v.action, resourceType: v.resourceType, resourceId: v.resourceId,
@@ -84,7 +94,7 @@ export class AuditService {
       recordedAt: new Date(recordedMs).toISOString(),
       prevHash: head.hash,
     };
-    entry.hash = entryHash(entry);
+    entry.hash = entryHash(entry, this.chainKey);
     return { status: "appended", entry: this.store.append(entry), redactions };
   }
 
@@ -152,6 +162,7 @@ export class AuditService {
     assertTenantId(tenantId);
     return verifyChain(this.store.list(tenantId), {
       tenantId, anchor: this.store.head(tenantId).anchor, expectedHeadHash, expectedCount,
+      chainKey: this.chainKey,
     });
   }
 

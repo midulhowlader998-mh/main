@@ -16,7 +16,7 @@ import { entryHash, genesisHash, HASH_RE } from "./hash.js";
  * `anchor` is the retention anchor ({ throughSeq, throughHash }) when the
  * oldest entries were purged; verification then starts from that link.
  */
-export function verifyChain(entries, { tenantId, anchor = null, expectedHeadHash = null, expectedCount = null } = {}) {
+export function verifyChain(entries, { tenantId, anchor = null, expectedHeadHash = null, expectedCount = null, chainKey = null } = {}) {
   const errors = [];
   let prevHash = anchor?.throughHash ?? genesisHash(tenantId);
   let expectedSeq = (anchor?.throughSeq ?? 0) + 1;
@@ -34,7 +34,9 @@ export function verifyChain(entries, { tenantId, anchor = null, expectedHeadHash
       errors.push({ seq: e.seq ?? null, code: "PREV_HASH_MISMATCH", message: `seq ${e.seq} prevHash does not match previous entry hash` });
     if (typeof e.hash !== "string" || !HASH_RE.test(e.hash))
       errors.push({ seq: e.seq ?? null, code: "MALFORMED_HASH", message: `seq ${e.seq} hash is not sha256 hex` });
-    else if (entryHash(e) !== e.hash)
+    else if (e.version >= 2 && !chainKey)
+      errors.push({ seq: e.seq, code: "CHAIN_KEY_REQUIRED", message: `seq ${e.seq} is a keyed (v2) entry; verification requires the chain key` });
+    else if (entryHash(e, e.version >= 2 ? chainKey : null) !== e.hash)
       errors.push({ seq: e.seq, code: "HASH_MISMATCH", message: `seq ${e.seq} content does not match its hash (modified after append)` });
     // Advance along the *stored* links so one tampered entry reports its
     // own errors without cascading false errors onto every later entry.
@@ -56,6 +58,9 @@ export function verifyChain(entries, { tenantId, anchor = null, expectedHeadHash
     headSeq, headHash,
     anchor: anchor ? { ...anchor } : null,
     truncationChecked: expectedHeadHash !== null || expectedCount !== null,
+    // Honest strength label: keyed entries were verified against the
+    // host key; unkeyed-only chains prove consistency, not origin.
+    keyed: entries.some((e) => e?.version >= 2),
     errors,
   };
 }

@@ -104,6 +104,34 @@ export class AuditStore {
    * Hashes are NOT trusted here — run verify() after loading; that is how
    * tampering in the source is caught.
    */
+  /** Whole-store snapshot for host write-through diff/rollback. */
+  snapshot() {
+    const out = {};
+    for (const [tenantId, b] of this.#tenants) {
+      out[tenantId] = structuredClone({
+        entries: b.entries, anchor: b.anchor, legalHold: b.legalHold,
+      });
+    }
+    return out;
+  }
+
+  /** Replace all buckets from snapshot() (rollback; idempotency rebuilt). */
+  restoreSnapshot(snapshot) {
+    this.#tenants = new Map();
+    for (const [tenantId, b] of Object.entries(snapshot ?? {})) {
+      const bucket = {
+        entries: (b.entries ?? []).map((e) => frozenClone(e)),
+        anchor: b.anchor ? { ...b.anchor } : null,
+        idempotency: new Map(),
+        legalHold: b.legalHold ? { ...b.legalHold } : null,
+      };
+      for (const e of bucket.entries) {
+        if (e.idempotencyKey) bucket.idempotency.set(e.idempotencyKey, e);
+      }
+      this.#tenants.set(tenantId, bucket);
+    }
+  }
+
   load(tenantId, entries, anchor = null) {
     const b = this.#bucket(tenantId, true);
     if (b.entries.length || b.anchor) fail("VALIDATION", `tenant ${tenantId} already has audit entries; load requires an empty tenant`);
