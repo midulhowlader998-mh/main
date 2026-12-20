@@ -2,14 +2,18 @@ import { randomUUID } from "node:crypto";
 import { IdentityError } from "./errors.ts";
 import { InMemoryIdentityMailQueue } from "./memory-repository.ts";
 import {
+  decryptMfaSecret,
   DUMMY_PASSWORD_HASH,
+  encryptMfaSecret,
   hashPassword,
   hashToken,
   newBackupCode,
   newOpaqueToken,
+  newTotpSecret,
   normalizeBackupCode,
   tokenHashEquals,
   verifyPassword,
+  verifyTotp,
 } from "./secrets.ts";
 import {
   DEFAULT_IDENTITY_CONFIG,
@@ -23,6 +27,7 @@ import {
   type IdentityDeps,
   type IdentityMailJob,
   type LoginEvent,
+  type MfaCredential,
   type IdentityMailQueue,
   type PrivateProfile,
   type PublicProfile,
@@ -159,6 +164,7 @@ export class IdentityService {
   private readonly onLoginEvent: IdentityDeps["onLoginEvent"];
   private readonly onLoginEventError: IdentityDeps["onLoginEventError"];
   private readonly closureBlockers: IdentityDeps["closureBlockers"];
+  private readonly mfaEncryptionKey: string;
   private readonly now: () => Date;
   private readonly newId: () => string;
 
@@ -173,6 +179,13 @@ export class IdentityService {
     this.onLoginEvent = deps.onLoginEvent;
     this.onLoginEventError = deps.onLoginEventError;
     this.closureBlockers = deps.closureBlockers;
+    if (deps.mfaEncryptionKey !== undefined &&
+        (typeof deps.mfaEncryptionKey !== "string" || deps.mfaEncryptionKey.length < 32)) {
+      throw new TypeError("mfaEncryptionKey must be at least 32 characters");
+    }
+    // Ephemeral fallback: enrollments die with the process rather than
+    // ever resting in plaintext (see IdentityDeps.mfaEncryptionKey).
+    this.mfaEncryptionKey = deps.mfaEncryptionKey ?? newOpaqueToken();
     this.now = deps.now ?? (() => new Date());
     this.newId = deps.newId ?? (() => randomUUID());
   }
@@ -795,6 +808,8 @@ export class IdentityService {
       createdAt: this.iso(now),
       expiresAt: this.iso(new Date(now.getTime() + ttlMs)),
       revokedAt: undefined,
+      lastActivityAt: this.iso(now),
+      stepUpVerifiedAt: this.iso(now),
     };
     await this.repo.insertSession(session);
 
@@ -846,7 +861,10 @@ export class IdentityService {
    */
   async authenticate(
     sessionToken: string,
-  ): Promise<{ accountId: string; sessionId: string; expiresAt: string }> {
+  ): Promise<{
+    accountId: string; sessionId: string; expiresAt: string;
+    stepUpVerifiedAt: string | null;
+  }> {
     if (typeof sessionToken !== "string" || sessionToken.length === 0) {
       throw new IdentityError("SESSION_REVOKED");
     }
@@ -856,7 +874,26 @@ export class IdentityService {
     }
     const account = await this.requireAccount(session.accountId);
     if (account.status === "closed") throw new IdentityError("ACCOUNT_CLOSED");
-    return { accountId: account.id, sessionId: session.id, expiresAt: session.expiresAt };
+    // Idle timeout (SEC-30): absolute expiry is not enough — a session
+    // untouched for sessionIdleTimeoutMs is revoked on next use.
+    const now = this.now();
+    const lastActivity = Date.parse(session.lastActivityAt ?? session.createdAt);
+    if (Number.isFinite(lastActivity) &&
+        now.getTime() - lastActivity > this.config.sessionIdleTimeoutMs) {
+      session.revokedAt = this.iso(now);
+      await this.repo.updateSession(session);
+      throw new IdentityError("SESSION_REVOKED");
+    }
+    // Stamp activity at most once a minute (one write per minute per
+    // active session, not one per request).
+    if (!Number.isFinite(lastActivity) || now.getTime() - lastActivity >= 60_000) {
+      session.lastActivityAt = this.iso(now);
+      await this.repo.updateSession(session);
+    }
+    return {
+      accountId: account.id, sessionId: session.id, expiresAt: session.expiresAt,
+      stepUpVerifiedAt: session.stepUpVerifiedAt ?? null,
+    };
   }
 
   async listSessions(accountId: string): Promise<SessionView[]> {
@@ -942,6 +979,184 @@ export class IdentityService {
     await this.revokeAllSessions(fresh.id);
     await this.repo.revokeAllTrustedDevices(fresh.id, nowIso);
     return { accountId: fresh.id };
+  }
+
+  // ---- MFA (TOTP) + step-up (SEC-30 / SEC-03) --------------------------
+  // Enrollment: password proof -> pending secret (shown once) -> first
+  // correct code activates. Step-up: exactly one of password / TOTP /
+  // backup code re-proves identity and stamps THIS session; money
+  // operations read that stamp from the host-bound actor context.
+
+  private async verifyAccountPassword(
+    account: Account, passwordRaw: unknown,
+  ): Promise<void> {
+    const password = typeof passwordRaw === "string" ? passwordRaw : "";
+    if (!(await verifyPassword(password, account.passwordHash))) {
+      throw new IdentityError("AUTH_INVALID");
+    }
+  }
+
+  async getMfaStatus(accountId: string): Promise<{
+    enabled: boolean; pending: boolean; confirmedAt: string | null;
+  }> {
+    await this.requireAccount(accountId);
+    const credential = await this.repo.findMfaCredential(accountId);
+    return {
+      enabled: credential?.status === "active",
+      pending: credential?.status === "pending",
+      confirmedAt: credential?.confirmedAt ?? null,
+    };
+  }
+
+  async beginMfaEnrollment(
+    accountId: string, passwordRaw: unknown,
+  ): Promise<{ secret: string; otpauthUri: string; status: "pending" }> {
+    const account = await this.requireAccount(accountId);
+    await this.verifyAccountPassword(account, passwordRaw);
+    const existing = await this.repo.findMfaCredential(accountId);
+    if (existing?.status === "active") {
+      throw new IdentityError("VALIDATION_ERROR", { field: "mfa", reason: "already_enabled" });
+    }
+    const secret = newTotpSecret();
+    const nowIso = this.iso(this.now());
+    await this.repo.upsertMfaCredential({
+      accountId,
+      secretCiphertext: encryptMfaSecret(secret, this.mfaEncryptionKey, accountId),
+      status: "pending", lastUsedStep: null, failedAttempts: 0,
+      lockedUntil: undefined, createdAt: nowIso, confirmedAt: undefined,
+      updatedAt: nowIso,
+    });
+    const label = encodeURIComponent(`MAIN:${account.handle}`);
+    return {
+      secret, status: "pending",
+      otpauthUri: `otpauth://totp/${label}?secret=${secret}&issuer=MAIN` +
+        "&algorithm=SHA1&digits=6&period=30",
+    };
+  }
+
+  /** Verify a TOTP code against a credential; counts/locks failures. */
+  private async checkTotp(
+    credential: MfaCredential, codeRaw: unknown,
+  ): Promise<boolean> {
+    const now = this.now();
+    if (credential.lockedUntil && new Date(credential.lockedUntil) > now) {
+      throw new IdentityError("LOGIN_LOCKED");
+    }
+    const secret = decryptMfaSecret(
+      credential.secretCiphertext, this.mfaEncryptionKey, credential.accountId);
+    const step = secret
+      ? verifyTotp(secret, codeRaw, now.getTime(), credential.lastUsedStep)
+      : null;
+    if (step === null) {
+      credential.failedAttempts += 1;
+      if (credential.failedAttempts >= this.config.mfaMaxFailedAttempts) {
+        credential.failedAttempts = 0;
+        credential.lockedUntil =
+          this.iso(new Date(now.getTime() + this.config.mfaLockoutMs));
+      }
+      credential.updatedAt = this.iso(now);
+      await this.repo.upsertMfaCredential(credential);
+      return false;
+    }
+    credential.lastUsedStep = step;
+    credential.failedAttempts = 0;
+    credential.lockedUntil = undefined;
+    credential.updatedAt = this.iso(now);
+    await this.repo.upsertMfaCredential(credential);
+    return true;
+  }
+
+  async confirmMfaEnrollment(
+    accountId: string, codeRaw: unknown, sessionId?: string,
+  ): Promise<{ enabled: true }> {
+    await this.requireAccount(accountId);
+    const credential = await this.repo.findMfaCredential(accountId);
+    if (!credential || credential.status !== "pending") {
+      throw new IdentityError("MFA_REQUIRED", { reason: "no_pending_enrollment" });
+    }
+    if (!(await this.checkTotp(credential, codeRaw))) {
+      throw new IdentityError("AUTH_INVALID");
+    }
+    credential.status = "active";
+    credential.confirmedAt = this.iso(this.now());
+    credential.updatedAt = credential.confirmedAt;
+    await this.repo.upsertMfaCredential(credential);
+    if (sessionId) await this.stampStepUp(accountId, sessionId);
+    return { enabled: true };
+  }
+
+  async disableMfa(
+    accountId: string, passwordRaw: unknown, codeRaw?: unknown,
+  ): Promise<{ enabled: false }> {
+    const account = await this.requireAccount(accountId);
+    await this.verifyAccountPassword(account, passwordRaw);
+    const credential = await this.repo.findMfaCredential(accountId);
+    if (!credential) return { enabled: false };
+    if (credential.status === "active") {
+      // Turning MFA off needs the second factor too (TOTP or backup
+      // code), so a stolen password alone cannot strip it.
+      const totpOk = codeRaw !== undefined &&
+        await this.checkTotp(credential, codeRaw).catch(() => false);
+      if (!totpOk) {
+        try {
+          await this.consumeBackupCode(accountId, codeRaw);
+        } catch {
+          throw new IdentityError("MFA_REQUIRED");
+        }
+      }
+    }
+    await this.repo.deleteMfaCredential(accountId);
+    return { enabled: false };
+  }
+
+  private async stampStepUp(accountId: string, sessionId: string): Promise<string> {
+    const sessions = await this.repo.listSessions(accountId);
+    const session = sessions.find((s) => s.id === sessionId);
+    if (!session || session.revokedAt !== undefined ||
+        new Date(session.expiresAt) <= this.now()) {
+      throw new IdentityError("SESSION_REVOKED");
+    }
+    const nowIso = this.iso(this.now());
+    session.stepUpVerifiedAt = nowIso;
+    session.lastActivityAt = nowIso;
+    await this.repo.updateSession(session);
+    return nowIso;
+  }
+
+  /**
+   * Re-prove identity for sensitive operations (SEC-03 payout etc.).
+   * Exactly one proof: current password, a TOTP code (MFA must be
+   * active), or a single-use backup code. Success stamps the session;
+   * the stamp — never a client claim — is what money routes trust.
+   */
+  async stepUp(
+    accountId: string, sessionId: string,
+    proof: { password?: unknown; totpCode?: unknown; backupCode?: unknown },
+  ): Promise<{ stepUpVerifiedAt: string; method: "password" | "totp" | "backup_code" }> {
+    const account = await this.requireAccount(accountId);
+    const provided = (["password", "totpCode", "backupCode"] as const)
+      .filter((k) => proof?.[k] !== undefined);
+    if (provided.length !== 1) {
+      throw new IdentityError("VALIDATION_ERROR", { field: "proof" });
+    }
+    let method: "password" | "totp" | "backup_code";
+    if (provided[0] === "password") {
+      await this.verifyAccountPassword(account, proof.password);
+      method = "password";
+    } else if (provided[0] === "totpCode") {
+      const credential = await this.repo.findMfaCredential(accountId);
+      if (!credential || credential.status !== "active") {
+        throw new IdentityError("MFA_REQUIRED", { reason: "mfa_not_enabled" });
+      }
+      if (!(await this.checkTotp(credential, proof.totpCode))) {
+        throw new IdentityError("AUTH_INVALID");
+      }
+      method = "totp";
+    } else {
+      await this.consumeBackupCode(accountId, proof.backupCode);
+      method = "backup_code";
+    }
+    return { stepUpVerifiedAt: await this.stampStepUp(accountId, sessionId), method };
   }
 
   /** Step-up required: issuing backup codes needs the current password. */
@@ -1140,6 +1355,7 @@ export class IdentityService {
     const sessions = await this.listSessions(accountId);
     return {
       exportedAt: this.iso(this.now()),
+      mfa: await this.getMfaStatus(accountId),
       profile,
       contacts: contacts.map((c) => ({ kind: c.kind, value: c.value, verified: c.verified })),
       sessions,
@@ -1164,6 +1380,7 @@ export class IdentityService {
     await this.revokeAllSessions(accountId);
     // No trusted device survives closure (login design 7.1).
     await this.repo.revokeAllTrustedDevices(accountId, nowIso);
+    await this.repo.deleteMfaCredential(accountId);
     return { closed: true };
   }
 }

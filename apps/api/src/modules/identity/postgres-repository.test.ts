@@ -498,3 +498,132 @@ test("insertTrustedDevice: token_hash unique violation maps to IDENTITY_DUPLICAT
   assert.equal(calls.at(-1)!.sql, "ROLLBACK");
   assert.ok(!calls.some((c) => c.sql.includes("OFFSET")));
 });
+
+// ---- sessions: placeholder / column reconciliation (Wave21 Dev4) ----
+// SESSION_COLS grew tenant_id + last_rotated_at (session design
+// 2.2/2.7, migration 0003) while the INSERT kept seven placeholders:
+// packages/db only counts $n against params, so the fake pool stayed
+// green and a real server would have rejected every session insert
+// (9 columns, 7 expressions). These tests pin columns == placeholders
+// == params, in order, for insert and update alike.
+
+const boundSession = {
+  id: "ses_1", accountId: "acc_1", tokenHash: "e".repeat(64),
+  deviceLabel: "phone", createdAt: NOW,
+  expiresAt: "2027-01-19T00:00:00.000Z", revokedAt: undefined,
+  tenantId: "tenant_1", lastRotatedAt: "2026-12-20T01:00:00.000Z",
+  lastActivityAt: "2026-12-20T02:00:00.000Z",
+  stepUpVerifiedAt: "2026-12-20T02:00:00.000Z",
+};
+
+function assertInsertReconciled(call: { sql: string; params: unknown[] }) {
+  const cols = call.sql.match(/INSERT INTO identity_sessions \(([^)]*)\)/)![1]
+    .split(",").map((c) => c.trim());
+  const values = call.sql.match(/VALUES \(([^)]*)\)/)![1]
+    .split(",").map((v) => v.trim());
+  assert.deepEqual(cols, ["id", "account_id", "token_hash", "device_label",
+    "created_at", "expires_at", "revoked_at", "tenant_id", "last_rotated_at",
+    "last_activity_at", "step_up_verified_at"]);
+  assert.deepEqual(values,
+    ["$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "$10", "$11"]);
+  assert.equal(call.params.length, cols.length);
+}
+
+test("insertSession/updateSession: 11 columns, 11 placeholders, 11 params in order", async () => {
+  const { repo, calls, queue } = fakeRepo([
+    { match: "INSERT INTO identity_sessions" },
+    { match: "INSERT INTO identity_sessions" },
+  ]);
+  await repo.insertSession(boundSession as any);
+  await repo.updateSession(boundSession as any);
+  assert.equal(queue.length, 0);
+  for (const call of calls) {
+    assertInsertReconciled(call);
+    assert.deepEqual(call.params,
+      ["ses_1", "acc_1", "e".repeat(64), "phone", NOW,
+       "2027-01-19T00:00:00.000Z", null, "tenant_1",
+       "2026-12-20T01:00:00.000Z", "2026-12-20T02:00:00.000Z",
+       "2026-12-20T02:00:00.000Z"]);
+    // Upsert reconciled with the in-memory reference: a stale copy
+    // never revives a revoked row nor clears binding/rotation.
+    assert.match(call.sql,
+      /revoked_at = COALESCE\(identity_sessions\.revoked_at, EXCLUDED\.revoked_at\)/);
+    assert.match(call.sql,
+      /tenant_id = COALESCE\(EXCLUDED\.tenant_id, identity_sessions\.tenant_id\)/);
+    assert.match(call.sql,
+      /last_rotated_at = COALESCE\(EXCLUDED\.last_rotated_at, identity_sessions\.last_rotated_at\)/);
+    // SEC-30 stamps only move forward.
+    assert.match(call.sql, /last_activity_at = GREATEST\(/);
+    assert.match(call.sql, /step_up_verified_at = GREATEST\(/);
+  }
+});
+
+test("insertSession: pre-binding session shape stores NULL tenant/rotation", async () => {
+  const { repo, calls } = fakeRepo([
+    { match: "INSERT INTO identity_sessions" },
+  ]);
+  const { tenantId, lastRotatedAt, lastActivityAt, stepUpVerifiedAt,
+    ...legacy } = boundSession;
+  await repo.insertSession(legacy as any);
+  assertInsertReconciled(calls[0]);
+  // Legacy shape: tenant/rotation/step-up NULL, activity = createdAt.
+  assert.deepEqual(calls[0].params.slice(6), [null, null, null, NOW, null]);
+});
+
+test("find/list sessions: tenant_id and last_rotated_at round-trip", async () => {
+  const row = {
+    id: "ses_1", account_id: "acc_1", token_hash: "e".repeat(64),
+    device_label: "phone", created_at: new Date(NOW),
+    expires_at: new Date("2027-01-19T00:00:00.000Z"), revoked_at: null,
+    tenant_id: "tenant_1",
+    last_rotated_at: new Date("2026-12-20T01:00:00.000Z"),
+    last_activity_at: new Date("2026-12-20T02:00:00.000Z"),
+    step_up_verified_at: new Date("2026-12-20T02:00:00.000Z"),
+  };
+  const { repo, calls, queue } = fakeRepo([
+    { match: "FROM identity_sessions WHERE token_hash", rows: [row] },
+    { match: "FROM identity_sessions WHERE account_id",
+      rows: [{ ...row, tenant_id: null, last_rotated_at: null }] },
+  ]);
+  const found = await repo.findSessionByTokenHash("e".repeat(64));
+  assert.equal(found?.tenantId, "tenant_1");
+  assert.equal(found?.lastRotatedAt, "2026-12-20T01:00:00.000Z");
+  assert.equal(found?.lastActivityAt, "2026-12-20T02:00:00.000Z");
+  assert.equal(found?.stepUpVerifiedAt, "2026-12-20T02:00:00.000Z");
+  const listed = await repo.listSessions("acc_1");
+  assert.equal(listed[0].tenantId, null);
+  assert.equal(listed[0].lastRotatedAt, null);
+  for (const call of calls) {
+    assert.match(call.sql, /last_activity_at, step_up_verified_at FROM identity_sessions/);
+  }
+  assert.equal(queue.length, 0);
+});
+
+test("insertSession: token_hash clash maps to IDENTITY_DUPLICATE session", async () => {
+  const { repo } = fakeRepo([
+    { match: "INSERT INTO identity_sessions",
+      error: pgError("23505", "identity_sessions_token_hash_unique_idx") },
+  ]);
+  await assert.rejects(repo.insertSession(boundSession as any),
+    (err: any) => err instanceof IdentityError &&
+      err.code === "IDENTITY_DUPLICATE" && err.details?.field === "session");
+});
+
+test("migration 0003 adds session tenant binding + rotation stamp; down reverses", () => {
+  const up = readFileSync(new URL(
+    "./migrations/0003_identity_session_binding.sql", import.meta.url), "utf8");
+  const down = readFileSync(new URL(
+    "./migrations/0003_identity_session_binding.down.sql", import.meta.url), "utf8");
+  for (const sql of [up, down]) {
+    assert.match(sql, /\nBEGIN;\n/);
+    assert.match(sql.trimEnd(), /COMMIT;$/);
+  }
+  assert.match(up, /ALTER TABLE identity_sessions/);
+  assert.match(up, /ADD COLUMN tenant_id TEXT/);
+  assert.match(up, /char_length\(tenant_id\) BETWEEN 1 AND 128/);
+  assert.match(up, /ADD COLUMN last_rotated_at TIMESTAMPTZ/);
+  assert.match(up, /last_rotated_at >= created_at/);
+  assert.match(up, /last_rotated_at <= expires_at/);
+  assert.match(down, /DROP COLUMN last_rotated_at/);
+  assert.match(down, /DROP COLUMN tenant_id/);
+});

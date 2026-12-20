@@ -1,13 +1,14 @@
-// Integer minor-unit money math. No floats ever touch an amount.
-
+// Integer minor-unit money math — thin adapter over @main/money
+// (packages/money), the repo's one money implementation. This file
+// only maps validation failures onto earning's DomainError messages.
 import { fail } from "./errors.ts";
+import {
+  reversalSplitCore,
+  splitAmountCore,
+} from "../../../../../packages/money/src/index.ts";
+import type { EarningSplit } from "../../../../../packages/money/src/index.ts";
 
-export interface Split {
-  grossMinor: number;
-  platformFeeMinor: number;
-  affiliateMinor: number;
-  sellerMinor: number;
-}
+export type Split = EarningSplit;
 
 /**
  * Split a paid amount between platform fee, affiliate commission and seller.
@@ -21,14 +22,7 @@ export function splitAmount(grossMinor: number, platformFeeBps: number, affiliat
   if (platformFeeBps + affiliateBps > 10_000) {
     fail("VALIDATION", "platform fee + affiliate commission cannot exceed 100%", "প্ল্যাটফর্ম ফি ও অ্যাফিলিয়েট কমিশন মিলে ১০০%-এর বেশি হতে পারে না");
   }
-  const platformFeeMinor = Math.floor((grossMinor * platformFeeBps) / 10_000);
-  const affiliateMinor = Math.floor((grossMinor * affiliateBps) / 10_000);
-  return {
-    grossMinor,
-    platformFeeMinor,
-    affiliateMinor,
-    sellerMinor: grossMinor - platformFeeMinor - affiliateMinor,
-  };
+  return splitAmountCore(grossMinor, platformFeeBps, affiliateBps);
 }
 
 /**
@@ -44,12 +38,5 @@ export function reversalSplit(split: Split, refundMinor: number): Split {
   if (!Number.isInteger(refundMinor) || refundMinor < 0 || refundMinor > split.grossMinor) {
     fail("VALIDATION", "refund cannot exceed the paid amount", "ফেরত পরিশোধিত পরিমাণের বেশি হতে পারে না");
   }
-  const platformFeeMinor = Math.floor((split.platformFeeMinor * refundMinor) / split.grossMinor);
-  const affiliateMinor = Math.floor((split.affiliateMinor * refundMinor) / split.grossMinor);
-  return {
-    grossMinor: refundMinor,
-    platformFeeMinor,
-    affiliateMinor,
-    sellerMinor: refundMinor - platformFeeMinor - affiliateMinor,
-  };
+  return reversalSplitCore(split, refundMinor);
 }

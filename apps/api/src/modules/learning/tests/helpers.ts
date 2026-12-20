@@ -80,7 +80,8 @@ export async function addPublishedQuiz(svc: LearningService, courseId: string, m
 
 /** Assert a promise rejects with a LearningError carrying `code`. */
 export async function rejectsWith(promise: Promise<unknown>, code: string): Promise<void> {
-  const assert = (await import("node:assert/strict")).default;
+  const assert: typeof import("node:assert/strict") =
+    (await import("node:assert/strict")).default;
   await assert.rejects(promise, (err: unknown) => {
     assert.equal((err as { code?: string }).code, code, `expected ${code}, got ${String(err)}`);
     return true;

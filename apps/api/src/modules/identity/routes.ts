@@ -273,6 +273,28 @@ export const DEFAULT_IDENTITY_RATE_LIMITS: Readonly<Record<string, RateLimitPoli
     { key: "ip", limit: 60, windowMs: MINUTE },
     { key: "account", limit: 60, windowMs: MINUTE },
   ),
+  // MFA/step-up proofs are guessing targets: tight account+ip buckets
+  // on top of the core's MFA lockout (SEC-30).
+  "GET /api/v1/auth/mfa": policy(
+    { key: "ip", limit: 60, windowMs: MINUTE },
+    { key: "account", limit: 60, windowMs: MINUTE },
+  ),
+  "POST /api/v1/auth/mfa/enroll": policy(
+    { key: "ip", limit: 20, windowMs: HOUR },
+    { key: "account", limit: 10, windowMs: HOUR },
+  ),
+  "POST /api/v1/auth/mfa/confirm": policy(
+    { key: "ip", limit: 30, windowMs: HOUR },
+    { key: "account", limit: 15, windowMs: HOUR },
+  ),
+  "POST /api/v1/auth/mfa/disable": policy(
+    { key: "ip", limit: 20, windowMs: HOUR },
+    { key: "account", limit: 10, windowMs: HOUR },
+  ),
+  "POST /api/v1/auth/step-up": policy(
+    { key: "ip", limit: 30, windowMs: 15 * MINUTE },
+    { key: "account", limit: 20, windowMs: 15 * MINUTE },
+  ),
   "POST /api/v1/auth/backup-codes": policy(
     { key: "ip", limit: 20, windowMs: HOUR },
     { key: "account", limit: 10, windowMs: HOUR },
@@ -915,6 +937,39 @@ export function identityRoutes(
     route("DELETE", "/api/v1/auth/sessions/:id", "authenticated", async (ctx) => {
       await service.revokeSession(requireAccount(ctx), ctx.params.id ?? "");
       return { status: 200, body: { revoked: true } };
+    }),
+    route("GET", "/api/v1/auth/mfa", "authenticated", async (ctx) => ({
+      status: 200,
+      body: await service.getMfaStatus(requireAccount(ctx)),
+    })),
+    route("POST", "/api/v1/auth/mfa/enroll", "authenticated", async (ctx) => ({
+      status: 201,
+      body: await service.beginMfaEnrollment(requireAccount(ctx), ctx.body.password),
+    })),
+    route("POST", "/api/v1/auth/mfa/confirm", "authenticated", async (ctx) => {
+      const { accountId, sessionId } = requireSession(ctx);
+      return {
+        status: 200,
+        body: await service.confirmMfaEnrollment(accountId, ctx.body.code, sessionId),
+      };
+    }),
+    route("POST", "/api/v1/auth/mfa/disable", "authenticated", async (ctx) => ({
+      status: 200,
+      body: await service.disableMfa(
+        requireAccount(ctx), ctx.body.password, ctx.body.code),
+    })),
+    // Step-up stamps THIS session (SEC-03): proof fields only, the
+    // resulting timestamp is server state money routes read back.
+    route("POST", "/api/v1/auth/step-up", "authenticated", async (ctx) => {
+      const { accountId, sessionId } = requireSession(ctx);
+      return {
+        status: 200,
+        body: await service.stepUp(accountId, sessionId, {
+          password: ctx.body.password,
+          totpCode: ctx.body.totpCode,
+          backupCode: ctx.body.backupCode,
+        }),
+      };
     }),
     route("POST", "/api/v1/auth/backup-codes", "authenticated", async (ctx) => ({
       status: 201,

@@ -5,7 +5,8 @@ import { computeScore } from "./score.js";
 import { checkAntiGaming } from "./anti-gaming.js";
 import { BADGES, qualifyingBadges } from "./badges.js";
 import { transitionDispute, SUSPENDING_STATES } from "./disputes.js";
-import { defaultPrivacy, validatePrivacy, canView, signCredential } from "./privacy.js";
+import { defaultPrivacy, validatePrivacy, canView, signCredential,
+  CREDENTIAL_ISSUER, CREDENTIAL_AUDIENCE, MAX_CREDENTIAL_TTL_MS } from "./privacy.js";
 import { fail } from "./errors.js";
 
 const SYSTEM_ROLES = new Set(["system", "ops", "moderator"]);
@@ -194,9 +195,12 @@ export class ReputationService {
     if (!this.getPrivacy(subjectId).sharePortableCredential)
       fail("CONSENT_REQUIRED", "enable sharePortableCredential before exporting");
     if (!this.credentialSecret) fail("INVALID_STATE", "credentialSecret is not configured");
+    if (!Number.isFinite(ttlMs) || ttlMs <= 0 || ttlMs > MAX_CREDENTIAL_TTL_MS)
+      fail("INVALID_CREDENTIAL", "credential ttlMs must be within 90 days (SEC-08)");
     const profile = this.getPublicProfile(subjectId, { viewerId: subjectId });
     const now = this.now();
-    return signCredential({ v: 1, sub: subjectId, score: profile.score,
+    return signCredential({ v: 1, iss: CREDENTIAL_ISSUER, aud: CREDENTIAL_AUDIENCE,
+      sub: subjectId, score: profile.score,
       tier: profile.tier, confidence: profile.confidence, badges: profile.badges,
       iat: now, exp: now + ttlMs }, this.credentialSecret);
   }

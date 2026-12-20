@@ -2397,3 +2397,138 @@ test("login: deviceLabel strips invisible format and tag characters, keeps Bangl
     expected,
   );
 });
+
+test("SEC-30 backup codes: 16 unbiased chars, grouped, all distinct", async () => {
+  const { repo, service } = makeService();
+  await service.register(valid);
+  const accountId = await registeredId(repo);
+  const codes = await service.issueBackupCodes(accountId, valid.password);
+  for (const code of codes) {
+    assert.match(code, /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}(-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}){3}$/);
+  }
+  assert.equal(new Set(codes).size, codes.length);
+  // Stored form is hashes only, never the plaintext code.
+  const stored = await repo.listBackupCodes(accountId);
+  assert.ok(stored.every((c) => /^[0-9a-f]{64}$/.test(c.codeHash)));
+  assert.ok(!JSON.stringify(stored).includes(codes[0]!.replaceAll("-", "")));
+});
+
+test("SEC-30 MFA: enroll, confirm, step-up, replay refused, disable needs factor", async () => {
+  let clock = new Date(NOW);
+  const { repo, service } = makeService({
+    now: () => new Date(clock),
+    mfaEncryptionKey: "test-only-mfa-encryption-key-0123456789",
+  });
+  await service.register(valid);
+  const accountId = await registeredId(repo);
+  const login = await service.login(valid.email, valid.password);
+  assert.deepEqual(await service.getMfaStatus(accountId),
+    { enabled: false, pending: false, confirmedAt: null });
+
+  await expectCode(service.beginMfaEnrollment(accountId, "wrong password!"), "AUTH_INVALID");
+  const enrollment = await service.beginMfaEnrollment(accountId, valid.password);
+  assert.match(enrollment.otpauthUri, /^otpauth:\/\/totp\/MAIN%3Amidul_h\?secret=/);
+  // Secret rests encrypted: the stored row never contains it.
+  const stored = await repo.findMfaCredential(accountId);
+  assert.ok(stored && !stored.secretCiphertext.includes(enrollment.secret));
+
+  const { totpCode } = await import("./secrets.ts");
+  const code = totpCode(enrollment.secret, clock.getTime())!;
+  await expectCode(service.confirmMfaEnrollment(accountId, "000000", login.sessionId),
+    "AUTH_INVALID");
+  assert.deepEqual(await service.confirmMfaEnrollment(accountId, code, login.sessionId),
+    { enabled: true });
+  assert.equal((await service.getMfaStatus(accountId)).enabled, true);
+  // The confirming code cannot be replayed as a step-up in the same step.
+  await expectCode(
+    service.stepUp(accountId, login.sessionId, { totpCode: code }), "AUTH_INVALID");
+  // Next step's code steps up and stamps the session.
+  clock = new Date(clock.getTime() + 31_000);
+  const fresh = totpCode(enrollment.secret, clock.getTime())!;
+  const stepped = await service.stepUp(accountId, login.sessionId, { totpCode: fresh });
+  assert.equal(stepped.method, "totp");
+  assert.equal(stepped.stepUpVerifiedAt, clock.toISOString());
+  const auth = await service.authenticate(login.sessionToken);
+  assert.equal(auth.stepUpVerifiedAt, clock.toISOString());
+
+  // Password alone cannot disable MFA; password + fresh code can.
+  await expectCode(service.disableMfa(accountId, valid.password), "MFA_REQUIRED");
+  clock = new Date(clock.getTime() + 31_000);
+  const disableCode = totpCode(enrollment.secret, clock.getTime())!;
+  assert.deepEqual(
+    await service.disableMfa(accountId, valid.password, disableCode),
+    { enabled: false });
+  assert.equal(await repo.findMfaCredential(accountId), undefined);
+});
+
+test("SEC-30 MFA lockout: repeated wrong codes lock, correct code refused while locked", async () => {
+  let clock = new Date(NOW);
+  const { repo, service } = makeService({
+    now: () => new Date(clock),
+    config: { mfaMaxFailedAttempts: 3, mfaLockoutMs: 60_000 },
+  });
+  await service.register(valid);
+  const accountId = await registeredId(repo);
+  const login = await service.login(valid.email, valid.password);
+  const enrollment = await service.beginMfaEnrollment(accountId, valid.password);
+  const { totpCode } = await import("./secrets.ts");
+  await service.confirmMfaEnrollment(
+    accountId, totpCode(enrollment.secret, clock.getTime())!, login.sessionId);
+  clock = new Date(clock.getTime() + 31_000);
+  for (let i = 0; i < 3; i++) {
+    await expectCode(
+      service.stepUp(accountId, login.sessionId, { totpCode: "000000" }), "AUTH_INVALID");
+  }
+  await expectCode(
+    service.stepUp(accountId, login.sessionId,
+      { totpCode: totpCode(enrollment.secret, clock.getTime())! }),
+    "LOGIN_LOCKED");
+  clock = new Date(clock.getTime() + 61_000);
+  const ok = await service.stepUp(accountId, login.sessionId,
+    { totpCode: totpCode(enrollment.secret, clock.getTime())! });
+  assert.equal(ok.method, "totp");
+});
+
+test("SEC-30 session idle timeout revokes; activity keeps the session alive", async () => {
+  let clock = new Date(NOW);
+  const { service } = makeService({
+    now: () => new Date(clock),
+    config: { sessionIdleTimeoutMs: 10 * 60_000 },
+  });
+  await service.register(valid);
+  const login = await service.login(valid.email, valid.password);
+  // Active use inside the window: still valid, activity restamped.
+  clock = new Date(clock.getTime() + 9 * 60_000);
+  await service.authenticate(login.sessionToken);
+  clock = new Date(clock.getTime() + 9 * 60_000);
+  await service.authenticate(login.sessionToken);
+  // Idle past the window (absolute expiry is far away): revoked.
+  clock = new Date(clock.getTime() + 11 * 60_000);
+  await expectCode(service.authenticate(login.sessionToken), "SESSION_REVOKED");
+  await expectCode(service.authenticate(login.sessionToken), "SESSION_REVOKED");
+});
+
+test("SEC-03 step-up: password and backup-code proofs stamp the session", async () => {
+  const { repo, service } = makeService();
+  await service.register(valid);
+  const accountId = await registeredId(repo);
+  const login = await service.login(valid.email, valid.password);
+  await expectCode(
+    service.stepUp(accountId, login.sessionId, { password: "wrong password!" }),
+    "AUTH_INVALID");
+  await expectCode(
+    service.stepUp(accountId, login.sessionId,
+      { password: valid.password, backupCode: "AAAA-BBBB-CCCC-DDDD" }),
+    "VALIDATION_ERROR");
+  const byPassword = await service.stepUp(
+    accountId, login.sessionId, { password: valid.password });
+  assert.equal(byPassword.method, "password");
+  const codes = await service.issueBackupCodes(accountId, valid.password);
+  const byCode = await service.stepUp(
+    accountId, login.sessionId, { backupCode: codes[0] });
+  assert.equal(byCode.method, "backup_code");
+  // Backup code spent: cannot step up twice with it.
+  await expectCode(
+    service.stepUp(accountId, login.sessionId, { backupCode: codes[0] }),
+    "BACKUP_CODE_USED");
+});

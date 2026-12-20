@@ -43,6 +43,7 @@ export type {
   LoginEventOutcome,
   LoginFailureOutcome,
   LoginFailurePolicy,
+  MfaCredential,
   PrivateProfile,
   Profile,
   PublicProfile,

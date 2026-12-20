@@ -19,18 +19,19 @@ See [docs/PLAN-50X-ALL-IN-ONE.md](docs/PLAN-50X-ALL-IN-ONE.md).
 
 ## Tests & CI
 
-One pinned runtime dependency (`pg` 8.23.1, SEC-33); Node >= 22.18 (`.nvmrc` pins 24), built-in test runner.
+One pinned runtime dependency (`pg` 8.23.1, SEC-33) plus pinned dev-only `typescript`/`@types/node` for the typecheck gate; Node >= 22.18 (`.nvmrc` pins 24), built-in test runner.
 
 ```bash
 npm ci            # lockfile-exact install (pinned pg driver)
 npm test          # whole suite, test-only fast scrypt (tools/test-setup.mjs)
 npm run test:full # whole suite at production hashing cost
 npm run check:syntax
+npm run typecheck # tsc strict over every .ts file (tsconfig.json)
 ```
 
 CI (`.github/workflows/ci.yml`) shards the suite 4 ways on Node 22 and 24,
 re-runs identity/login tests at full production scrypt cost, and
-syntax-checks every source file.
+syntax-checks every source file, and typechecks every `.ts` file (`tsc` strict).
 
 ## Deployment
 

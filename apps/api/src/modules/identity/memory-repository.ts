@@ -8,8 +8,10 @@ import type {
   IdentityMailJob,
   IdentityMailQueue,
   IdentityRepository,
+  InsertSessionResult,
   LoginFailureOutcome,
   LoginFailurePolicy,
+  MfaCredential,
   Profile,
   RecoveryToken,
   RegistrationBundle,
@@ -39,6 +41,7 @@ export class InMemoryIdentityRepository implements IdentityRepository {
   private trustedDevices = new Map<string, TrustedDevice>();
   private recoveryTokens = new Map<string, RecoveryToken>();
   private backupCodes = new Map<string, BackupCode>();
+  private mfaCredentials = new Map<string, MfaCredential>();
   private verificationRequests = new Map<string, VerificationRequest>();
   private emailVerifications = new Map<string, EmailVerification>();
 
@@ -258,8 +261,11 @@ export class InMemoryIdentityRepository implements IdentityRepository {
 
   /**
    * Session insert with cap pruning and ended-row cleanup in one
-   * synchronous step (session design 2.4/2.5), identical in meaning
-   * to the PostgreSQL adapter:
+   * synchronous step (session design 2.4/2.5). The pruning parameters
+   * are optional extensions beyond the IdentityRepository port
+   * (insertSession(session)): omitted, this is a plain insert with
+   * no pruning/cleanup, matching the PostgreSQL adapter today,
+   * which has no pruning yet — port unification waits on parity:
    * - A duplicate id or tokenHash throws IDENTITY_DUPLICATE and
    *   stores/prunes/deletes nothing; insert is never an upsert, so a
    *   stale copy can never revive a dead session.
@@ -276,10 +282,10 @@ export class InMemoryIdentityRepository implements IdentityRepository {
    */
   async insertSession(
     session: Session,
-    nowIso: string,
-    maxLivePerAccount: number,
-    endedBeforeIso: string,
-  ): Promise<{ prunedSessionIds: string[]; deletedEndedCount: number }> {
+    nowIso: string = session.createdAt,
+    maxLivePerAccount?: number,
+    endedBeforeIso?: string,
+  ): Promise<InsertSessionResult> {
     for (const existing of this.sessions.values()) {
       if (existing.id === session.id || existing.tokenHash === session.tokenHash) {
         throw new IdentityError("IDENTITY_DUPLICATE", { field: "session" });
@@ -288,10 +294,14 @@ export class InMemoryIdentityRepository implements IdentityRepository {
     const stored = structuredClone(session);
     stored.tenantId = stored.tenantId ?? null;
     stored.lastRotatedAt = stored.lastRotatedAt ?? null;
+    stored.lastActivityAt = stored.lastActivityAt ?? stored.createdAt;
+    stored.stepUpVerifiedAt = stored.stepUpVerifiedAt ?? null;
     this.sessions.set(stored.id, stored);
-    const cap = Number.isFinite(maxLivePerAccount)
-      ? Math.max(1, Math.floor(maxLivePerAccount))
-      : 1;
+    const cap = maxLivePerAccount === undefined
+      ? Number.POSITIVE_INFINITY
+      : Number.isFinite(maxLivePerAccount)
+        ? Math.max(1, Math.floor(maxLivePerAccount))
+        : 1;
     const now = new Date(nowIso).getTime();
     const isLive = (s: Session) =>
       s.revokedAt === undefined && new Date(s.expiresAt).getTime() > now;
@@ -304,7 +314,7 @@ export class InMemoryIdentityRepository implements IdentityRepository {
     for (const oldest of pruned) {
       oldest.revokedAt = nowIso >= oldest.createdAt ? nowIso : oldest.createdAt;
     }
-    const endedBefore = new Date(endedBeforeIso).getTime();
+    const endedBefore = endedBeforeIso === undefined ? Number.NaN : new Date(endedBeforeIso).getTime();
     const endedAt = (s: Session) =>
       Math.min(
         s.revokedAt === undefined ? Number.POSITIVE_INFINITY : new Date(s.revokedAt).getTime(),
@@ -350,9 +360,21 @@ export class InMemoryIdentityRepository implements IdentityRepository {
       if (existing.revokedAt !== undefined) stored.revokedAt = existing.revokedAt;
       stored.tenantId = stored.tenantId ?? existing.tenantId ?? null;
       stored.lastRotatedAt = stored.lastRotatedAt ?? existing.lastRotatedAt ?? null;
+      // Activity/step-up stamps only move forward (SEC-30): a stale
+      // copy must neither revive idle time nor clear a step-up.
+      stored.lastActivityAt =
+        [stored.lastActivityAt, existing.lastActivityAt, existing.createdAt]
+          .filter((v): v is string => typeof v === "string")
+          .sort().at(-1) ?? null;
+      stored.stepUpVerifiedAt =
+        [stored.stepUpVerifiedAt, existing.stepUpVerifiedAt]
+          .filter((v): v is string => typeof v === "string")
+          .sort().at(-1) ?? null;
     } else {
       stored.tenantId = stored.tenantId ?? null;
       stored.lastRotatedAt = stored.lastRotatedAt ?? null;
+      stored.lastActivityAt = stored.lastActivityAt ?? stored.createdAt;
+      stored.stepUpVerifiedAt = stored.stepUpVerifiedAt ?? null;
     }
     this.sessions.set(stored.id, stored);
   }
@@ -717,6 +739,17 @@ export class InMemoryIdentityRepository implements IdentityRepository {
         record.supersededAt = nowIso;
       }
     }
+  }
+
+  async upsertMfaCredential(credential: MfaCredential): Promise<void> {
+    this.mfaCredentials.set(credential.accountId, structuredClone(credential));
+  }
+  async findMfaCredential(accountId: string): Promise<MfaCredential | undefined> {
+    const found = this.mfaCredentials.get(accountId);
+    return found ? structuredClone(found) : undefined;
+  }
+  async deleteMfaCredential(accountId: string): Promise<void> {
+    this.mfaCredentials.delete(accountId);
   }
 
   async replaceBackupCodes(accountId: string, codes: BackupCode[]): Promise<void> {

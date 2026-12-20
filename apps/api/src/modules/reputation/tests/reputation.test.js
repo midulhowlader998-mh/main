@@ -10,7 +10,7 @@ const key = () => `idem-${++seq}-abcdefgh`;
 const review = (actorId, subjectId, rating = 5, over = {}) => ({
   actorId, subjectId, type: "review", context: "commerce", rating,
   referenceId: `order-${++seq}`, idempotencyKey: key(), ...over });
-const svc = (over = {}) => new ReputationService({ credentialSecret: "test-secret-0123456789", ...over });
+const svc = (over = {}) => new ReputationService({ credentialSecret: "test-secret-0123456789abcdef0123456789", ...over });
 
 test("ledger: hash chain verifies; tamper, deletion, reorder are detected", () => {
   const l = new ReputationLedger();
@@ -212,11 +212,11 @@ test("portable credential: opt-in required, signed, tamper/expiry detected", () 
   s.setPrivacy("s1", { sharePortableCredential: true }, { by: "s1" });
   assert.throws(() => s.exportCredential("s1", { by: "a1" }), /only the subject/);
   const token = s.exportCredential("s1", { by: "s1" });
-  const ok = verifyCredential(token, "test-secret-0123456789");
+  const ok = verifyCredential(token, "test-secret-0123456789abcdef0123456789");
   assert.equal(ok.ok, true); assert.equal(ok.payload.sub, "s1");
-  assert.equal(verifyCredential(token, "wrong-secret-0123456789").reason, "bad_signature");
-  assert.equal(verifyCredential(token + "x", "test-secret-0123456789").ok, false);
-  assert.equal(verifyCredential(token, "test-secret-0123456789",
+  assert.equal(verifyCredential(token, "wrong-test-secret-0123456789abcdef").reason, "bad_signature");
+  assert.equal(verifyCredential(token + "x", "test-secret-0123456789abcdef0123456789").ok, false);
+  assert.equal(verifyCredential(token, "test-secret-0123456789abcdef0123456789",
     { now: Date.now() + 31 * DAY }).reason, "expired");
 });
 
@@ -235,9 +235,11 @@ test("kill-switch: writes and credential issuance stop, reads keep working", () 
 });
 
 test("credential verify fails closed: empty/short secret, no exp, extra parts (SEC-08)", () => {
-  const secret = "test-secret-0123456789";
-  const body = Buffer.from(JSON.stringify(
-    { v: 1, sub: "s1", score: 999, exp: Date.now() + DAY })).toString("base64url");
+  const secret = "test-secret-0123456789abcdef0123456789";
+  const now = Date.now();
+  const claims = { v: 1, iss: "main-reputation", aud: "main-portable-credential",
+    sub: "s1", score: 999, iat: now, exp: now + DAY };
+  const body = Buffer.from(JSON.stringify(claims)).toString("base64url");
   // Forged with the empty key an unconfigured verifier used to accept.
   const forged = `${body}.${createHmac("sha256", "").update(body).digest("base64url")}`;
   assert.equal(verifyCredential(forged, "").ok, false);
@@ -251,7 +253,39 @@ test("credential verify fails closed: empty/short secret, no exp, extra parts (S
   assert.equal(verifyCredential(good, secret, { expectedSubject: "other" }).reason,
     "subject_mismatch");
   // No exp = never expires = refused, even correctly signed.
-  const noExpBody = Buffer.from(JSON.stringify({ v: 1, sub: "s1" })).toString("base64url");
+  const noExpBody = Buffer.from(JSON.stringify(
+    { ...claims, exp: undefined })).toString("base64url");
   const noExp = `${noExpBody}.${createHmac("sha256", secret).update(noExpBody).digest("base64url")}`;
   assert.equal(verifyCredential(noExp, secret).reason, "missing_exp");
+});
+
+test("SEC-08 limits: weak secret, missing iss/aud/sub/iat, decade ttl all refused", () => {
+  const secret = "test-secret-0123456789abcdef0123456789";
+  const now = Date.now();
+  const base = { v: 1, iss: "main-reputation", aud: "main-portable-credential",
+    sub: "s1", iat: now, exp: now + DAY };
+  const sign = (payload, key = secret) => {
+    const b = Buffer.from(JSON.stringify(payload)).toString("base64url");
+    return `${b}.${createHmac("sha256", key).update(b).digest("base64url")}`;
+  };
+  assert.equal(verifyCredential(sign(base), secret).ok, true);
+  // 16-char secret: correctly signed, still refused (audit probe shape).
+  const weak = "0123456789abcdef";
+  assert.equal(verifyCredential(sign(base, weak), weak).reason, "secret_not_configured");
+  assert.equal(verifyCredential(sign({ ...base, exp: now + 10 * 365 * DAY }), secret).reason,
+    "ttl_exceeded", "10-year credential must not verify");
+  for (const [drop, reason] of [["iss", "missing_iss"], ["aud", "missing_aud"],
+      ["sub", "missing_sub"], ["iat", "missing_iat"]]) {
+    const payload = { ...base }; delete payload[drop];
+    assert.equal(verifyCredential(sign(payload), secret).reason, reason, drop);
+  }
+  assert.equal(verifyCredential(sign({ ...base, iss: "other" }), secret).reason, "issuer_mismatch");
+  assert.equal(verifyCredential(sign({ ...base, aud: "other" }), secret).reason, "audience_mismatch");
+  // Issuance side refuses the same shapes instead of minting them.
+  const s = svc();
+  s.setPrivacy("s1", { sharePortableCredential: true }, { by: "s1" });
+  assert.throws(() => s.exportCredential("s1", { by: "s1", ttlMs: 10 * 365 * DAY }), /90 days/);
+  const weakSvc = new ReputationService({ credentialSecret: weak });
+  weakSvc.setPrivacy("s1", { sharePortableCredential: true }, { by: "s1" });
+  assert.throws(() => weakSvc.exportCredential("s1", { by: "s1" }), /not configured strongly/);
 });

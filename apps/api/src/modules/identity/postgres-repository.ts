@@ -8,6 +8,7 @@ import type {
   IdentityRepository,
   LoginFailureOutcome,
   LoginFailurePolicy,
+  MfaCredential,
   Profile,
   RecoveryToken,
   RegistrationBundle,
@@ -26,8 +27,9 @@ import type {
  * The adapter is injected, never constructed here, so this module keeps
  * zero runtime dependencies and tests drive the real packages/db adapter
  * over a recording fake pool. Requires migrations 0001 + 0002 + 0003
- * applied (0002 aligns contacts/token-state with design 7.2-7.4; 0003
- * adds the session tenant binding and last-rotation columns).
+ * + 0004 applied (0002 aligns contacts/token-state with design 7.2-7.4;
+ * 0003 adds session tenant binding/last-rotation; 0004 adds MFA +
+ * session activity/step-up stamps, SEC-30).
  *
  * Atomicity contract from types.ts, honoured in SQL, never read-then-write
  * where a race could break it:
@@ -69,7 +71,7 @@ const CONTACT_COLS =
   "id, account_id, kind, value, verified, created_at, claim_expires_at, claim_invalidated_at";
 const SESSION_COLS =
   "id, account_id, token_hash, device_label, created_at, expires_at, revoked_at, " +
-  "tenant_id, last_rotated_at";
+  "tenant_id, last_rotated_at, last_activity_at, step_up_verified_at";
 // Trusted devices share the session column shape; the table's extra
 // last_used_at is neither read nor written (no such port field).
 const TRUSTED_DEVICE_COLS =
@@ -79,6 +81,9 @@ const RECOVERY_COLS =
 const VERIFICATION_COLS =
   "id, account_id, email, token_hash, state, created_at, expires_at, used_at, superseded_at";
 const BACKUP_COLS = "id, account_id, code_hash, created_at, used_at";
+const MFA_COLS =
+  "account_id, secret_ciphertext, status, last_used_step, failed_attempts, " +
+  "locked_until, created_at, confirmed_at, updated_at";
 const REQUEST_COLS = "id, account_id, requested_level, evidence_ref, status, created_at";
 
 /** pg returns Date for timestamptz; fakes may return ISO strings. */
@@ -142,6 +147,8 @@ function toSession(r: any): Session {
     expiresAt: iso(r.expires_at), revokedAt: isoOpt(r.revoked_at),
     tenantId: r.tenant_id ?? null,
     lastRotatedAt: isoOpt(r.last_rotated_at) ?? null,
+    lastActivityAt: isoOpt(r.last_activity_at) ?? null,
+    stepUpVerifiedAt: isoOpt(r.step_up_verified_at) ?? null,
   };
 }
 function toTrustedDevice(r: any): TrustedDevice {
@@ -169,6 +176,18 @@ function toBackup(r: any): BackupCode {
   return {
     id: r.id, accountId: r.account_id, codeHash: r.code_hash,
     createdAt: iso(r.created_at), usedAt: isoOpt(r.used_at),
+  };
+}
+function toMfa(r: any): MfaCredential {
+  return {
+    accountId: r.account_id, secretCiphertext: r.secret_ciphertext,
+    status: r.status,
+    lastUsedStep: r.last_used_step === null || r.last_used_step === undefined
+      ? null : Number(r.last_used_step),
+    failedAttempts: Number(r.failed_attempts),
+    lockedUntil: isoOpt(r.locked_until),
+    createdAt: iso(r.created_at), confirmedAt: isoOpt(r.confirmed_at),
+    updatedAt: iso(r.updated_at),
   };
 }
 function toRequest(r: any): VerificationRequest {
@@ -510,14 +529,38 @@ export class PostgresIdentityRepository implements IdentityRepository {
   }
 
   async insertSession(session: Session): Promise<void> {
-    await this.db.query(
-      `INSERT INTO identity_sessions (${SESSION_COLS}) VALUES ($1,$2,$3,$4,$5,$6,$7) ` +
-        "ON CONFLICT (id) DO UPDATE SET account_id = EXCLUDED.account_id, " +
-        "token_hash = EXCLUDED.token_hash, device_label = EXCLUDED.device_label, " +
-        "created_at = EXCLUDED.created_at, expires_at = EXCLUDED.expires_at, " +
-        "revoked_at = EXCLUDED.revoked_at",
-      [session.id, session.accountId, session.tokenHash, session.deviceLabel,
-        session.createdAt, session.expiresAt, session.revokedAt ?? null]);
+    // SESSION_COLS has eleven columns; the VALUES list and params must
+    // carry all eleven, tenant binding/rotation (0003) and activity/
+    // step-up stamps (0004) included, or PostgreSQL rejects it outright.
+    // On conflict this is the port's updateSession upsert, reconciled
+    // with the in-memory reference: an already-revoked row keeps its
+    // original revoked_at (a stale copy never revives it), and a copy
+    // predating tenant binding / rotation (null) never clears either.
+    try {
+      await this.db.query(
+        `INSERT INTO identity_sessions (${SESSION_COLS}) ` +
+          "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) " +
+          "ON CONFLICT (id) DO UPDATE SET account_id = EXCLUDED.account_id, " +
+          "token_hash = EXCLUDED.token_hash, device_label = EXCLUDED.device_label, " +
+          "created_at = EXCLUDED.created_at, expires_at = EXCLUDED.expires_at, " +
+          "revoked_at = COALESCE(identity_sessions.revoked_at, EXCLUDED.revoked_at), " +
+          "tenant_id = COALESCE(EXCLUDED.tenant_id, identity_sessions.tenant_id), " +
+          "last_rotated_at = COALESCE(EXCLUDED.last_rotated_at, " +
+          "identity_sessions.last_rotated_at), " +
+          // Activity/step-up stamps only move forward (SEC-30): a
+          // stale copy neither revives idle time nor clears a step-up.
+          "last_activity_at = GREATEST(identity_sessions.last_activity_at, " +
+          "EXCLUDED.last_activity_at), " +
+          "step_up_verified_at = GREATEST(" +
+          "identity_sessions.step_up_verified_at, EXCLUDED.step_up_verified_at)",
+        [session.id, session.accountId, session.tokenHash, session.deviceLabel,
+          session.createdAt, session.expiresAt, session.revokedAt ?? null,
+          session.tenantId ?? null, session.lastRotatedAt ?? null,
+          session.lastActivityAt ?? session.createdAt,
+          session.stepUpVerifiedAt ?? null]);
+    } catch (err) {
+      throw mapUnique(err) ?? err;
+    }
   }
   async updateSession(session: Session): Promise<void> {
     return this.insertSession(session);
@@ -770,6 +813,33 @@ export class PostgresIdentityRepository implements IdentityRepository {
       "UPDATE identity_email_verifications SET superseded_at = $2 WHERE account_id = $1 " +
         "AND used_at IS NULL AND superseded_at IS NULL",
       [accountId, nowIso]);
+  }
+
+  async upsertMfaCredential(credential: MfaCredential): Promise<void> {
+    await this.db.query(
+      `INSERT INTO identity_mfa_credentials (${MFA_COLS}) ` +
+        "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) " +
+        "ON CONFLICT (account_id) DO UPDATE SET " +
+        "secret_ciphertext = EXCLUDED.secret_ciphertext, " +
+        "status = EXCLUDED.status, last_used_step = EXCLUDED.last_used_step, " +
+        "failed_attempts = EXCLUDED.failed_attempts, " +
+        "locked_until = EXCLUDED.locked_until, " +
+        "created_at = EXCLUDED.created_at, confirmed_at = EXCLUDED.confirmed_at, " +
+        "updated_at = EXCLUDED.updated_at",
+      [credential.accountId, credential.secretCiphertext, credential.status,
+        credential.lastUsedStep, credential.failedAttempts,
+        credential.lockedUntil ?? null, credential.createdAt,
+        credential.confirmedAt ?? null, credential.updatedAt]);
+  }
+  async findMfaCredential(accountId: string): Promise<MfaCredential | undefined> {
+    const { rows } = await this.db.query(
+      `SELECT ${MFA_COLS} FROM identity_mfa_credentials WHERE account_id = $1`,
+      [accountId]);
+    return rows.length ? toMfa(rows[0]) : undefined;
+  }
+  async deleteMfaCredential(accountId: string): Promise<void> {
+    await this.db.query(
+      "DELETE FROM identity_mfa_credentials WHERE account_id = $1", [accountId]);
   }
 
   async replaceBackupCodes(accountId: string, codes: BackupCode[]): Promise<void> {

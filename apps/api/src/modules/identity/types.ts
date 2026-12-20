@@ -138,6 +138,30 @@ export interface Session {
   createdAt: string;
   expiresAt: string;
   revokedAt: string | undefined;
+  /**
+   * Tenant context bound to this session (session design 2.7), or null
+   * when unbound. Optional only so pre-binding records/copies stay
+   * readable; repositories normalise a missing value to null and a
+   * stale copy never clears a stored binding.
+   */
+  tenantId?: string | null;
+  /**
+   * When the token last rotated (session design 2.2), clamped into
+   * [createdAt, expiresAt]; null until the first rotation.
+   */
+  lastRotatedAt?: string | null;
+  /**
+   * Last authenticated activity (SEC-30 idle timeout). Optional only
+   * so pre-idle records stay readable; repositories normalise missing
+   * to null and a stale copy never moves it backwards.
+   */
+  lastActivityAt?: string | null;
+  /**
+   * When this session last re-proved identity (password/TOTP/backup
+   * code step-up, SEC-03/30), or null. Money operations require it
+   * fresh; a stale copy never clears a stored stamp.
+   */
+  stepUpVerifiedAt?: string | null;
 }
 
 /**
@@ -214,6 +238,24 @@ export interface RegistrationBundle {
   emailVerification: EmailVerification;
 }
 
+/**
+ * TOTP MFA enrollment (SEC-30). The secret is stored ONLY as AES-256-GCM
+ * ciphertext (secrets.ts encryptMfaSecret, AAD = accountId); plaintext
+ * is shown once at enrollment. pending -> active on first correct code;
+ * lastUsedStep makes every code single-use even inside the skew window.
+ */
+export interface MfaCredential {
+  accountId: string;
+  secretCiphertext: string;
+  status: "pending" | "active";
+  lastUsedStep: number | null;
+  failedAttempts: number;
+  lockedUntil: string | undefined;
+  createdAt: string;
+  confirmedAt: string | undefined;
+  updatedAt: string;
+}
+
 export interface BackupCode {
   id: string;
   accountId: string;
@@ -279,6 +321,11 @@ export interface LoginFailureOutcome {
  *   ids return false, never an error, and an existing revoked_at is
  *   never rewritten.
  */
+export interface InsertSessionResult {
+  prunedSessionIds: string[];
+  deletedEndedCount: number;
+}
+
 export interface IdentityRepository {
   /**
    * Atomic registration write: account, profile, contacts and the email
@@ -346,7 +393,13 @@ export interface IdentityRepository {
     nowIso: string,
   ): Promise<void>;
 
-  insertSession(session: Session): Promise<void>;
+  /**
+   * Insert a session. The in-memory adapter also accepts optional
+   * cap-pruning/cleanup parameters and returns what it pruned; the
+   * PostgreSQL adapter does no pruning yet and returns void. The
+   * union keeps that divergence visible instead of faking a result.
+   */
+  insertSession(session: Session): Promise<InsertSessionResult | void>;
   updateSession(session: Session): Promise<void>;
   findSessionByTokenHash(tokenHash: string): Promise<Session | undefined>;
   listSessions(accountId: string): Promise<Session[]>;
@@ -416,6 +469,11 @@ export interface IdentityRepository {
   cancelEmailVerificationCandidate(id: string, nowIso: string): Promise<void>;
   /** Supersede every unused verification token of the account. */
   supersedeEmailVerifications(accountId: string, nowIso: string): Promise<void>;
+
+  /** Upsert the account's MFA enrollment (one per account). */
+  upsertMfaCredential(credential: MfaCredential): Promise<void>;
+  findMfaCredential(accountId: string): Promise<MfaCredential | undefined>;
+  deleteMfaCredential(accountId: string): Promise<void>;
 
   replaceBackupCodes(accountId: string, codes: BackupCode[]): Promise<void>;
   /**
@@ -517,6 +575,16 @@ export interface IdentityConfig {
    */
   trustedDeviceTtlMs: number;
   /**
+   * Idle timeout (SEC-30): a session with no authenticated activity
+   * for this long is revoked on next use, however far its absolute
+   * expiry is. Activity is stamped at most once a minute.
+   */
+  sessionIdleTimeoutMs: number;
+  /** Consecutive MFA failures before the MFA lock engages. */
+  mfaMaxFailedAttempts: number;
+  /** MFA lock duration after mfaMaxFailedAttempts failures. */
+  mfaLockoutMs: number;
+  /**
    * Live trusted-device records kept per account (login design 7.1);
    * issuing beyond this revokes the oldest live record first.
    */
@@ -546,6 +614,9 @@ export const DEFAULT_IDENTITY_CONFIG: IdentityConfig = {
   maxLockoutMs: 2 * 60 * 60 * 1000,
   failedLoginWindowMs: 60 * 60 * 1000,
   trustedDeviceTtlMs: 30 * 24 * 60 * 60 * 1000,
+  sessionIdleTimeoutMs: 30 * 60 * 1000,
+  mfaMaxFailedAttempts: 5,
+  mfaLockoutMs: 15 * 60 * 1000,
   maxTrustedDevicesPerAccount: 10,
   // Matches the version the web registration screen sends ("v1" in
   // apps/web/src/register.js); bump both together when terms change.
@@ -603,6 +674,14 @@ export interface IdentityDeps {
    */
   onMailJobError?: (error: unknown, job: IdentityMailJob) => void;
   closureBlockers?: ClosureBlockerPort;
+  /**
+   * Key material (>=32 chars) encrypting MFA secrets at rest. Hosts
+   * with durable storage MUST inject a stable value (outside the DB);
+   * absent, the service generates an ephemeral per-process key, so
+   * enrollments stop verifying after a restart rather than ever being
+   * stored in plaintext.
+   */
+  mfaEncryptionKey?: string;
   now?: () => Date;
   newId?: () => string;
 }

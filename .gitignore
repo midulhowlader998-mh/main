@@ -25,3 +25,11 @@ tools/.auto-push.lock
 # Full detailed quality schedule is split into quality-schedule-parts/chunks/ for push limits
 docs/QUALITY-SCHEDULE-DETAILED-BANGLA.md
 docs/quality-schedule-parts/part-*.md
+
+# Full master plan is split into master-plan-parts/ for push limits
+# (regenerate parts: python3 tools/split-master-plan.py)
+docs/MASTER-PLAN-BANGLA.md
+
+# Full OpenAPI document is split into docs/api/parts/ for push limits
+# (regenerate both: npm run openapi:generate)
+docs/api/openapi.json
