@@ -13,8 +13,17 @@ import { disabled, fail } from "./errors.js";
  */
 export const KILL_SWITCH_FLAGS = Object.freeze(["module", "roleAssignment", "customRoles"]);
 
+export const DEFAULT_KILL_SWITCH_HISTORY_MAX = 10_000;
+
 export class KillSwitch {
-  constructor({ enabled = true, flags = {}, now = () => new Date().toISOString() } = {}) {
+  constructor({ enabled = true, flags = {}, now = () => new Date().toISOString(),
+    maxHistory = DEFAULT_KILL_SWITCH_HISTORY_MAX } = {}) {
+    if (!Number.isInteger(maxHistory) || maxHistory < 1) {
+      fail("AUDIT_CAP_INVALID",
+        `kill-switch maxHistory must be a positive integer, got ${maxHistory}`);
+    }
+    this.maxHistory = maxHistory;
+    this.historyDropped = 0;
     this.now = now;
     this.flags = { module: enabled, roleAssignment: true, customRoles: true };
     for (const [k, v] of Object.entries(flags)) {
@@ -38,7 +47,18 @@ export class KillSwitch {
     if (onChange) onChange({ ...rec }); // audit gate: throw => nothing changes
     this.flags[flag] = Boolean(value);
     this.history.push(rec);
+    // Bounded memory (Wave 23): the durable record is the
+    // kill_switch_changed audit event; history is a retained
+    // window, oldest dropped and counted.
+    if (this.history.length > this.maxHistory) {
+      const overflow = this.history.length - this.maxHistory;
+      this.history.splice(0, overflow);
+      this.historyDropped += overflow;
+    }
     return { ...rec };
   }
-  snapshot() { return { flags: { ...this.flags }, history: structuredClone(this.history) }; }
+  snapshot() {
+    return { flags: { ...this.flags }, history: structuredClone(this.history),
+      historyDropped: this.historyDropped };
+  }
 }

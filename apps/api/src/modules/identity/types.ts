@@ -256,6 +256,31 @@ export interface MfaCredential {
   updatedAt: string;
 }
 
+/**
+ * MFA login challenge (SEC-35): minted only after the password has
+ * matched an account with active MFA. It is NOT a session — it
+ * authenticates nothing by itself; it only binds the second-factor
+ * step to the password proof that preceded it (account, device
+ * label, remember-me choice, whether a trusted device was claimed).
+ * Only the SHA-256 hash is stored, it expires in minutes, failed
+ * factor attempts are counted on it and kill it at the cap, and it
+ * is spent atomically exactly once when a factor verifies.
+ */
+export interface MfaChallenge {
+  id: string;
+  accountId: string;
+  tokenHash: string; // sha256 of the opaque challenge token
+  deviceLabel: string;
+  rememberMe: boolean;
+  /** A trusted device was claimed for this attempt (lock exemption). */
+  trusted: boolean;
+  failedAttempts: number;
+  createdAt: string;
+  expiresAt: string;
+  usedAt: string | undefined;
+  invalidatedAt: string | undefined;
+}
+
 export interface BackupCode {
   id: string;
   accountId: string;
@@ -556,6 +581,33 @@ export interface IdentityRepository {
   findMfaCredential(accountId: string): Promise<MfaCredential | undefined>;
   deleteMfaCredential(accountId: string): Promise<void>;
 
+  /**
+   * Store an MFA login challenge (SEC-35), invalidating the
+   * account's previous live challenges in the same step: one live
+   * challenge per account, so re-entering the password supersedes
+   * any earlier half-finished login.
+   */
+  insertMfaChallenge(challenge: MfaChallenge, nowIso: string): Promise<void>;
+  findMfaChallengeByTokenHash(tokenHash: string): Promise<MfaChallenge | undefined>;
+  /**
+   * Atomically count one failed factor attempt on a live challenge;
+   * reaching `maxAttempts` invalidates it in the same step. Returns
+   * the new count, or undefined when the challenge is not live
+   * (spent/invalidated/expired) — the caller answers generically
+   * either way.
+   */
+  recordMfaChallengeFailure(
+    id: string, nowIso: string, maxAttempts: number,
+  ): Promise<number | undefined>;
+  /**
+   * Atomic single-use spend of a live challenge (SEC-35): exactly
+   * one caller gets the record, everyone else undefined. This is
+   * the gate that turns a verified factor into a session.
+   */
+  consumeMfaChallenge(tokenHash: string, nowIso: string): Promise<MfaChallenge | undefined>;
+  /** Invalidate every live challenge of the account (closure/recovery). */
+  invalidateMfaChallenges(accountId: string, nowIso: string): Promise<void>;
+
   replaceBackupCodes(accountId: string, codes: BackupCode[]): Promise<void>;
   /**
    * Atomic single-use spend of a backup code: true for exactly one
@@ -665,6 +717,10 @@ export interface IdentityConfig {
   mfaMaxFailedAttempts: number;
   /** MFA lock duration after mfaMaxFailedAttempts failures. */
   mfaLockoutMs: number;
+  /** MFA login challenge lifetime (SEC-35); minutes, not hours. */
+  mfaChallengeTtlMs: number;
+  /** Failed factor attempts that kill one MFA login challenge. */
+  mfaChallengeMaxAttempts: number;
   /**
    * Live trusted-device records kept per account (login design 7.1);
    * issuing beyond this revokes the oldest live record first.
@@ -710,6 +766,8 @@ export const DEFAULT_IDENTITY_CONFIG: IdentityConfig = {
   sessionIdleTimeoutMs: 30 * 60 * 1000,
   mfaMaxFailedAttempts: 5,
   mfaLockoutMs: 15 * 60 * 1000,
+  mfaChallengeTtlMs: 5 * 60 * 1000,
+  mfaChallengeMaxAttempts: 5,
   maxTrustedDevicesPerAccount: 10,
   maxSessionsPerAccount: 10,
   sessionEndedRetentionMs: 30 * 24 * 60 * 60 * 1000,
@@ -726,7 +784,11 @@ export type LoginEventOutcome =
   | "success"
   | "invalid_credentials"
   | "locked"
-  | "closed";
+  | "closed"
+  // Password matched, MFA active: a challenge was issued, no
+  // session yet (SEC-35). "success" fires only when the factor
+  // completes and the session is actually issued.
+  | "mfa_challenge";
 
 /**
  * One login attempt for the audit hook (login design 2.5). Carries no
@@ -739,6 +801,51 @@ export interface LoginEvent {
   outcome: LoginEventOutcome;
   accountId?: string;
   deviceLabel: string;
+}
+
+/**
+ * Terms registry port (Wave 23 wiring of the Wave 22 registry in
+ * apps/api/src/server/terms-registry.js). Structural, so the module
+ * never imports the server layer: the host injects the registry and
+ * identity reads current/accepted versions from it and records each
+ * acceptance in it. `placeholder: true` means no approved legal
+ * text is attached to that version yet — consent records carry the
+ * flag so they can never later be read as agreement to approved
+ * text. Without an injected registry the service falls back to the
+ * config versions and keeps acceptance records in process memory
+ * (placeholder honestly true); the wired server always injects one.
+ */
+export interface TermsVersionRecord {
+  version: string;
+  status: "draft" | "effective" | "retired";
+  contentRef: string | null;
+  placeholder: boolean;
+  effectiveFrom: string | null;
+}
+
+export interface TermsAcceptanceRecord {
+  accountId: string;
+  version: string;
+  acceptedAt: string;
+  source: string;
+  placeholder: boolean;
+}
+
+export interface TermsRegistryPort {
+  currentVersion(): TermsVersionRecord | null;
+  acceptedVersions(at?: string): string[];
+  identityTermsConfig(at?: string): {
+    currentTermsVersion: string;
+    acceptedTermsVersions: string[];
+  };
+  recordAcceptance(input: {
+    accountId: string;
+    version: string;
+    at?: string | null;
+    source?: string;
+  }): TermsAcceptanceRecord;
+  latestAcceptance(accountId: string): TermsAcceptanceRecord | null;
+  hasAcceptedCurrent(accountId: string): boolean;
 }
 
 export interface IdentityDeps {
@@ -769,6 +876,32 @@ export interface IdentityDeps {
    */
   onMailJobError?: (error: unknown, job: IdentityMailJob) => void;
   closureBlockers?: ClosureBlockerPort;
+  /**
+   * Kill switch (Wave 23): host-injected so a persisted history can
+   * be replayed at boot (postgres-wiring hydrates it); absent, the
+   * service builds an all-enabled one. Login/authenticate/logout
+   * are never gated by it — see kill-switch.ts.
+   */
+  killSwitch?: import("./kill-switch.ts").KillSwitch;
+  /**
+   * Durable append for every kill-switch flip (write-through). The
+   * toggle route rolls the flag back when this throws, so a flip a
+   * restart would undo is never reported as done.
+   */
+  onKillSwitchChange?: (
+    record: import("./kill-switch.ts").KillSwitchRecord,
+  ) => void | Promise<void>;
+  /** Terms registry (Wave 23); see TermsRegistryPort. */
+  termsRegistry?: TermsRegistryPort;
+  /**
+   * Durable append for each terms acceptance record (write-through
+   * to platform_terms_acceptances in database mode). A failure
+   * surfaces through onTermsAcceptanceError; the registry record
+   * and the account's stored termsVersion still stand, and the
+   * registration answer never claims a durability it did not get.
+   */
+  onTermsAcceptance?: (record: TermsAcceptanceRecord) => void | Promise<void>;
+  onTermsAcceptanceError?: (error: unknown, record: TermsAcceptanceRecord) => void;
   /**
    * Key material (>=32 chars) encrypting MFA secrets at rest. Hosts
    * with durable storage MUST inject a stable value (outside the DB);

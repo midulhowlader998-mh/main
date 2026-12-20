@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { IdentityError } from "./errors.ts";
+import { KillSwitch } from "./kill-switch.ts";
 import { InMemoryIdentityMailQueue } from "./memory-repository.ts";
 import {
   decryptMfaSecret,
@@ -27,12 +28,15 @@ import {
   type IdentityDeps,
   type IdentityMailJob,
   type LoginEvent,
+  type MfaChallenge,
   type MfaCredential,
   type IdentityMailQueue,
   type PrivateProfile,
   type PublicProfile,
   type RecoveryToken,
   type Session,
+  type TermsAcceptanceRecord,
+  type TermsRegistryPort,
   type TrustedDevice,
   type VerificationLevel,
 } from "./types.ts";
@@ -110,9 +114,23 @@ export interface LoginOptions {
    * still required.
    */
   trustedDeviceToken?: unknown;
+  /**
+   * Optional inline second factor (SEC-35): a client that collects
+   * password + code on one screen may present exactly one of these
+   * with the password. For an MFA-enabled account a correct factor
+   * completes the login in this one call; a wrong one is the same
+   * bare AUTH_INVALID as a wrong password. Absent both, the login
+   * answers an MFA challenge instead of a session (see login()).
+   * For an account without MFA both are ignored — the password
+   * alone decides, exactly as before.
+   */
+  totpCode?: unknown;
+  backupCode?: unknown;
 }
 
 export interface LoginResult {
+  /** Discriminant: a session was issued (SEC-35 two-step login). */
+  mfaRequired: false;
   accountId: string;
   /** Explicit so pending-verification accounts are never shown as verified. */
   emailVerified: boolean;
@@ -142,6 +160,24 @@ export interface LoginResult {
   trustedDeviceMaxAgeSeconds: number;
 }
 
+/**
+ * Password matched, MFA is active, NO session issued (SEC-35).
+ * The client collects a TOTP or backup code and posts it with
+ * `challengeToken` to POST /api/v1/auth/login/mfa; only then is a
+ * session issued. The challenge token authenticates nothing else,
+ * expires in minutes, dies after a few wrong factors, and is spent
+ * exactly once. No accountId/session fields ride along — a client
+ * that ignores `mfaRequired` holds nothing usable.
+ */
+export interface MfaChallengeResult {
+  mfaRequired: true;
+  challengeToken: string;
+  challengeExpiresAt: string;
+  methods: readonly ["totp", "backup_code"];
+}
+
+export type LoginOutcome = LoginResult | MfaChallengeResult;
+
 export interface SessionView {
   id: string;
   deviceLabel: string;
@@ -164,6 +200,13 @@ export class IdentityService {
   private readonly onLoginEvent: IdentityDeps["onLoginEvent"];
   private readonly onLoginEventError: IdentityDeps["onLoginEventError"];
   private readonly closureBlockers: IdentityDeps["closureBlockers"];
+  readonly killSwitch: KillSwitch;
+  readonly onKillSwitchChange: IdentityDeps["onKillSwitchChange"];
+  private readonly termsRegistry: TermsRegistryPort | undefined;
+  private readonly onTermsAcceptance: IdentityDeps["onTermsAcceptance"];
+  private readonly onTermsAcceptanceError: IdentityDeps["onTermsAcceptanceError"];
+  /** Acceptance records when no registry is injected (see types.ts). */
+  private readonly fallbackAcceptances: TermsAcceptanceRecord[] = [];
   private readonly mfaEncryptionKey: string;
   private readonly now: () => Date;
   private readonly newId: () => string;
@@ -193,6 +236,13 @@ export class IdentityService {
     this.onLoginEvent = deps.onLoginEvent;
     this.onLoginEventError = deps.onLoginEventError;
     this.closureBlockers = deps.closureBlockers;
+    this.killSwitch = deps.killSwitch ?? new KillSwitch({
+      now: () => this.iso(this.now()),
+    });
+    this.onKillSwitchChange = deps.onKillSwitchChange;
+    this.termsRegistry = deps.termsRegistry;
+    this.onTermsAcceptance = deps.onTermsAcceptance;
+    this.onTermsAcceptanceError = deps.onTermsAcceptanceError;
     if (deps.mfaEncryptionKey !== undefined &&
         (typeof deps.mfaEncryptionKey !== "string" || deps.mfaEncryptionKey.length < 32)) {
       throw new TypeError("mfaEncryptionKey must be at least 32 characters");
@@ -340,7 +390,138 @@ export class IdentityService {
     return undefined;
   }
 
+  // ---- terms registry (Wave 23) ------------------------------------
+  // Current/accepted versions come from the injected registry when
+  // the host wired one (the server always does); config is only the
+  // no-registry fallback for unit-level use. A registry with no
+  // effective version refuses registration honestly (503) rather
+  // than accepting consent to nothing.
+
+  private termsConfig(): {
+    currentTermsVersion: string; acceptedTermsVersions: string[];
+  } {
+    if (!this.termsRegistry) {
+      return {
+        currentTermsVersion: this.config.currentTermsVersion,
+        acceptedTermsVersions: [...this.config.acceptedTermsVersions],
+      };
+    }
+    try {
+      return this.termsRegistry.identityTermsConfig(this.iso(this.now()));
+    } catch (err) {
+      if ((err as { code?: unknown })?.code === "TERMS_NONE_EFFECTIVE") {
+        throw new IdentityError("MODULE_DISABLED", { flag: "terms" });
+      }
+      throw err;
+    }
+  }
+
+  /** Current terms as clients must see them, placeholder explicit. */
+  getCurrentTerms(): {
+    version: string; placeholder: boolean; contentRef: string | null;
+    acceptedVersions: string[];
+  } {
+    const config = this.termsConfig();
+    const current = this.termsRegistry?.currentVersion() ?? null;
+    return {
+      version: config.currentTermsVersion,
+      // No registry record = no approved text known: placeholder.
+      placeholder: current ? current.placeholder : true,
+      contentRef: current?.contentRef ?? null,
+      acceptedVersions: config.acceptedTermsVersions,
+    };
+  }
+
+  private async recordTermsAcceptance(
+    accountId: string, version: string, source: string,
+  ): Promise<TermsAcceptanceRecord> {
+    let record: TermsAcceptanceRecord;
+    try {
+      record = this.termsRegistry
+        ? this.termsRegistry.recordAcceptance({
+            accountId, version, at: this.iso(this.now()), source,
+          })
+        : {
+            accountId, version, acceptedAt: this.iso(this.now()), source,
+            placeholder: true,
+          };
+    } catch (err) {
+      // Registry refused after the account row already landed (e.g.
+      // the version retired mid-registration): keep a fallback
+      // record, surface the failure, never fail a completed
+      // registration or claim a registry record that does not exist.
+      record = {
+        accountId, version, acceptedAt: this.iso(this.now()), source,
+        placeholder: true,
+      };
+      this.fallbackAcceptances.push({ ...record });
+      this.onTermsAcceptanceError?.(err, record);
+      return record;
+    }
+    if (!this.termsRegistry) this.fallbackAcceptances.push({ ...record });
+    if (this.onTermsAcceptance) {
+      try {
+        await this.onTermsAcceptance(record);
+      } catch (err) {
+        // The registry record and account.termsVersion stand; the
+        // durable append failure surfaces here, never as fake proof.
+        this.onTermsAcceptanceError?.(err, record);
+      }
+    }
+    return record;
+  }
+
+  async getTermsStatus(accountId: string): Promise<{
+    currentVersion: string; placeholder: boolean;
+    contentRef: string | null; acceptedVersions: string[];
+    acceptedVersion: string | null; hasAcceptedCurrent: boolean;
+  }> {
+    const account = await this.requireAccount(accountId);
+    const current = this.getCurrentTerms();
+    const latest = this.termsRegistry
+      ? this.termsRegistry.latestAcceptance(accountId)
+      : [...this.fallbackAcceptances].reverse()
+          .find((r) => r.accountId === accountId) ?? null;
+    // Accounts registered before acceptance records existed carry
+    // only account.termsVersion; report that honestly as the
+    // accepted version instead of pretending no consent happened.
+    const acceptedVersion = latest?.version ?? account.termsVersion ?? null;
+    return {
+      currentVersion: current.version,
+      placeholder: current.placeholder,
+      contentRef: current.contentRef,
+      acceptedVersions: current.acceptedVersions,
+      acceptedVersion,
+      hasAcceptedCurrent: this.termsRegistry
+        ? this.termsRegistry.hasAcceptedCurrent(accountId) ||
+          acceptedVersion === current.version
+        : acceptedVersion === current.version,
+    };
+  }
+
+  /** Accept a (newer) terms version; appends a real acceptance record. */
+  async acceptTerms(accountId: string, versionRaw: unknown): Promise<{
+    accepted: true; version: string; placeholder: boolean;
+    hasAcceptedCurrent: boolean;
+  }> {
+    this.killSwitch.assertEnabled("module");
+    const account = await this.requireAccount(accountId);
+    const version = requireTermsAccepted(true, versionRaw);
+    if (!this.termsConfig().acceptedTermsVersions.includes(version)) {
+      throw new IdentityError("VALIDATION_ERROR", { field: "termsVersion" });
+    }
+    const record = await this.recordTermsAcceptance(accountId, version, "acceptance");
+    account.termsVersion = version;
+    account.updatedAt = this.iso(this.now());
+    await this.repo.updateAccount(account);
+    return {
+      accepted: true, version, placeholder: record.placeholder,
+      hasAcceptedCurrent: version === this.getCurrentTerms().version,
+    };
+  }
+
   async register(input: RegisterInput): Promise<RegisterResult> {
+    this.killSwitch.assertEnabled("registration");
     const email = normalizeEmail(input.email);
     const phone = input.phone === undefined ? undefined : normalizePhone(input.phone);
     const handle = normalizeHandle(input.handle);
@@ -352,7 +533,7 @@ export class IdentityService {
     const termsVersion = requireTermsAccepted(input.termsAccepted, input.termsVersion);
     // Consent must name terms the server actually issued (design 7.6):
     // an unknown or retired version is refused before anything is stored.
-    if (!this.config.acceptedTermsVersions.includes(termsVersion)) {
+    if (!this.termsConfig().acceptedTermsVersions.includes(termsVersion)) {
       throw new IdentityError("VALIDATION_ERROR", { field: "termsVersion" });
     }
     const dateOfBirth = assertAgeEligible(
@@ -436,6 +617,11 @@ export class IdentityService {
       throw err;
     }
 
+    // Real acceptance record (Wave 23): only a fresh registration
+    // records consent — the duplicate path above records nothing for
+    // the existing account. Placeholder flag rides the record.
+    await this.recordTermsAcceptance(account.id, termsVersion, "registration");
+
     // Register mail still goes inside the request (design 7.4): a real
     // send is attempted for fresh and duplicate contacts alike, so the
     // honest queued/failed/not_configured state leaks nothing. The
@@ -467,6 +653,7 @@ export class IdentityService {
    * be probed.
    */
   async verifyEmail(tokenRaw: unknown): Promise<VerifyEmailResult> {
+    this.killSwitch.assertEnabled("module");
     if (typeof tokenRaw !== "string" || tokenRaw.length === 0) {
       throw new IdentityError("VERIFICATION_INVALID");
     }
@@ -535,6 +722,7 @@ export class IdentityService {
   }
 
   async resendVerification(emailRaw: unknown): Promise<ResendVerificationResult> {
+    this.killSwitch.assertEnabled("recovery");
     const email = normalizeEmail(emailRaw);
     const verificationDelivery = await this.enqueueMailJob({
       kind: "resend_verification",
@@ -548,6 +736,7 @@ export class IdentityService {
    * in shape or in timing: the mail is queued, never sent inline.
    */
   async requestRecovery(emailRaw: unknown): Promise<{ accepted: true; delivery: DeliveryState }> {
+    this.killSwitch.assertEnabled("recovery");
     const email = normalizeEmail(emailRaw);
     const delivery = await this.enqueueMailJob({ kind: "recovery", email });
     return { accepted: true, delivery };
@@ -564,6 +753,9 @@ export class IdentityService {
    */
   async processMailJob(job: IdentityMailJob): Promise<void> {
     if (!this.mailer) return; // provider gone: old tokens stay untouched
+    // Recovery freeze also stops already-queued mail: a freeze that
+    // still sends recovery links is not a freeze.
+    if (!this.killSwitch.isEnabled("recovery")) return;
     const account = await this.repo.findAccountByEmail(job.email);
     if (!account || account.status === "closed") return;
     const now = this.now();
@@ -701,7 +893,7 @@ export class IdentityService {
     passwordRaw: unknown,
     deviceLabelRaw: unknown = "unknown",
     options: LoginOptions = {},
-  ): Promise<LoginResult> {
+  ): Promise<LoginOutcome> {
     const deviceLabel = this.sanitizeDeviceLabel(deviceLabelRaw);
     const password = typeof passwordRaw === "string" ? passwordRaw : "";
     const overlong = password.length > PASSWORD_MAX_LENGTH;
@@ -804,14 +996,183 @@ export class IdentityService {
       throw new IdentityError("LOGIN_LOCKED");
     }
 
-    await this.repo.clearLoginFailures(fresh.id, this.iso(now));
-
     // Only boolean true remembers (design 2.3); anything else is the
     // short lifetime, never an error.
     const rememberMe =
       options !== null && typeof options === "object"
         ? options.rememberMe === true
         : false;
+
+    // SEC-35: MFA is a second factor, not an alternative proof.
+    // An account with active MFA gets NO session from the password
+    // alone — either an inline factor presented with the password
+    // verifies now, or a short-lived challenge is issued and the
+    // session waits for completeMfaLogin(). The challenge is only
+    // ever revealed after the correct password, so it adds no
+    // enumeration oracle: wrong password / unknown email above are
+    // still the same bare AUTH_INVALID, MFA or not. Failure counts
+    // are cleared only when a session is actually issued.
+    const credential = await this.repo.findMfaCredential(fresh.id);
+    if (credential?.status === "active") {
+      const inline = this.factorProof(options);
+      if (inline) {
+        if (!(await this.verifySecondFactor(fresh.id, credential, inline))) {
+          await this.emitLoginEvent({
+            outcome: "invalid_credentials",
+            accountId: fresh.id,
+            deviceLabel,
+          });
+          throw new IdentityError("AUTH_INVALID");
+        }
+        return this.issueSession(fresh, deviceLabel, rememberMe);
+      }
+      const challengeToken = newOpaqueToken();
+      const challenge: MfaChallenge = {
+        id: this.newId(),
+        accountId: fresh.id,
+        tokenHash: hashToken(challengeToken),
+        deviceLabel,
+        rememberMe,
+        trusted,
+        failedAttempts: 0,
+        createdAt: this.iso(now),
+        expiresAt: this.iso(new Date(now.getTime() + this.config.mfaChallengeTtlMs)),
+        usedAt: undefined,
+        invalidatedAt: undefined,
+      };
+      await this.repo.insertMfaChallenge(challenge, this.iso(now));
+      await this.emitLoginEvent({
+        outcome: "mfa_challenge",
+        accountId: fresh.id,
+        deviceLabel,
+      });
+      return {
+        mfaRequired: true,
+        challengeToken,
+        challengeExpiresAt: challenge.expiresAt,
+        methods: ["totp", "backup_code"],
+      };
+    }
+
+    return this.issueSession(fresh, deviceLabel, rememberMe);
+  }
+
+  /** Exactly one inline factor from login options, or undefined. */
+  private factorProof(
+    options: LoginOptions | { totpCode?: unknown; backupCode?: unknown },
+  ): { totpCode: unknown } | { backupCode: unknown } | undefined {
+    if (options === null || typeof options !== "object") return undefined;
+    const hasTotp = options.totpCode !== undefined;
+    const hasBackup = options.backupCode !== undefined;
+    if (hasTotp && hasBackup) {
+      throw new IdentityError("VALIDATION_ERROR", { field: "proof" });
+    }
+    if (hasTotp) return { totpCode: options.totpCode };
+    if (hasBackup) return { backupCode: options.backupCode };
+    return undefined;
+  }
+
+  /**
+   * Verify one second factor against an ACTIVE credential. TOTP
+   * keeps its replay step + lockout (checkTotp; LOGIN_LOCKED
+   * propagates — the caller already proved the password/session).
+   * A backup code is spent atomically exactly once. Wrong factor
+   * is a plain false; the caller decides the generic error.
+   */
+  private async verifySecondFactor(
+    accountId: string,
+    credential: MfaCredential,
+    proof: { totpCode: unknown } | { backupCode: unknown },
+  ): Promise<boolean> {
+    if ("totpCode" in proof) return this.checkTotp(credential, proof.totpCode);
+    try {
+      await this.consumeBackupCode(accountId, proof.backupCode);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Second login step (SEC-35): spend a live MFA challenge with a
+   * TOTP or backup code and only then issue the session. Every
+   * failure — unknown/expired/spent/exhausted challenge, wrong
+   * factor, MFA disabled since the password step — is the same
+   * bare AUTH_INVALID, except LOGIN_LOCKED when the MFA lock or a
+   * fresh login lock (without a trusted device) applies, which the
+   * password holder may be told. Wrong factors count on the
+   * challenge and kill it at the cap, so backup-code guessing is
+   * bounded per challenge on top of the TOTP lockout. The atomic
+   * challenge spend is the gate: concurrent completions yield one
+   * session (a TOTP replay or a spent backup code stops the rest
+   * even earlier).
+   */
+  async completeMfaLogin(
+    challengeTokenRaw: unknown,
+    proof: { totpCode?: unknown; backupCode?: unknown },
+  ): Promise<LoginResult> {
+    const factor = this.factorProof(proof ?? {});
+    if (!factor) throw new IdentityError("VALIDATION_ERROR", { field: "proof" });
+    if (typeof challengeTokenRaw !== "string" ||
+        challengeTokenRaw.length === 0 || challengeTokenRaw.length > 256) {
+      throw new IdentityError("AUTH_INVALID");
+    }
+    const tokenHash = hashToken(challengeTokenRaw);
+    const challenge = await this.repo.findMfaChallengeByTokenHash(tokenHash);
+    const now = this.now();
+    if (!challenge || !tokenHashEquals(challenge.tokenHash, tokenHash) ||
+        challenge.usedAt !== undefined || challenge.invalidatedAt !== undefined ||
+        new Date(challenge.expiresAt) <= now) {
+      throw new IdentityError("AUTH_INVALID");
+    }
+    const account = await this.repo.findAccountById(challenge.accountId);
+    if (!account || account.status === "closed") {
+      await this.repo.invalidateMfaChallenges(challenge.accountId, this.iso(now));
+      throw new IdentityError("AUTH_INVALID");
+    }
+    const credential = await this.repo.findMfaCredential(account.id);
+    if (credential?.status !== "active") {
+      // MFA was disabled after the password step: this challenge
+      // must not become a session; sign in again from the top.
+      await this.repo.invalidateMfaChallenges(account.id, this.iso(now));
+      throw new IdentityError("AUTH_INVALID");
+    }
+    if (!(await this.verifySecondFactor(account.id, credential, factor))) {
+      await this.repo.recordMfaChallengeFailure(
+        challenge.id, this.iso(now), this.config.mfaChallengeMaxAttempts);
+      await this.emitLoginEvent({
+        outcome: "invalid_credentials",
+        accountId: account.id,
+        deviceLabel: challenge.deviceLabel,
+      });
+      throw new IdentityError("AUTH_INVALID");
+    }
+    const spent = await this.repo.consumeMfaChallenge(tokenHash, this.iso(now));
+    if (!spent) throw new IdentityError("AUTH_INVALID");
+    const fresh = (await this.repo.findAccountById(account.id)) ?? account;
+    if (fresh.status === "closed") throw new IdentityError("ACCOUNT_CLOSED");
+    if (!spent.trusted && fresh.lockedUntil &&
+        new Date(fresh.lockedUntil) > now) {
+      await this.emitLoginEvent({
+        outcome: "locked",
+        accountId: fresh.id,
+        deviceLabel: spent.deviceLabel,
+      });
+      throw new IdentityError("LOGIN_LOCKED");
+    }
+    return this.issueSession(fresh, spent.deviceLabel, spent.rememberMe);
+  }
+
+  /**
+   * Issue the session + fresh trusted-device token for a fully
+   * proven login (password, plus the factor when MFA is active).
+   * This is the ONLY path that mints a login session.
+   */
+  private async issueSession(
+    fresh: Account, deviceLabel: string, rememberMe: boolean,
+  ): Promise<LoginResult> {
+    const now = this.now();
+    await this.repo.clearLoginFailures(fresh.id, this.iso(now));
     const ttlMs = rememberMe ? this.config.sessionTtlMs : this.config.shortSessionTtlMs;
     const token = newOpaqueToken();
     const session: Session = {
@@ -838,10 +1199,12 @@ export class IdentityService {
     );
 
     // A fresh trusted-device token is issued on every success (login
-    // design 7.1); the presented record was already claimed above
-    // (design 8.2), so there is no second revocation here. The
-    // insert prunes the oldest live records beyond the cap. Another
-    // account's presented token is never touched.
+    // design 7.1); the presented record was already claimed during
+    // the password step (design 8.2), so there is no second
+    // revocation here. The insert prunes the oldest live records
+    // beyond the cap. Another account's presented token is never
+    // touched, and no token is issued for an MFA challenge that has
+    // not completed — a half-finished login earns no trust.
     const trustedDeviceToken = newOpaqueToken();
     await this.repo.insertTrustedDevice(
       {
@@ -865,6 +1228,7 @@ export class IdentityService {
       deviceLabel,
     });
     return {
+      mfaRequired: false,
       accountId: fresh.id,
       emailVerified: fresh.emailVerified,
       sessionId: session.id,
@@ -961,6 +1325,7 @@ export class IdentityService {
    * login lock.
    */
   async consumeRecovery(tokenRaw: unknown, newPasswordRaw: unknown): Promise<{ accountId: string }> {
+    this.killSwitch.assertEnabled("recovery");
     validatePassword(newPasswordRaw);
     if (typeof tokenRaw !== "string" || tokenRaw.length === 0) {
       throw new IdentityError("RECOVERY_INVALID");
@@ -996,14 +1361,17 @@ export class IdentityService {
     await this.repo.invalidateRecoveryTokens(fresh.id, nowIso);
     await this.revokeAllSessions(fresh.id);
     await this.repo.revokeAllTrustedDevices(fresh.id, nowIso);
+    await this.repo.invalidateMfaChallenges(fresh.id, nowIso);
     return { accountId: fresh.id };
   }
 
   // ---- MFA (TOTP) + step-up (SEC-30 / SEC-03) --------------------------
   // Enrollment: password proof -> pending secret (shown once) -> first
-  // correct code activates. Step-up: exactly one of password / TOTP /
-  // backup code re-proves identity and stamps THIS session; money
-  // operations read that stamp from the host-bound actor context.
+  // correct code activates. Once active, MFA is a true second factor
+  // (SEC-35): login needs password + factor (challenge flow above),
+  // step-up needs the factor, backup-code reissue needs password +
+  // factor, disable needs password + factor. Money operations read
+  // the step-up stamp from the host-bound actor context.
 
   private async verifyAccountPassword(
     account: Account, passwordRaw: unknown,
@@ -1029,6 +1397,7 @@ export class IdentityService {
   async beginMfaEnrollment(
     accountId: string, passwordRaw: unknown,
   ): Promise<{ secret: string; otpauthUri: string; status: "pending" }> {
+    this.killSwitch.assertEnabled("module");
     const account = await this.requireAccount(accountId);
     await this.verifyAccountPassword(account, passwordRaw);
     const existing = await this.repo.findMfaCredential(accountId);
@@ -1087,6 +1456,7 @@ export class IdentityService {
   async confirmMfaEnrollment(
     accountId: string, codeRaw: unknown, sessionId?: string,
   ): Promise<{ enabled: true }> {
+    this.killSwitch.assertEnabled("module");
     await this.requireAccount(accountId);
     const credential = await this.repo.findMfaCredential(accountId);
     if (!credential || credential.status !== "pending") {
@@ -1106,6 +1476,7 @@ export class IdentityService {
   async disableMfa(
     accountId: string, passwordRaw: unknown, codeRaw?: unknown,
   ): Promise<{ enabled: false }> {
+    this.killSwitch.assertEnabled("module");
     const account = await this.requireAccount(accountId);
     await this.verifyAccountPassword(account, passwordRaw);
     const credential = await this.repo.findMfaCredential(accountId);
@@ -1124,6 +1495,7 @@ export class IdentityService {
       }
     }
     await this.repo.deleteMfaCredential(accountId);
+    await this.repo.invalidateMfaChallenges(accountId, this.iso(this.now()));
     return { enabled: false };
   }
 
@@ -1143,9 +1515,13 @@ export class IdentityService {
 
   /**
    * Re-prove identity for sensitive operations (SEC-03 payout etc.).
-   * Exactly one proof: current password, a TOTP code (MFA must be
-   * active), or a single-use backup code. Success stamps the session;
-   * the stamp — never a client claim — is what money routes trust.
+   * Exactly one proof: current password, a TOTP code, or a
+   * single-use backup code. SEC-35 rule, stated plainly: when MFA
+   * is active the password alone is NOT a step-up proof — the
+   * session already proves possession, so step-up must add the
+   * factor (TOTP or backup code); password-only step-up remains
+   * for accounts without MFA. Success stamps the session; the
+   * stamp — never a client claim — is what money routes trust.
    */
   async stepUp(
     accountId: string, sessionId: string,
@@ -1160,6 +1536,12 @@ export class IdentityService {
     let method: "password" | "totp" | "backup_code";
     if (provided[0] === "password") {
       await this.verifyAccountPassword(account, proof.password);
+      const credential = await this.repo.findMfaCredential(accountId);
+      if (credential?.status === "active") {
+        throw new IdentityError("MFA_REQUIRED", {
+          reason: "mfa_enabled_factor_required",
+        });
+      }
       method = "password";
     } else if (provided[0] === "totpCode") {
       const credential = await this.repo.findMfaCredential(accountId);
@@ -1177,12 +1559,36 @@ export class IdentityService {
     return { stepUpVerifiedAt: await this.stampStepUp(accountId, sessionId), method };
   }
 
-  /** Step-up required: issuing backup codes needs the current password. */
-  async issueBackupCodes(accountId: string, passwordRaw: unknown): Promise<string[]> {
+  /**
+   * Issuing/reissuing backup codes needs the current password and,
+   * when MFA is active, a second factor too (SEC-35): a stolen
+   * password alone must not mint fresh backup codes that bypass
+   * the factor. The factor may be a TOTP code or one existing
+   * backup code (spent, then all codes are replaced). Accounts
+   * without MFA keep the password-only rule.
+   */
+  async issueBackupCodes(
+    accountId: string,
+    passwordRaw: unknown,
+    factor?: { totpCode?: unknown; backupCode?: unknown },
+  ): Promise<string[]> {
+    this.killSwitch.assertEnabled("module");
     const account = await this.requireAccount(accountId);
     const password = typeof passwordRaw === "string" ? passwordRaw : "";
     if (!(await verifyPassword(password, account.passwordHash))) {
       throw new IdentityError("AUTH_INVALID");
+    }
+    const credential = await this.repo.findMfaCredential(accountId);
+    if (credential?.status === "active") {
+      const proof = this.factorProof(factor ?? {});
+      if (!proof) {
+        throw new IdentityError("MFA_REQUIRED", {
+          reason: "mfa_enabled_factor_required",
+        });
+      }
+      if (!(await this.verifySecondFactor(accountId, credential, proof))) {
+        throw new IdentityError("AUTH_INVALID");
+      }
     }
     const codes = Array.from({ length: 10 }, () => newBackupCode());
     await this.repo.replaceBackupCodes(
@@ -1254,6 +1660,7 @@ export class IdentityService {
     accountId: string,
     patch: Record<string, unknown>,
   ): Promise<PrivateProfile> {
+    this.killSwitch.assertEnabled("module");
     const account = await this.requireAccount(accountId);
     for (const key of Object.keys(patch)) {
       if (PROFILE_FORBIDDEN_FIELDS.has(key)) {
@@ -1307,6 +1714,7 @@ export class IdentityService {
     kind: ContactKind,
     valueRaw: unknown,
   ): Promise<ContactView> {
+    this.killSwitch.assertEnabled("module");
     if (kind !== "email" && kind !== "phone") {
       throw new IdentityError("VALIDATION_ERROR", { field: "kind" });
     }
@@ -1353,6 +1761,7 @@ export class IdentityService {
     level: Exclude<VerificationLevel, "none">,
     evidenceRefRaw: unknown,
   ): Promise<{ id: string; status: "pending" }> {
+    this.killSwitch.assertEnabled("module");
     await this.requireAccount(accountId);
     const evidenceRef = requireString(evidenceRefRaw, "evidenceRef", 500);
     const request = {
@@ -1381,6 +1790,7 @@ export class IdentityService {
   }
 
   async requestClosure(accountId: string): Promise<{ closed: true }> {
+    this.killSwitch.assertEnabled("module");
     const account = await this.requireAccount(accountId);
     const blockers = this.closureBlockers
       ? await this.closureBlockers.listBlockers(accountId)
@@ -1399,6 +1809,7 @@ export class IdentityService {
     // No trusted device survives closure (login design 7.1).
     await this.repo.revokeAllTrustedDevices(accountId, nowIso);
     await this.repo.deleteMfaCredential(accountId);
+    await this.repo.invalidateMfaChallenges(accountId, nowIso);
     return { closed: true };
   }
 }

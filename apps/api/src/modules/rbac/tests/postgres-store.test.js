@@ -168,7 +168,9 @@ test("hydrate loads a store the real RbacService can decide with", async () => {
         created_by: "acc_owner", created_at: customRole.createdAt,
         updated_at: customRole.updatedAt,
         permissions: ["tenant.exam.manage"] }] },
-    { match: "FROM rbac_audit_log ORDER BY", rows: [] },
+    { match: "FROM rbac_audit_log ORDER BY id DESC", rows: [] },
+    { match: "count(*)::int", rows: [{ n: 0 }] },
+    { match: "DISTINCT ON", rows: [] },
   ]);
   const hydrated = await store.hydrate();
   assert.equal(queue.length, 0);

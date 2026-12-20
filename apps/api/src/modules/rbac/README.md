@@ -120,6 +120,20 @@ stands even if the hook fails. Denial auditing can be turned off with
 `auditDenials: false` (not recommended). The SQL audit table is append-only
 (update/delete raise).
 
+**Bounded memory (Wave 23).** The in-memory log retains the newest
+`auditLogMaxEntries` events (default 10,000); retained entries are never
+mutated or reordered — rotation removes only the oldest prefix, in
+emission order. With `onAuditArchive(entries)` the prefix is handed to
+the host sink first and only acceptance removes it (a throwing sink
+aborts the mutation, `AUDIT_ARCHIVE_FAILED`, log untouched); without a
+sink it is truncated and counted as dropped — in PostgreSQL wiring the
+append-only `rbac_audit_log` table is the archive, so nothing durable
+is lost. `auditLogStats()` reports retained/total/archived/dropped and
+the policy. Hydrate loads only the newest window plus the durable
+total and the latest `kill_switch_changed` event per flag, so rotation
+can never lose kill-switch state across a restart. Kill-switch history
+is likewise capped (`maxHistory`, default 10,000, drops counted).
+
 ## Kill-switch
 
 Flags `module`, `roleAssignment`, `customRoles` (actor + reason required to

@@ -24,6 +24,22 @@ function makeService(overrides: Partial<ConstructorParameters<typeof IdentitySer
   return { repo, service };
 }
 
+/**
+ * Login that must issue a session (SEC-35): accounts in these tests
+ * have no MFA unless a test enrolls it, so a challenge answer here
+ * is a failure, not a shape to thread through every assertion.
+ */
+async function loginOk(
+  service: IdentityService,
+  ...args: Parameters<IdentityService["login"]>
+) {
+  const result = await service.login(...args);
+  if (result.mfaRequired) {
+    throw new Error("expected a session, got an MFA challenge");
+  }
+  return result;
+}
+
 const valid = {
   email: "Midul@Example.com",
   handle: "midul_h",
@@ -150,7 +166,7 @@ test("duplicate email gets the identical acceptance; an unverified phone claim b
   const after = await repo.findAccountByEmail("midul@example.com");
   assert.equal(after!.passwordHash, before.passwordHash);
   await expectCode(
-    service.login(valid.email, "another strong password"),
+    loginOk(service, valid.email, "another strong password"),
     "AUTH_INVALID",
   );
   // The notice went to the owner's mailbox, and no verification token
@@ -217,7 +233,7 @@ test("login issues a session; token is stored only as a hash", async () => {
   const { repo, service } = makeService();
   await service.register(valid);
   const accountId = await registeredId(repo);
-  const login = await service.login("midul@example.com", valid.password, "phone");
+  const login = await loginOk(service, "midul@example.com", valid.password, "phone");
   assert.equal(login.accountId, accountId);
   const stored = await repo.listSessions(accountId);
   assert.equal(stored.length, 1);
@@ -230,8 +246,8 @@ test("login issues a session; token is stored only as a hash", async () => {
 test("wrong password and unknown email give the same generic error", async () => {
   const { service } = makeService();
   await service.register(valid);
-  await expectCode(service.login(valid.email, "wrong password!"), "AUTH_INVALID");
-  await expectCode(service.login("nobody@example.com", valid.password), "AUTH_INVALID");
+  await expectCode(loginOk(service, valid.email, "wrong password!"), "AUTH_INVALID");
+  await expectCode(loginOk(service, "nobody@example.com", valid.password), "AUTH_INVALID");
 });
 
 test("repeated failures lock login temporarily, then it recovers", async () => {
@@ -242,11 +258,11 @@ test("repeated failures lock login temporarily, then it recovers", async () => {
   });
   await service.register(valid);
   for (let i = 0; i < 3; i++) {
-    await expectCode(service.login(valid.email, "wrong password!"), "AUTH_INVALID");
+    await expectCode(loginOk(service, valid.email, "wrong password!"), "AUTH_INVALID");
   }
-  await expectCode(service.login(valid.email, valid.password), "LOGIN_LOCKED");
+  await expectCode(loginOk(service, valid.email, valid.password), "LOGIN_LOCKED");
   clock = new Date(clock.getTime() + 61_000);
-  const login = await service.login(valid.email, valid.password);
+  const login = await loginOk(service, valid.email, valid.password);
   assert.ok(login.sessionToken);
 });
 
@@ -256,7 +272,7 @@ test("revoked session fails immediately; other accounts' sessions are invisible"
   await service.register({ ...valid, email: "b@example.com", handle: "user_b" });
   const aId = await registeredId(repo);
   const bId = await registeredId(repo, "b@example.com");
-  const loginA = await service.login(valid.email, valid.password);
+  const loginA = await loginOk(service, valid.email, valid.password);
   await expectCode(service.revokeSession(bId, loginA.sessionId), "SESSION_REVOKED");
   await service.revokeSession(aId, loginA.sessionId);
   await expectCode(service.authenticate(loginA.sessionToken), "SESSION_REVOKED");
@@ -272,7 +288,7 @@ test("expired session is rejected", async () => {
     config: { sessionTtlMs: 1000, shortSessionTtlMs: 1000 },
   });
   await service.register(valid);
-  const login = await service.login(valid.email, valid.password);
+  const login = await loginOk(service, valid.email, valid.password);
   clock = new Date(clock.getTime() + 2000);
   await expectCode(service.authenticate(login.sessionToken), "SESSION_REVOKED");
 });
@@ -289,7 +305,7 @@ test("recovery is single-use, resets password and revokes all sessions", async (
     },
   });
   await service.register(valid);
-  const login = await service.login(valid.email, valid.password);
+  const login = await loginOk(service, valid.email, valid.password);
   const request = await service.requestRecovery(valid.email);
   // "accepted", never "queued": the send happens later, from the queue,
   // so neither shape nor timing can reveal whether the account exists.
@@ -299,8 +315,8 @@ test("recovery is single-use, resets password and revokes all sessions", async (
   assert.equal(sent.length, 1);
   await service.consumeRecovery(sent[0], "a brand new password");
   await expectCode(service.authenticate(login.sessionToken), "SESSION_REVOKED");
-  await expectCode(service.login(valid.email, valid.password), "AUTH_INVALID");
-  assert.ok((await service.login(valid.email, "a brand new password")).sessionToken);
+  await expectCode(loginOk(service, valid.email, valid.password), "AUTH_INVALID");
+  assert.ok((await loginOk(service, valid.email, "a brand new password")).sessionToken);
   await expectCode(service.consumeRecovery(sent[0], "another new password"), "RECOVERY_INVALID");
 });
 
@@ -401,10 +417,10 @@ test("closure is blocked by outstanding items, otherwise closes and revokes sess
   const { repo, service } = makeService();
   await service.register(valid);
   const bId = await registeredId(repo);
-  const login = await service.login(valid.email, valid.password);
+  const login = await loginOk(service, valid.email, valid.password);
   assert.deepEqual(await service.requestClosure(bId), { closed: true });
   await expectCode(service.authenticate(login.sessionToken), "SESSION_REVOKED");
-  await expectCode(service.login(valid.email, valid.password), "ACCOUNT_CLOSED");
+  await expectCode(loginOk(service, valid.email, valid.password), "ACCOUNT_CLOSED");
 });
 
 test("export contains own data and no secrets", async () => {
@@ -423,7 +439,10 @@ test("routes declare permissions and login sets a session cookie token", async (
   const routes = identityRoutes(service);
   for (const route of routes) {
     assert.ok(route.path.startsWith("/api/v1/"), route.path);
-    assert.ok(route.permission === "public" || route.permission === "authenticated");
+    assert.ok(
+      route.permission === "public" || route.permission === "authenticated" ||
+      route.permission === "platform.audit.read" ||
+      route.permission === "platform.kill_switch.toggle");
   }
   const register = routes.find((r) => r.path === "/api/v1/identity/accounts")!;
   const created = await register.handler({
@@ -454,7 +473,7 @@ test("logout route revokes the current session and clears the cookie", async () 
   const routes = identityRoutes(service);
   await service.register(valid);
   const accountId = await registeredId(repo);
-  const login = await service.login(valid.email, valid.password);
+  const login = await loginOk(service, valid.email, valid.password);
   const logout = routes.find((r) => r.path === "/api/v1/auth/logout")!;
   assert.equal(logout.permission, "authenticated");
   const result = await logout.handler({
@@ -501,7 +520,7 @@ test("verifyEmail activates the account, verifies the contact, raises level to c
   await service.register(valid);
   const accountId = await registeredId(repo);
   // Pending accounts can sign in, but the result says unverified plainly.
-  const pendingLogin = await service.login(valid.email, valid.password);
+  const pendingLogin = await loginOk(service, valid.email, valid.password);
   assert.equal(pendingLogin.emailVerified, false);
 
   assert.deepEqual(await service.verifyEmail(sent.verification[0]!.token), {
@@ -518,7 +537,7 @@ test("verifyEmail activates the account, verifies the contact, raises level to c
     hashToken(sent.verification[0]!.token),
   );
   assert.ok(record!.usedAt);
-  const login = await service.login(valid.email, valid.password);
+  const login = await loginOk(service, valid.email, valid.password);
   assert.equal(login.emailVerified, true);
 });
 
@@ -1068,7 +1087,7 @@ test("P1-2: the same recovery token raced with different passwords succeeds exac
     }
   }
   // The stored password is the winner's, and only the winner's.
-  const login = await service.login(valid.email, passwords[winIndexes[0]!]!);
+  const login = await loginOk(service, valid.email, passwords[winIndexes[0]!]!);
   assert.ok(login.sessionToken);
 });
 
@@ -1229,7 +1248,7 @@ test("P1-3/P2-3: no mailer or a failing mailer never kills the delivered link", 
 
   assert.deepEqual(await service.verifyEmail(registerToken), { verified: true });
   await service.consumeRecovery(deliveredRecovery, "a brand new password");
-  assert.ok((await service.login(valid.email, "a brand new password")).sessionToken);
+  assert.ok((await loginOk(service, valid.email, "a brand new password")).sessionToken);
 });
 
 test("P1-3: a candidate token clicked before promotion works and is never revived", async () => {
@@ -1315,12 +1334,12 @@ test("P1-4: login reveals closed/locked only after the correct password, never l
     }
   };
   // Unknown email, wrong password on a closed account: same error.
-  await collect(service.login("ghost@example.com", valid.password));
-  await collect(service.login("closed@example.com", "wrong password!"));
+  await collect(loginOk(service, "ghost@example.com", valid.password));
+  await collect(loginOk(service, "closed@example.com", "wrong password!"));
   // One wrong password locks the active account (limit 1) with the
   // same generic error; wrong password while locked is identical too.
-  await collect(service.login(valid.email, "wrong password!"));
-  await collect(service.login(valid.email, "wrong password!"));
+  await collect(loginOk(service, valid.email, "wrong password!"));
+  await collect(loginOk(service, valid.email, "wrong password!"));
   assert.equal(failures.length, 4);
   for (const err of failures) {
     assert.equal(err.code, "AUTH_INVALID");
@@ -1330,9 +1349,9 @@ test("P1-4: login reveals closed/locked only after the correct password, never l
     assert.equal(err.details, undefined);
   }
   // Correct password: status is revealed, but no lock expiry anywhere.
-  await expectCode(service.login("closed@example.com", valid.password), "ACCOUNT_CLOSED");
+  await expectCode(loginOk(service, "closed@example.com", valid.password), "ACCOUNT_CLOSED");
   try {
-    await service.login(valid.email, valid.password);
+    await loginOk(service, valid.email, valid.password);
     assert.fail("expected LOGIN_LOCKED");
   } catch (err) {
     assert.ok(err instanceof IdentityError);
@@ -1344,7 +1363,7 @@ test("P1-4: login reveals closed/locked only after the correct password, never l
   await service.requestRecovery(valid.email);
   await service.drainMailQueue();
   await service.consumeRecovery(sent.recovery[0]!.token, "a brand new password");
-  assert.ok((await service.login(valid.email, "a brand new password")).sessionToken);
+  assert.ok((await loginOk(service, valid.email, "a brand new password")).sessionToken);
 });
 
 test("P1-4: lock does not extend inside the lock, escalates with a cap, success clears it", async () => {
@@ -1363,21 +1382,21 @@ test("P1-4: lock does not extend inside the lock, escalates with a cap, success 
     clock = new Date(clock.getTime() + ms);
   };
   // First lock: 1000ms. Attempts inside it must not extend it.
-  await expectCode(service.login(valid.email, "wrong password!"), "AUTH_INVALID");
+  await expectCode(loginOk(service, valid.email, "wrong password!"), "AUTH_INVALID");
   advance(600);
-  await expectCode(service.login(valid.email, "wrong password!"), "AUTH_INVALID");
-  await expectCode(service.login(valid.email, valid.password), "LOGIN_LOCKED");
+  await expectCode(loginOk(service, valid.email, "wrong password!"), "AUTH_INVALID");
+  await expectCode(loginOk(service, valid.email, valid.password), "LOGIN_LOCKED");
   advance(401); // past the original expiry, inside any extended one
   // Second lock escalates to the 1500ms cap (not 2000ms).
-  await expectCode(service.login(valid.email, "wrong password!"), "AUTH_INVALID");
+  await expectCode(loginOk(service, valid.email, "wrong password!"), "AUTH_INVALID");
   advance(1499);
-  await expectCode(service.login(valid.email, valid.password), "LOGIN_LOCKED");
+  await expectCode(loginOk(service, valid.email, valid.password), "LOGIN_LOCKED");
   advance(2);
-  assert.ok((await service.login(valid.email, valid.password)).sessionToken);
+  assert.ok((await loginOk(service, valid.email, valid.password)).sessionToken);
   // Success cleared the escalation: the next lock is 1000ms again.
-  await expectCode(service.login(valid.email, "wrong password!"), "AUTH_INVALID");
+  await expectCode(loginOk(service, valid.email, "wrong password!"), "AUTH_INVALID");
   advance(1001);
-  assert.ok((await service.login(valid.email, valid.password)).sessionToken);
+  assert.ok((await loginOk(service, valid.email, valid.password)).sessionToken);
 });
 
 test("P1-4: concurrent wrong passwords are counted exactly and lock once", async () => {
@@ -1386,18 +1405,18 @@ test("P1-4: concurrent wrong passwords are counted exactly and lock once", async
   });
   await service.register(valid);
   const results = await Promise.allSettled(
-    Array.from({ length: 4 }, () => service.login(valid.email, "wrong password!")),
+    Array.from({ length: 4 }, () => loginOk(service, valid.email, "wrong password!")),
   );
   assert.ok(results.every((r) => r.status === "rejected"));
   const account = await repo.findAccountByEmail("midul@example.com");
   assert.equal(account!.failedLoginAttempts, 4);
   assert.equal(account!.lockedUntil, undefined);
   // The fifth failure trips the lock exactly once.
-  await expectCode(service.login(valid.email, "wrong password!"), "AUTH_INVALID");
+  await expectCode(loginOk(service, valid.email, "wrong password!"), "AUTH_INVALID");
   const locked = await repo.findAccountByEmail("midul@example.com");
   assert.equal(locked!.lockoutLevel, 1);
   assert.ok(locked!.lockedUntil);
-  await expectCode(service.login(valid.email, valid.password), "LOGIN_LOCKED");
+  await expectCode(loginOk(service, valid.email, valid.password), "LOGIN_LOCKED");
 });
 
 test("P2: termsVersion must be a server-accepted version", async () => {
@@ -1498,7 +1517,7 @@ test("login: malformed email and empty password are the same AUTH_INVALID as a w
     }
   };
   // Reference failure: right email, wrong password.
-  await collect(service.login(valid.email, "wrong password!"));
+  await collect(loginOk(service, valid.email, "wrong password!"));
   // Malformed emails, including a malformed spelling of the real one,
   // a non-string and an empty one — all with the correct password.
   for (const email of [
@@ -1513,11 +1532,11 @@ test("login: malformed email and empty password are the same AUTH_INVALID as a w
     42,
     {},
   ]) {
-    await collect(service.login(email, valid.password));
+    await collect(loginOk(service, email, valid.password));
   }
   // Empty and non-string passwords on the real email.
   for (const password of ["", undefined, null, 42, {}]) {
-    await collect(service.login(valid.email, password));
+    await collect(loginOk(service, valid.email, password));
   }
   assert.equal(failures.length, 16);
   for (const err of failures) {
@@ -1538,14 +1557,14 @@ test("login: overlong password never matches, even with the correct password as 
   // Correct password plus padding past the 128-char registration cap.
   const padded = valid.password + "x".repeat(200);
   assert.ok(padded.length > 128);
-  await expectCode(service.login(valid.email, padded), "AUTH_INVALID");
+  await expectCode(loginOk(service, valid.email, padded), "AUTH_INVALID");
   // A huge input is refused the same way, not fed to the real hash.
-  await expectCode(service.login(valid.email, "y".repeat(100_000)), "AUTH_INVALID");
+  await expectCode(loginOk(service, valid.email, "y".repeat(100_000)), "AUTH_INVALID");
   // Exactly at the cap is an ordinary wrong password, same answer.
-  await expectCode(service.login(valid.email, "z".repeat(128)), "AUTH_INVALID");
+  await expectCode(loginOk(service, valid.email, "z".repeat(128)), "AUTH_INVALID");
   assert.equal((await repo.listSessions(accountId)).length, 0);
   // The real password still works afterwards.
-  assert.ok((await service.login(valid.email, valid.password)).sessionToken);
+  assert.ok((await loginOk(service, valid.email, valid.password)).sessionToken);
 });
 
 test("login: overlong and empty attempts count toward the lock like wrong passwords", async () => {
@@ -1554,11 +1573,11 @@ test("login: overlong and empty attempts count toward the lock like wrong passwo
   });
   await service.register(valid);
   await expectCode(
-    service.login(valid.email, valid.password + "x".repeat(200)),
+    loginOk(service, valid.email, valid.password + "x".repeat(200)),
     "AUTH_INVALID",
   );
-  await expectCode(service.login(valid.email, ""), "AUTH_INVALID");
-  await expectCode(service.login(valid.email, valid.password), "LOGIN_LOCKED");
+  await expectCode(loginOk(service, valid.email, ""), "AUTH_INVALID");
+  await expectCode(loginOk(service, valid.email, valid.password), "LOGIN_LOCKED");
 });
 
 test("login: rememberMe true gets the long lifetime, everything else the short one", async () => {
@@ -1568,14 +1587,14 @@ test("login: rememberMe true gets the long lifetime, everything else the short o
   const shortMs = 12 * 60 * 60 * 1000;
   const longMs = 30 * 24 * 60 * 60 * 1000;
 
-  const remembered = await service.login(valid.email, valid.password, "phone", {
+  const remembered = await loginOk(service, valid.email, valid.password, "phone", {
     rememberMe: true,
   });
   assert.equal(remembered.expiresAt, new Date(NOW.getTime() + longMs).toISOString());
   assert.equal(remembered.sessionCookieMaxAgeSeconds, longMs / 1000);
 
   for (const rememberMe of [false, undefined, "true", 1, null, {}]) {
-    const login = await service.login(valid.email, valid.password, "phone", {
+    const login = await loginOk(service, valid.email, valid.password, "phone", {
       rememberMe,
     });
     assert.equal(
@@ -1586,7 +1605,7 @@ test("login: rememberMe true gets the long lifetime, everything else the short o
     assert.equal(login.sessionCookieMaxAgeSeconds, shortMs / 1000);
   }
   // Absent options entirely: short lifetime too.
-  const absent = await service.login(valid.email, valid.password);
+  const absent = await loginOk(service, valid.email, valid.password);
   assert.equal(absent.expiresAt, new Date(NOW.getTime() + shortMs).toISOString());
   assert.equal(absent.sessionCookieMaxAgeSeconds, shortMs / 1000);
 
@@ -1608,12 +1627,12 @@ test("login: configured lifetimes drive both expiresAt and cookie Max-Age", asyn
     config: { sessionTtlMs: 100_000, shortSessionTtlMs: 10_000 },
   });
   await service.register(valid);
-  const long = await service.login(valid.email, valid.password, "web", {
+  const long = await loginOk(service, valid.email, valid.password, "web", {
     rememberMe: true,
   });
   assert.equal(long.expiresAt, new Date(NOW.getTime() + 100_000).toISOString());
   assert.equal(long.sessionCookieMaxAgeSeconds, 100);
-  const short = await service.login(valid.email, valid.password, "web");
+  const short = await loginOk(service, valid.email, valid.password, "web");
   assert.equal(short.expiresAt, new Date(NOW.getTime() + 10_000).toISOString());
   assert.equal(short.sessionCookieMaxAgeSeconds, 10);
 });
@@ -1623,7 +1642,7 @@ test("login: pending-verification account signs in with emailVerified false, pla
   await service.register(valid);
   const account = await repo.findAccountByEmail("midul@example.com");
   assert.equal(account!.status, "pending_verification");
-  const login = await service.login(valid.email, valid.password);
+  const login = await loginOk(service, valid.email, valid.password);
   assert.equal(login.emailVerified, false);
   assert.ok(login.sessionToken);
 });
@@ -1642,14 +1661,14 @@ test("login: audit hook fires once per attempt, all four outcomes, no secrets", 
   const closedId = await registeredId(repo, "closed@example.com");
   await service.requestClosure(closedId);
 
-  const login = await service.login(valid.email, valid.password, "phone");
-  await expectCode(service.login("ghost@example.com", valid.password, "phone"), "AUTH_INVALID");
-  await expectCode(service.login("not-an-email", valid.password, "phone"), "AUTH_INVALID");
-  await expectCode(service.login(valid.email, "wrong password!", "phone"), "AUTH_INVALID");
+  const login = await loginOk(service, valid.email, valid.password, "phone");
+  await expectCode(loginOk(service, "ghost@example.com", valid.password, "phone"), "AUTH_INVALID");
+  await expectCode(loginOk(service, "not-an-email", valid.password, "phone"), "AUTH_INVALID");
+  await expectCode(loginOk(service, valid.email, "wrong password!", "phone"), "AUTH_INVALID");
   // Limit 1: the wrong password above locked the account.
-  await expectCode(service.login(valid.email, valid.password, "phone"), "LOGIN_LOCKED");
+  await expectCode(loginOk(service, valid.email, valid.password, "phone"), "LOGIN_LOCKED");
   await expectCode(
-    service.login("closed@example.com", valid.password, "phone"),
+    loginOk(service, "closed@example.com", valid.password, "phone"),
     "ACCOUNT_CLOSED",
   );
 
@@ -1683,9 +1702,9 @@ test("login: a throwing audit hook never changes the answer; failure is observed
   });
   await service.register(valid);
   // Success stays success, failure stays the same AUTH_INVALID.
-  const login = await service.login(valid.email, valid.password);
+  const login = await loginOk(service, valid.email, valid.password);
   assert.ok(login.sessionToken);
-  await expectCode(service.login(valid.email, "wrong password!"), "AUTH_INVALID");
+  await expectCode(loginOk(service, valid.email, "wrong password!"), "AUTH_INVALID");
   assert.equal(calls, 2);
   assert.equal(observed.length, 2);
   assert.ok(observed[0]!.error instanceof Error);
@@ -1704,9 +1723,9 @@ test("login: a throwing audit hook never changes the answer; failure is observed
     },
   });
   await broken.service.register(valid);
-  assert.ok((await broken.service.login(valid.email, valid.password)).sessionToken);
+  assert.ok((await loginOk(broken.service, valid.email, valid.password)).sessionToken);
   await expectCode(
-    broken.service.login(valid.email, "wrong password!"),
+    loginOk(broken.service, valid.email, "wrong password!"),
     "AUTH_INVALID",
   );
 });
@@ -1722,12 +1741,12 @@ test("login: deviceLabel is sanitized before storage and audit", async () => {
   const accountId = await registeredId(repo);
 
   for (const raw of [42, null, undefined, {}, [], true]) {
-    await service.login(valid.email, valid.password, raw);
+    await loginOk(service, valid.email, valid.password, raw);
   }
-  await service.login(valid.email, valid.password, "ph\u0000one\u001f\nX\u007f");
-  await service.login(valid.email, valid.password, "  spaced  ");
-  await service.login(valid.email, valid.password, "\u0001\u0002");
-  await service.login(valid.email, valid.password, "a".repeat(200));
+  await loginOk(service, valid.email, valid.password, "ph\u0000one\u001f\nX\u007f");
+  await loginOk(service, valid.email, valid.password, "  spaced  ");
+  await loginOk(service, valid.email, valid.password, "\u0001\u0002");
+  await loginOk(service, valid.email, valid.password, "a".repeat(200));
 
   const labels = (await repo.listSessions(accountId))
     .map((s) => s.deviceLabel)
@@ -1769,7 +1788,7 @@ test("login: many concurrent failures lock exactly once and never extend the loc
   await service.register(valid);
   const results = await Promise.allSettled(
     Array.from({ length: 12 }, () =>
-      service.login(valid.email, "wrong password!"),
+      loginOk(service, valid.email, "wrong password!"),
     ),
   );
   assert.ok(results.every((r) => r.status === "rejected"));
@@ -1786,7 +1805,7 @@ test("login: many concurrent failures lock exactly once and never extend the loc
     account!.lockedUntil,
     new Date(NOW.getTime() + 60_000).toISOString(),
   );
-  await expectCode(service.login(valid.email, valid.password), "LOGIN_LOCKED");
+  await expectCode(loginOk(service, valid.email, valid.password), "LOGIN_LOCKED");
 });
 
 // ---------------------------------------------------------------------------
@@ -1805,7 +1824,7 @@ test("trusted device: correct password enters during a lock, counts clear, wrong
   await service.register(valid);
   const accountId = await registeredId(repo);
 
-  const first = await service.login(valid.email, valid.password, "phone");
+  const first = await loginOk(service, valid.email, valid.password, "phone");
   assert.ok(first.trustedDeviceToken.length >= 40);
   assert.equal(
     first.trustedDeviceMaxAgeSeconds,
@@ -1822,25 +1841,25 @@ test("trusted device: correct password enters during a lock, counts clear, wrong
   );
 
   // Someone else trips the lock with two wrong passwords.
-  await expectCode(service.login(valid.email, "wrong password!"), "AUTH_INVALID");
-  await expectCode(service.login(valid.email, "wrong password!"), "AUTH_INVALID");
+  await expectCode(loginOk(service, valid.email, "wrong password!"), "AUTH_INVALID");
+  await expectCode(loginOk(service, valid.email, "wrong password!"), "AUTH_INVALID");
   const locked = await repo.findAccountById(accountId);
   assert.ok(locked!.lockedUntil);
 
   // No token, garbage token and non-string token: still locked, same shape.
-  await expectCode(service.login(valid.email, valid.password), "LOGIN_LOCKED");
+  await expectCode(loginOk(service, valid.email, valid.password), "LOGIN_LOCKED");
   await expectCode(
-    service.login(valid.email, valid.password, "phone", {
+    loginOk(service, valid.email, valid.password, "phone", {
       trustedDeviceToken: "garbage-token-that-matches-nothing",
     }),
     "LOGIN_LOCKED",
   );
   await expectCode(
-    service.login(valid.email, valid.password, "phone", { trustedDeviceToken: 42 }),
+    loginOk(service, valid.email, valid.password, "phone", { trustedDeviceToken: 42 }),
     "LOGIN_LOCKED",
   );
   await expectCode(
-    service.login(valid.email, valid.password, "phone", {
+    loginOk(service, valid.email, valid.password, "phone", {
       trustedDeviceToken: "x".repeat(5000),
     }),
     "LOGIN_LOCKED",
@@ -1849,7 +1868,7 @@ test("trusted device: correct password enters during a lock, counts clear, wrong
   // Wrong password from the trusted device: same AUTH_INVALID as
   // anywhere, and the running lock is neither counted nor extended.
   await expectCode(
-    service.login(valid.email, "wrong password!", "phone", {
+    loginOk(service, valid.email, "wrong password!", "phone", {
       trustedDeviceToken: first.trustedDeviceToken,
     }),
     "AUTH_INVALID",
@@ -1858,7 +1877,7 @@ test("trusted device: correct password enters during a lock, counts clear, wrong
 
   // Correct password from the trusted device enters despite the lock,
   // clears the failure count and the lock, and rotates the token.
-  const bypass = await service.login(valid.email, valid.password, "phone", {
+  const bypass = await loginOk(service, valid.email, valid.password, "phone", {
     trustedDeviceToken: first.trustedDeviceToken,
   });
   assert.ok(bypass.sessionToken);
@@ -1870,7 +1889,7 @@ test("trusted device: correct password enters during a lock, counts clear, wrong
 
   // A wrong password with a trusted token still counts toward the lock.
   await expectCode(
-    service.login(valid.email, "wrong password!", "phone", {
+    loginOk(service, valid.email, "wrong password!", "phone", {
       trustedDeviceToken: bypass.trustedDeviceToken,
     }),
     "AUTH_INVALID",
@@ -1885,27 +1904,27 @@ test("trusted device: another account's token earns nothing, is not revoked; clo
   await service.register(valid);
   await service.register({ ...valid, email: "other@example.com", handle: "other_h" });
   await service.register({ ...valid, email: "closed@example.com", handle: "closed_h" });
-  const other = await service.login("other@example.com", valid.password, "phone");
-  const closed = await service.login("closed@example.com", valid.password, "phone");
+  const other = await loginOk(service, "other@example.com", valid.password, "phone");
+  const closed = await loginOk(service, "closed@example.com", valid.password, "phone");
   await service.requestClosure(await registeredId(repo, "closed@example.com"));
 
   // Lock the first account; the other account's token must not bypass it.
-  await expectCode(service.login(valid.email, "wrong password!"), "AUTH_INVALID");
+  await expectCode(loginOk(service, valid.email, "wrong password!"), "AUTH_INVALID");
   await expectCode(
-    service.login(valid.email, valid.password, "phone", {
+    loginOk(service, valid.email, valid.password, "phone", {
       trustedDeviceToken: other.trustedDeviceToken,
     }),
     "LOGIN_LOCKED",
   );
   // Presenting it did not revoke it: its owner still rotates normally.
-  const otherAgain = await service.login("other@example.com", valid.password, "phone", {
+  const otherAgain = await loginOk(service, "other@example.com", valid.password, "phone", {
     trustedDeviceToken: other.trustedDeviceToken,
   });
   assert.ok(otherAgain.sessionToken);
 
   // Closed account: correct password plus its own token still refuses.
   await expectCode(
-    service.login("closed@example.com", valid.password, "phone", {
+    loginOk(service, "closed@example.com", valid.password, "phone", {
       trustedDeviceToken: closed.trustedDeviceToken,
     }),
     "ACCOUNT_CLOSED",
@@ -1918,23 +1937,23 @@ test("trusted device: rotation kills the presented token, the new one bypasses",
   });
   await service.register(valid);
   const accountId = await registeredId(repo);
-  const first = await service.login(valid.email, valid.password, "phone");
-  const second = await service.login(valid.email, valid.password, "phone", {
+  const first = await loginOk(service, valid.email, valid.password, "phone");
+  const second = await loginOk(service, valid.email, valid.password, "phone", {
     trustedDeviceToken: first.trustedDeviceToken,
   });
   const records = await repo.listTrustedDevices(accountId);
   const firstRecord = records.find((d) => d.tokenHash === hashToken(first.trustedDeviceToken));
   assert.ok(firstRecord!.revokedAt, "presented record revoked on rotation");
 
-  await expectCode(service.login(valid.email, "wrong password!"), "AUTH_INVALID");
+  await expectCode(loginOk(service, valid.email, "wrong password!"), "AUTH_INVALID");
   // The rotated-away token is dead: no bypass.
   await expectCode(
-    service.login(valid.email, valid.password, "phone", {
+    loginOk(service, valid.email, valid.password, "phone", {
       trustedDeviceToken: first.trustedDeviceToken,
     }),
     "LOGIN_LOCKED",
   );
-  const third = await service.login(valid.email, valid.password, "phone", {
+  const third = await loginOk(service, valid.email, valid.password, "phone", {
     trustedDeviceToken: second.trustedDeviceToken,
   });
   assert.ok(third.sessionToken);
@@ -1948,7 +1967,7 @@ test("trusted device: live cap prunes the oldest first, even under concurrent lo
   const accountId = await registeredId(repo);
   const tokens: string[] = [];
   for (let i = 0; i < 5; i++) {
-    tokens.push((await service.login(valid.email, valid.password, "phone")).trustedDeviceToken);
+    tokens.push((await loginOk(service, valid.email, valid.password, "phone")).trustedDeviceToken);
   }
   const records = await repo.listTrustedDevices(accountId);
   assert.equal(records.length, 5);
@@ -1960,14 +1979,14 @@ test("trusted device: live cap prunes the oldest first, even under concurrent lo
   );
 
   // The pruned oldest token earns no bypass; the newest does.
-  await expectCode(service.login(valid.email, "wrong password!"), "AUTH_INVALID");
+  await expectCode(loginOk(service, valid.email, "wrong password!"), "AUTH_INVALID");
   await expectCode(
-    service.login(valid.email, valid.password, "phone", { trustedDeviceToken: tokens[0] }),
+    loginOk(service, valid.email, valid.password, "phone", { trustedDeviceToken: tokens[0] }),
     "LOGIN_LOCKED",
   );
   assert.ok(
     (
-      await service.login(valid.email, valid.password, "phone", {
+      await loginOk(service, valid.email, valid.password, "phone", {
         trustedDeviceToken: tokens[4],
       })
     ).sessionToken,
@@ -1978,7 +1997,7 @@ test("trusted device: live cap prunes the oldest first, even under concurrent lo
   await race.service.register(valid);
   const raceId = await registeredId(race.repo);
   await Promise.all(
-    Array.from({ length: 8 }, () => race.service.login(valid.email, valid.password, "phone")),
+    Array.from({ length: 8 }, () => loginOk(race.service, valid.email, valid.password, "phone")),
   );
   const raceRecords = await race.repo.listTrustedDevices(raceId);
   assert.equal(raceRecords.filter((d) => d.revokedAt === undefined).length, 3);
@@ -2035,8 +2054,8 @@ test("trusted device: recovery and closure revoke every trusted device", async (
   });
   await service.register(valid);
   const accountId = await registeredId(repo);
-  const first = await service.login(valid.email, valid.password, "phone");
-  const second = await service.login(valid.email, valid.password, "laptop");
+  const first = await loginOk(service, valid.email, valid.password, "phone");
+  const second = await loginOk(service, valid.email, valid.password, "laptop");
   assert.equal(
     (await repo.listTrustedDevices(accountId)).filter((d) => d.revokedAt === undefined)
       .length,
@@ -2052,22 +2071,22 @@ test("trusted device: recovery and closure revoke every trusted device", async (
   );
 
   // Neither old token bypasses a fresh lock under the new password.
-  await expectCode(service.login(valid.email, "wrong password!"), "AUTH_INVALID");
+  await expectCode(loginOk(service, valid.email, "wrong password!"), "AUTH_INVALID");
   for (const token of [first.trustedDeviceToken, second.trustedDeviceToken]) {
     await expectCode(
-      service.login(valid.email, "a brand new password", "phone", {
+      loginOk(service, valid.email, "a brand new password", "phone", {
         trustedDeviceToken: token,
       }),
       "LOGIN_LOCKED",
     );
   }
   clock = new Date(clock.getTime() + 60_001);
-  assert.ok((await service.login(valid.email, "a brand new password")).sessionToken);
+  assert.ok((await loginOk(service, valid.email, "a brand new password")).sessionToken);
 
   // Closure revokes all too.
   await service.register({ ...valid, email: "gone@example.com", handle: "gone_h" });
   const goneId = await registeredId(repo, "gone@example.com");
-  await service.login("gone@example.com", valid.password, "phone");
+  await loginOk(service, "gone@example.com", valid.password, "phone");
   await service.requestClosure(goneId);
   assert.ok(
     (await repo.listTrustedDevices(goneId)).every((d) => d.revokedAt !== undefined),
@@ -2082,32 +2101,32 @@ test("trusted device: an expired token earns no bypass", async () => {
     config: { maxFailedLogins: 1, lockoutMs: 60_000, trustedDeviceTtlMs: 10_000 },
   });
   await service.register(valid);
-  const first = await service.login(valid.email, valid.password, "phone");
+  const first = await loginOk(service, valid.email, valid.password, "phone");
   assert.equal(first.trustedDeviceMaxAgeSeconds, 10);
 
   // Exactly at expiry the record is already dead.
   clock = new Date(clock.getTime() + 10_000);
-  await expectCode(service.login(valid.email, "wrong password!"), "AUTH_INVALID");
+  await expectCode(loginOk(service, valid.email, "wrong password!"), "AUTH_INVALID");
   await expectCode(
-    service.login(valid.email, valid.password, "phone", {
+    loginOk(service, valid.email, valid.password, "phone", {
       trustedDeviceToken: first.trustedDeviceToken,
     }),
     "LOGIN_LOCKED",
   );
   clock = new Date(clock.getTime() + 60_001);
-  assert.ok((await service.login(valid.email, valid.password)).sessionToken);
+  assert.ok((await loginOk(service, valid.email, valid.password)).sessionToken);
 });
 
 test("login: deviceLabel strips bidi controls before storage", async () => {
   const { repo, service } = makeService();
   await service.register(valid);
   const accountId = await registeredId(repo);
-  await service.login(
+  await loginOk(service, 
     valid.email,
     valid.password,
     "ph\u202eone\u2066X\u200f\ufeff\u202aY\u2069\u200e\u2067Z\u202c\u202b\u202d\u2068",
   );
-  await service.login(valid.email, valid.password, "\u202e\u2066\u200f\ufeff");
+  await loginOk(service, valid.email, valid.password, "\u202e\u2066\u200f\ufeff");
   const labels = (await repo.listSessions(accountId)).map((s) => s.deviceLabel).sort();
   assert.deepEqual(labels, ["phoneXYZ", "unknown"]);
   const deviceLabels = (await repo.listTrustedDevices(accountId))
@@ -2133,15 +2152,15 @@ test("login: default lock cap is two hours and escalation stops there", async ()
   };
   // 15 -> 30 -> 60 -> 120 minutes, then the cap holds at 120, not 240.
   for (const lockMinutes of [15, 30, 60, 120]) {
-    await expectCode(service.login(valid.email, "wrong password!"), "AUTH_INVALID");
+    await expectCode(loginOk(service, valid.email, "wrong password!"), "AUTH_INVALID");
     advance(lockMinutes * minute - minute);
-    await expectCode(service.login(valid.email, valid.password), "LOGIN_LOCKED");
+    await expectCode(loginOk(service, valid.email, valid.password), "LOGIN_LOCKED");
     advance(minute + 1000);
   }
-  await expectCode(service.login(valid.email, "wrong password!"), "AUTH_INVALID");
+  await expectCode(loginOk(service, valid.email, "wrong password!"), "AUTH_INVALID");
   advance(120 * minute + 1000);
   assert.ok(
-    (await service.login(valid.email, valid.password)).sessionToken,
+    (await loginOk(service, valid.email, valid.password)).sessionToken,
     "fifth lock also ended after the two-hour cap",
   );
 });
@@ -2194,8 +2213,8 @@ test("trusted device claim: same token concurrently during a lock is trusted onc
   });
   await service.register(valid);
   const accountId = await registeredId(repo);
-  const first = await service.login(valid.email, valid.password, "phone");
-  await expectCode(service.login(valid.email, "wrong password!"), "AUTH_INVALID");
+  const first = await loginOk(service, valid.email, valid.password, "phone");
+  await expectCode(loginOk(service, valid.email, "wrong password!"), "AUTH_INVALID");
 
   // The same token presented by two concurrent correct-password
   // attempts while the lock runs. The loser's exact outcome depends
@@ -2203,15 +2222,15 @@ test("trusted device claim: same token concurrently during a lock is trusted onc
   // success after the winner cleared the lock — so only the
   // invariants are bound here, never that specific outcome.
   const results = await Promise.allSettled([
-    service.login(valid.email, valid.password, "phone", {
+    loginOk(service, valid.email, valid.password, "phone", {
       trustedDeviceToken: first.trustedDeviceToken,
     }),
-    service.login(valid.email, valid.password, "phone", {
+    loginOk(service, valid.email, valid.password, "phone", {
       trustedDeviceToken: first.trustedDeviceToken,
     }),
   ]);
   const fulfilled = results.filter(
-    (r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof service.login>>> =>
+    (r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof loginOk>>> =>
       r.status === "fulfilled",
   );
   const rejected = results.filter((r) => r.status === "rejected");
@@ -2237,9 +2256,9 @@ test("trusted device claim: same token concurrently during a lock is trusted onc
   // Trip the lock again: the old token never bypasses again (and
   // presenting it does not rewrite its revocation stamp), while the
   // winner's fresh token does.
-  await expectCode(service.login(valid.email, "wrong password!"), "AUTH_INVALID");
+  await expectCode(loginOk(service, valid.email, "wrong password!"), "AUTH_INVALID");
   await expectCode(
-    service.login(valid.email, valid.password, "phone", {
+    loginOk(service, valid.email, valid.password, "phone", {
       trustedDeviceToken: first.trustedDeviceToken,
     }),
     "LOGIN_LOCKED",
@@ -2253,7 +2272,7 @@ test("trusted device claim: same token concurrently during a lock is trusted onc
   assert.notEqual(winner.trustedDeviceToken, first.trustedDeviceToken);
   assert.ok(
     (
-      await service.login(valid.email, valid.password, "phone", {
+      await loginOk(service, valid.email, valid.password, "phone", {
         trustedDeviceToken: winner.trustedDeviceToken,
       })
     ).sessionToken,
@@ -2266,16 +2285,16 @@ test("trusted device claim: lock-free concurrent presentation succeeds twice, ca
   });
   await service.register(valid);
   const accountId = await registeredId(repo);
-  const first = await service.login(valid.email, valid.password, "phone");
+  const first = await loginOk(service, valid.email, valid.password, "phone");
 
   // No lock: the password is proven in both attempts, so both enter
   // (two tabs of one browser must not break), but the presented
   // record is still claimed exactly once and the live cap holds.
   const [a, b] = await Promise.all([
-    service.login(valid.email, valid.password, "phone", {
+    loginOk(service, valid.email, valid.password, "phone", {
       trustedDeviceToken: first.trustedDeviceToken,
     }),
-    service.login(valid.email, valid.password, "phone", {
+    loginOk(service, valid.email, valid.password, "phone", {
       trustedDeviceToken: first.trustedDeviceToken,
     }),
   ]);
@@ -2305,13 +2324,13 @@ test("trusted device claim: wrong password and another account's token burn noth
   await service.register({ ...valid, email: "other@example.com", handle: "other_h" });
   const accountId = await registeredId(repo);
   const otherId = await registeredId(repo, "other@example.com");
-  const first = await service.login(valid.email, valid.password, "phone");
-  const other = await service.login("other@example.com", valid.password, "phone");
+  const first = await loginOk(service, valid.email, valid.password, "phone");
+  const other = await loginOk(service, "other@example.com", valid.password, "phone");
 
   // Wrong password with the owner's token: no claim happens, the
   // record stays live and still works with the correct password.
   await expectCode(
-    service.login(valid.email, "wrong password!", "phone", {
+    loginOk(service, valid.email, "wrong password!", "phone", {
       trustedDeviceToken: first.trustedDeviceToken,
     }),
     "AUTH_INVALID",
@@ -2321,7 +2340,7 @@ test("trusted device claim: wrong password and another account's token burn noth
     undefined,
     "wrong password did not claim the trusted device",
   );
-  const second = await service.login(valid.email, valid.password, "phone", {
+  const second = await loginOk(service, valid.email, valid.password, "phone", {
     trustedDeviceToken: first.trustedDeviceToken,
   });
   assert.ok(second.sessionToken);
@@ -2329,9 +2348,9 @@ test("trusted device claim: wrong password and another account's token burn noth
   // Another account's token presented during this account's lock:
   // no bypass, and that record is never claimed or touched — its
   // owner can still use it.
-  await expectCode(service.login(valid.email, "wrong password!"), "AUTH_INVALID");
+  await expectCode(loginOk(service, valid.email, "wrong password!"), "AUTH_INVALID");
   await expectCode(
-    service.login(valid.email, valid.password, "phone", {
+    loginOk(service, valid.email, valid.password, "phone", {
       trustedDeviceToken: other.trustedDeviceToken,
     }),
     "LOGIN_LOCKED",
@@ -2343,7 +2362,7 @@ test("trusted device claim: wrong password and another account's token burn noth
   );
   assert.ok(
     (
-      await service.login("other@example.com", valid.password, "phone", {
+      await loginOk(service, "other@example.com", valid.password, "phone", {
         trustedDeviceToken: other.trustedDeviceToken,
       })
     ).sessionToken,
@@ -2362,13 +2381,13 @@ test("login: deviceLabel strips invisible format and tag characters, keeps Bangl
 
   // Every newly stripped character/range in one label: U+200B,
   // U+2060, U+206A-U+206F, U+FFF9-U+FFFB, tag U+E0000/U+E0020/U+E007F.
-  await service.login(
+  await loginOk(service, 
     valid.email,
     valid.password,
     "ph\u200bone\u2060X\u206a\u206b\u206c\u206d\u206e\u206fY\ufff9\ufffa\ufffbZ\u{e0000}\u{e0020}\u{e007f}W",
   );
   // A label of nothing but invisible characters is "unknown".
-  await service.login(
+  await loginOk(service, 
     valid.email,
     valid.password,
     "\u200b\u2060\u206a\ufff9\u{e0020}",
@@ -2376,10 +2395,10 @@ test("login: deviceLabel strips invisible format and tag characters, keeps Bangl
   // Bangla with ZWJ (U+200D) and ZWNJ (U+200C) survives untouched.
   const bangla = "আমার ফোন ক্\u200dষ র্\u200cয";
   assert.ok(bangla.includes("\u200c") && bangla.includes("\u200d"));
-  await service.login(valid.email, valid.password, bangla);
+  await loginOk(service, valid.email, valid.password, bangla);
   // Just outside the stripped ranges stays: U+FFFC and U+E0080.
   const boundary = "a\ufffcb\u{e0080}c";
-  await service.login(valid.email, valid.password, boundary);
+  await loginOk(service, valid.email, valid.password, boundary);
 
   const expected = ["phoneXYZW", "unknown", bangla, boundary];
   // Stripped in all three places the label lands: session, trusted
@@ -2421,7 +2440,7 @@ test("SEC-30 MFA: enroll, confirm, step-up, replay refused, disable needs factor
   });
   await service.register(valid);
   const accountId = await registeredId(repo);
-  const login = await service.login(valid.email, valid.password);
+  const login = await loginOk(service, valid.email, valid.password);
   assert.deepEqual(await service.getMfaStatus(accountId),
     { enabled: false, pending: false, confirmedAt: null });
 
@@ -2469,7 +2488,7 @@ test("SEC-30 MFA lockout: repeated wrong codes lock, correct code refused while 
   });
   await service.register(valid);
   const accountId = await registeredId(repo);
-  const login = await service.login(valid.email, valid.password);
+  const login = await loginOk(service, valid.email, valid.password);
   const enrollment = await service.beginMfaEnrollment(accountId, valid.password);
   const { totpCode } = await import("./secrets.ts");
   await service.confirmMfaEnrollment(
@@ -2496,7 +2515,7 @@ test("SEC-30 session idle timeout revokes; activity keeps the session alive", as
     config: { sessionIdleTimeoutMs: 10 * 60_000 },
   });
   await service.register(valid);
-  const login = await service.login(valid.email, valid.password);
+  const login = await loginOk(service, valid.email, valid.password);
   // Active use inside the window: still valid, activity restamped.
   clock = new Date(clock.getTime() + 9 * 60_000);
   await service.authenticate(login.sessionToken);
@@ -2512,7 +2531,7 @@ test("SEC-03 step-up: password and backup-code proofs stamp the session", async 
   const { repo, service } = makeService();
   await service.register(valid);
   const accountId = await registeredId(repo);
-  const login = await service.login(valid.email, valid.password);
+  const login = await loginOk(service, valid.email, valid.password);
   await expectCode(
     service.stepUp(accountId, login.sessionId, { password: "wrong password!" }),
     "AUTH_INVALID");

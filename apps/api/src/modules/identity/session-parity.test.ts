@@ -208,6 +208,7 @@ test("service: login enforces the session cap in the memory adapter", async () =
   for (let i = 0; i < 5; i++) {
     const login = await service.login(
       "cap@example.com", "correct horse battery staple", "phone");
+    if (login.mfaRequired) throw new Error("unexpected MFA challenge");
     accountId = login.accountId;
   }
   const sessions = await repo.listSessions(accountId);

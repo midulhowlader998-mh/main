@@ -119,7 +119,7 @@ test("route table: verify + resend exist and are public", () => {
 test("every route declares a rate-limit policy (counted)", () => {
   const { service } = makeFakeService();
   const routes = identityRoutes(service);
-  assert.equal(routes.length, 24);
+  assert.equal(routes.length, 30);
   let declared = 0;
   for (const route of routes) {
     assert.ok(route.rateLimit, `${route.method} ${route.path} declares rateLimit`);
@@ -132,7 +132,8 @@ test("every route declares a rate-limit policy (counted)", () => {
     declared++;
   }
   assert.equal(declared, routes.length);
-  // 27 default policies for 24 routes (SEC-30 MFA/step-up added 5+5):
+  // 33 default policies for 30 routes (SEC-30 MFA/step-up added 5+5;
+  // Wave 23 added login/mfa, terms x3, kill-switch x2 = 6+6):
   // the three session routes
   // (GET /auth/session, POST /auth/session/refresh,
   // POST /auth/sessions/revoke-all, session design 2.2/2.3/2.6) have
@@ -140,7 +141,7 @@ test("every route declares a rate-limit policy (counted)", () => {
   // of their handlers. Counted exactly both ways, and every live
   // route must have a default — a new route or policy without its
   // counterpart fails here.
-  assert.equal(Object.keys(DEFAULT_IDENTITY_RATE_LIMITS).length, 27);
+  assert.equal(Object.keys(DEFAULT_IDENTITY_RATE_LIMITS).length, 33);
   for (const route of routes) {
     assert.ok(
       DEFAULT_IDENTITY_RATE_LIMITS[`${route.method} ${route.path}`],
@@ -386,6 +387,7 @@ test("login: success fields exact, emailVerified explicit, no lockedUntil", asyn
   );
   assert.equal(result.status, 200);
   assert.deepEqual(result.body, {
+    mfaRequired: false,
     accountId: "acct-1",
     emailVerified: false,
     expiresAt: "2027-01-01T00:00:00.000Z",
@@ -588,6 +590,7 @@ test("login: cookie Max-Age matches expiresAt, token never in body (2.3)", async
       "accountId",
       "emailVerified",
       "expiresAt",
+      "mfaRequired",
     ]);
     assert.equal((result.body as { expiresAt: string }).expiresAt, expiresAt);
     assert.equal(result.setSessionToken, "raw-token");
@@ -699,7 +702,7 @@ test("login: trusted-device token reaches core only from ctx, never body (7.1)",
   });
 });
 
-test("login: issued trusted-device token on result only, body stays 3 fields (7.1)", async () => {
+test("login: issued trusted-device token on result only, body stays 4 fields (7.1, SEC-35)", async () => {
   const { service } = makeFakeService({
     login: async () => ({
       accountId: "acct-1",
@@ -720,12 +723,13 @@ test("login: issued trusted-device token on result only, body stays 3 fields (7.
   assert.equal(result.setTrustedDeviceToken, "fresh-device-token");
   assert.equal(result.trustedDeviceMaxAgeSeconds, 7_776_000);
   assert.equal(result.setSessionToken, "raw-token");
-  // Body is exactly the same three fields as without a trusted device;
+  // Body is exactly the same four fields as without a trusted device;
   // neither token ever appears in it.
   assert.deepEqual(Object.keys(result.body as object).sort(), [
     "accountId",
     "emailVerified",
     "expiresAt",
+    "mfaRequired",
   ]);
   assert.ok(!JSON.stringify(result.body).includes("fresh-device-token"));
   assert.ok(!JSON.stringify(result.body).includes("raw-token"));
@@ -776,6 +780,7 @@ test("login: no trusted device issued, none fabricated on result (7.1)", async (
       "accountId",
       "emailVerified",
       "expiresAt",
+      "mfaRequired",
     ]);
   }
 });

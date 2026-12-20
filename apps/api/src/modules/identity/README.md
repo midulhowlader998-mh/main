@@ -65,9 +65,56 @@ bare `AUTH_INVALID` with no details. `ACCOUNT_CLOSED` and `LOGIN_LOCKED`
 are returned only after the correct password has matched, and never with
 `lockedUntil` or any other detail — the route layer strips details from
 all three codes even if the core attaches some. A successful login body is
-exactly `{ accountId, emailVerified, expiresAt }` (the session token goes
-in the httpOnly cookie, never the body), with `emailVerified: false`
-explicit for pending-verification accounts.
+exactly `{ mfaRequired: false, accountId, emailVerified, expiresAt }`
+(the session token goes in the httpOnly cookie, never the body), with
+`emailVerified: false` explicit for pending-verification accounts.
+
+**MFA is a second factor (SEC-35, Wave 23).** When MFA is active the
+password alone never issues a session: `POST /auth/login` answers
+`200 { mfaRequired: true, challengeToken, challengeExpiresAt, methods:
+["totp", "backup_code"] }` with **no session cookie and no accountId**,
+and the client completes with `POST /auth/login/mfa`
+`{ challengeToken, totpCode }` or `{ challengeToken, backupCode }`
+(exactly one factor), which answers the normal login body + cookies.
+A client that collects both on one screen may instead send
+`totpCode`/`backupCode` inline with the password. The challenge token
+authenticates nothing else, expires in 5 minutes, dies after 5 wrong
+factors, and is spent atomically once; backup codes stay single-use
+and TOTP replay/lockout are unchanged. Wrong password/unknown email
+are still the same bare `AUTH_INVALID` — the challenge is revealed
+only after the correct password, so no enumeration oracle is added.
+Step-up rule: with MFA active, password-only step-up is refused
+(`MFA_REQUIRED`) — step-up needs the factor (TOTP or backup code);
+without MFA password step-up remains. Backup-code issue/reissue
+needs password + factor when MFA is active. Disable already needed
+password + factor.
+
+**Kill switch (Wave 23).** Identity was the last module without one.
+Flags `module` (all identity mutations), `registration`, `recovery`
+(recovery + resend mail), toggled via `GET/POST
+/api/v1/identity/kill-switch` (`platform.audit.read` /
+`platform.kill_switch.toggle`, reason mandatory to disable,
+append-only history in `identity_kill_switch_history`, migration
+0005, deny-all RLS; postgres-wiring hydrates + write-through).
+Deliberately **no login flag**: login (incl. MFA completion),
+authenticate, logout, session revoke/list, step-up and reads stay
+available under any freeze — a freeze must never lock existing users
+or the operator out. Frozen mutations answer `503 MODULE_DISABLED`,
+never fake success.
+
+**Terms registry (Wave 23).** The server injects the terms registry
+(`apps/api/src/server/terms-registry.js`) into the service:
+registration reads current/accepted versions from it and records a
+real acceptance record per fresh registration (duplicates record
+nothing). `GET /api/v1/identity/terms` serves the current version
+publicly; `GET /identity/terms/me` and `POST /identity/terms/accept`
+are the authenticated status/accept pair. Today's `v1` is a
+**placeholder** (`placeholder: true`, `contentRef: null`) — no
+approved legal text exists yet, and acceptance records carry the
+flag so consent can never later be read as agreement to approved
+text. In database mode the registry hydrates from
+`platform_terms_versions/acceptances` (migration 0005 seeds v1) and
+acceptances write through.
 
 **Contacts are claims until verified.** `POST /api/v1/identity/contacts`
 requires `kind` to be exactly `"email"` or `"phone"` (anything else is a

@@ -55,6 +55,15 @@
  * missing table/privileges abort boot instead of silently
  * multiplying limits per process.
  *
+ * Wave 23: opt-in boot platform migration + runtime role selection
+ * (postgres-boot.js). DATABASE_APPLY_PLATFORM_MIGRATION=1 applies
+ * the platform scope before hydration (counted log, failure aborts
+ * boot); DATABASE_RUNTIME_ROLES=on probes main_app/main_service and
+ * runs all wiring work under SET LOCAL ROLE main_service, exposing
+ * the main_app tenant path as pg.withAppTenant. Both default off;
+ * readiness gains a databaseRoles check that stays ok:false until
+ * platform is applied AND roles are on and probed.
+ *
  * Caller-injected deps win per module: if the caller already
  * supplied e.g. coursesDeps.service, that module is not hydrated
  * over and is reported under callerInjected, not snapshotHydrated.
@@ -119,6 +128,14 @@ import {
   hydrateTenantModules, listTenantIds,
 } from "./tenant-persistence.js";
 import { createPostgresRateLimitStore } from "./rate-limit.js";
+import {
+  TermsRegistry, createDefaultTermsRegistry,
+} from "./terms-registry.js";
+import {
+  APP_ROLE, SERVICE_ROLE, applyPlatformMigrations, assessPlatformState,
+  createRoleScopedAdapter, databaseRolesReadiness, postgresBootConfig,
+  probeRuntimeRoles,
+} from "./postgres-boot.js";
 import { TENANT_WRITE_THROUGH_MODULES } from "./tenant-write-through.js";
 
 /** Async repository port: every mutation is SQL. Durable today. */
@@ -188,15 +205,65 @@ function omit(obj, keys) {
  */
 export async function createPostgresWiring({
   env = process.env, pool = null, adapter = null,
-  deps = {}, now = null, rootDomain = null,
+  servicePool = null, serviceAdapter = null,
+  deps = {}, now = null, rootDomain = null, logger = null,
+  platformMigrationsDir = null, bootDeps = {},
 } = {}) {
-  if (!adapter && !pool && !env?.DATABASE_URL) return null;
+  // Wave 23 boot opt-ins (postgres-boot.js): strict flag parsing —
+  // an unparseable value, a service URL/pool without roles on, or
+  // flags set with no database at all abort instead of being
+  // silently ignored.
+  const boot = postgresBootConfig(env ?? {});
+  if ((servicePool || serviceAdapter) && !boot.runtimeRoles) {
+    throw new Error(
+      "postgres wiring: a service pool/adapter was injected but " +
+      "DATABASE_RUNTIME_ROLES is off; it would never be used. " +
+      "Refusing to silently ignore it.");
+  }
+  if (boot.serviceUrl && (servicePool || serviceAdapter)) {
+    throw new Error(
+      "postgres wiring: DATABASE_SERVICE_URL and an injected " +
+      "service pool/adapter are both set; pick one service login.");
+  }
+  if (!adapter && !pool && !env?.DATABASE_URL) {
+    if (boot.applyPlatformMigration || boot.runtimeRoles || boot.serviceUrl) {
+      throw new Error(
+        "postgres wiring: DATABASE_APPLY_PLATFORM_MIGRATION / " +
+        "DATABASE_RUNTIME_ROLES / DATABASE_SERVICE_URL is set but " +
+        "DATABASE_URL is not; there is no database to apply roles " +
+        "to. Refusing to boot in-memory pretending otherwise.");
+    }
+    return null;
+  }
 
   // Dynamic import: packages/db lives outside apps/api, and the
   // in-memory path must not depend on it being present.
   const { createPostgresAdapter } = await import(
     "../../../../packages/db/src/index.js");
   const db = adapter ?? createPostgresAdapter(pool ? { pool } : { env });
+  // Separate service login/pool (recommended production shape): the
+  // app login then never needs main_service membership.
+  const serviceDb = serviceAdapter ??
+    (servicePool ? createPostgresAdapter({ pool: servicePool })
+      : boot.serviceUrl
+        ? createPostgresAdapter({
+            env: { ...env, DATABASE_URL: boot.serviceUrl } })
+        : null);
+  // Runtime role selection: all wiring work is cross-tenant service
+  // work, so it runs under main_service; the app path is exposed
+  // separately and never silently substituted.
+  const workDb = boot.runtimeRoles
+    ? createRoleScopedAdapter(serviceDb ?? db, SERVICE_ROLE) : db;
+  const appDb = boot.runtimeRoles
+    ? createRoleScopedAdapter(db, APP_ROLE) : null;
+  let platformMigration = null;
+  let rolesProbed = false;
+  const closePools = async () => {
+    await db.close().catch(() => {});
+    if (serviceDb && serviceDb !== db) {
+      await serviceDb.close().catch(() => {});
+    }
+  };
 
   const isoNow = now ? () => now().toISOString() : undefined;
   const msNow = now ? () => now().getTime() : undefined;
@@ -239,13 +306,76 @@ export async function createPostgresWiring({
         `not reachable (${health.code}: ${health.error}). Refusing ` +
         `to fall back to in-memory persistence.`);
     }
+    if (serviceDb) {
+      const serviceHealth = await serviceDb.healthCheck();
+      if (!serviceHealth.ok) {
+        throw new Error(
+          `postgres wiring: DATABASE_SERVICE_URL is set but the ` +
+          `service database connection is not reachable ` +
+          `(${serviceHealth.code}: ${serviceHealth.error}). ` +
+          `Refusing to fall back to the app login for service work.`);
+      }
+    }
+
+    // Wave 23: opt-in platform migration BEFORE hydration (grants
+    // must cover the tables hydration reads; module migrations are
+    // the operator's prior step). Failure aborts boot — see
+    // postgres-boot.js. Default off: assess read-only instead.
+    if (boot.applyPlatformMigration) {
+      platformMigration = await applyPlatformMigrations({
+        adapter: db,
+        logger,
+        ...(platformMigrationsDir
+          ? { migrationsDir: platformMigrationsDir } : {}),
+        ...bootDeps,
+      });
+    }
+    if (boot.runtimeRoles) {
+      await probeRuntimeRoles({
+        appAdapter: db, serviceAdapter: serviceDb ?? db,
+      });
+      rolesProbed = true;
+      logger?.log?.(
+        `postgres boot: runtime roles on — service path ` +
+        `SET LOCAL ROLE ${SERVICE_ROLE} (BYPASSRLS), app path ` +
+        `SET LOCAL ROLE ${APP_ROLE} (NOBYPASSRLS) + app.tenant_id; ` +
+        `${serviceDb ? "separate service login" : "single login, member of both roles"}`);
+    }
 
     // Durable async repositories (caller repo still wins).
     if (deps.identityDeps?.repo) callerInjected.push("identity");
-    else out.identityDeps = { repo: new PostgresIdentityRepository(db) };
+    else {
+      const repo = new PostgresIdentityRepository(workDb);
+      // Wave 23: identity kill switch + terms registry hydrate from
+      // migration 0005 tables and write through on every flip /
+      // acceptance. Caller-injected killSwitch/termsRegistry win.
+      let termsRegistry = deps.identityDeps?.termsRegistry;
+      if (!termsRegistry) {
+        const snapshot = await repo.loadTermsSnapshot();
+        if (snapshot.versions.length) {
+          termsRegistry = new TermsRegistry();
+          termsRegistry.restore(snapshot);
+        } else {
+          // No rows: migration 0005 seeds v1, so an empty table
+          // means it is not applied yet. Boot never writes — fall
+          // back to the default registry in memory; acceptance
+          // appends then fail honestly (FK) via the error path
+          // until the migration lands, never fake persistence.
+          termsRegistry = createDefaultTermsRegistry();
+        }
+      }
+      out.identityDeps = {
+        repo,
+        killSwitch: deps.identityDeps?.killSwitch ??
+          await repo.hydrateKillSwitch(),
+        onKillSwitchChange: (record) => repo.setKillSwitchFlag(record),
+        termsRegistry,
+        onTermsAcceptance: (record) => repo.insertTermsAcceptance(record),
+      };
+    }
     if (deps.tenantDeps?.repo) callerInjected.push("tenant");
     else {
-      const repo = new PostgresTenantRepository(db);
+      const repo = new PostgresTenantRepository(workDb);
       out.tenantDeps = {
         repo,
         // Kill switch (Wave 22): replay persisted flags at boot and
@@ -257,8 +387,11 @@ export async function createPostgresWiring({
 
     await hydrate("rbac", "rbacDeps",
       deps.rbacDeps?.service ?? deps.rbacDeps?.store, async () => {
-        const pg = new PostgresRbacStore(db);
-        const store = await pg.hydrate();
+        const pg = new PostgresRbacStore(workDb);
+        const store = await pg.hydrate(undefined, {
+          ...(deps.rbacDeps?.auditLogMaxEntries
+            ? { auditLimit: deps.rbacDeps.auditLogMaxEntries } : {}),
+        });
         const service = attachRbacWriteThrough(new RbacService({
           store,
           ...(msNow ? { now: msNow } : {}),
@@ -267,21 +400,21 @@ export async function createPostgresWiring({
         return { service, store };
       });
     await hydrate("courses", "coursesDeps", deps.coursesDeps?.service, async () => {
-      const pg = new PostgresCoursesStore(db);
+      const pg = new PostgresCoursesStore(workDb);
       const service = await pg.hydrate({
         serviceOptions: withNow(omit(deps.coursesDeps, ["service"]), isoNow),
       });
       return { service: attachCoursesWriteThrough(service, pg) };
     });
     await hydrate("books", "booksDeps", deps.booksDeps?.service, async () => {
-      const pg = new PostgresBooksStore(db);
+      const pg = new PostgresBooksStore(workDb);
       const service = await pg.hydrate({
         serviceOptions: withNow(omit(deps.booksDeps, ["service"]), msNow),
       });
       return { service: attachBooksWriteThrough(service, pg) };
     });
     await hydrate("payments", "paymentsDeps", deps.paymentsDeps?.service, async () => {
-      const pg = new PostgresPaymentsStore(db);
+      const pg = new PostgresPaymentsStore(workDb);
       const { service } = await pg.hydrate(new PaymentsService(
         withNow(omit(deps.paymentsDeps, ["service", "providers"]), isoNow)));
       for (const provider of deps.paymentsDeps?.providers ?? []) {
@@ -294,7 +427,7 @@ export async function createPostgresWiring({
       };
     });
     await hydrate("community", "communityDeps", deps.communityDeps?.service, async () => {
-      const pg = new PostgresCommunityStore(db);
+      const pg = new PostgresCommunityStore(workDb);
       const store = await pg.hydrate();
       return {
         service: attachCommunityWriteThrough(new CommunityService({
@@ -306,7 +439,7 @@ export async function createPostgresWiring({
     });
     await hydrate("site-builder", "siteBuilderDeps",
       deps.siteBuilderDeps?.service ?? deps.siteBuilderDeps?.store, async () => {
-        const pg = new PostgresSiteBuilderStore(db);
+        const pg = new PostgresSiteBuilderStore(workDb);
         const store = await pg.hydrate({
           storeOptions: {
             ...(isoNow ? { now: isoNow } : {}),
@@ -321,7 +454,7 @@ export async function createPostgresWiring({
     await hydrate("miniapps", "miniappsDeps",
       deps.miniappsDeps?.registry ?? deps.miniappsDeps?.service ??
         deps.miniappsDeps?.installs, async () => {
-        const pg = new PostgresMiniAppsStore(db);
+        const pg = new PostgresMiniAppsStore(workDb);
         const { registry, installs } = await pg.hydrate({
           registryOptions: {
             ...(isoNow ? { now: isoNow } : {}),
@@ -337,14 +470,14 @@ export async function createPostgresWiring({
       });
     await hydrate("developer", "developerDeps",
       deps.developerDeps?.registry ?? deps.developerDeps?.service, async () => {
-        const pg = new PostgresDeveloperStore(db);
+        const pg = new PostgresDeveloperStore(workDb);
         const registry = await pg.hydrate({
           registryOptions: isoNow ? { now: isoNow } : {},
         });
         return { registry: attachDeveloperWriteThrough(registry, pg) };
       });
     await hydrate("search", "searchDeps", deps.searchDeps?.service, async () => ({
-      service: await hydrateWrapped(PostgresSearchStore, db, attachSearchWriteThrough, {
+      service: await hydrateWrapped(PostgresSearchStore, workDb, attachSearchWriteThrough, {
         serviceOptions: {
           ...(msNow ? { now: msNow } : {}),
           ...(deps.searchDeps?.weights ? { weights: deps.searchDeps.weights } : {}),
@@ -354,7 +487,7 @@ export async function createPostgresWiring({
       }),
     }));
     await hydrate("reputation", "reputationDeps", deps.reputationDeps?.service, async () => ({
-      service: await hydrateWrapped(PostgresReputationStore, db, attachReputationWriteThrough, {
+      service: await hydrateWrapped(PostgresReputationStore, workDb, attachReputationWriteThrough, {
         serviceOptions: {
           ...(msNow ? { now: msNow } : {}),
           ...(deps.reputationDeps?.credentialSecret
@@ -366,36 +499,36 @@ export async function createPostgresWiring({
       }),
     }));
     await hydrate("attendance", "attendanceDeps", deps.attendanceDeps?.service, async () => ({
-      service: await hydrateWrapped(PostgresAttendanceStore, db, attachAttendanceWriteThrough, {
+      service: await hydrateWrapped(PostgresAttendanceStore, workDb, attachAttendanceWriteThrough, {
         serviceOptions: withNow(omit(deps.attendanceDeps, ["service"]), isoNow),
       }),
     }));
     await hydrate("fees", "feesDeps", deps.feesDeps?.service, async () => {
-      const pg = new PostgresFeesStore(db);
+      const pg = new PostgresFeesStore(workDb);
       const service = await pg.hydrate({
         serviceOptions: withNow(omit(deps.feesDeps, ["service"]), isoNow),
       });
       return { service: attachFeesWriteThrough(service, pg) };
     });
     await hydrate("admission", "admissionDeps", deps.admissionDeps?.service, async () => ({
-      service: await hydrateWrapped(PostgresAdmissionStore, db, attachAdmissionWriteThrough, {
+      service: await hydrateWrapped(PostgresAdmissionStore, workDb, attachAdmissionWriteThrough, {
         serviceOptions: withNow(omit(deps.admissionDeps, ["service"]), isoNow),
       }),
     }));
     await hydrate("shop", "shopDeps", deps.shopDeps?.service, async () => {
-      const pg = new PostgresShopStore(db);
+      const pg = new PostgresShopStore(workDb);
       const service = await pg.hydrate(new ShopService(
         withNow(omit(deps.shopDeps, ["service", "verifyPayment"]), isoNow)));
       return { service: attachShopWriteThrough(service, pg) };
     });
     await hydrate("freelance", "freelanceDeps", deps.freelanceDeps?.service, async () => {
-      const pg = new PostgresFreelanceStore(db);
+      const pg = new PostgresFreelanceStore(workDb);
       const service = await pg.hydrate(new FreelanceService(
         withNow(omit(deps.freelanceDeps, ["service", "verifyEscrow"]), isoNow)));
       return { service: attachFreelanceWriteThrough(service, pg) };
     });
     await hydrate("creator", "creatorDeps", deps.creatorDeps?.service, async () => {
-      const pg = new PostgresCreatorStore(db);
+      const pg = new PostgresCreatorStore(workDb);
       const service = await pg.hydrate(null, {
         // Same non-enumerable idGen the marketplace wiring uses.
         idGen: (prefix) => `${prefix}_${randomUUID()}`,
@@ -404,15 +537,15 @@ export async function createPostgresWiring({
       return { service: attachCreatorWriteThrough(service, pg) };
     });
     await hydrate("portfolio", "portfolioDeps", deps.portfolioDeps?.service, async () => ({
-      service: await hydrateWrapped(PostgresPortfolioStore, db, attachPortfolioWriteThrough, null,
+      service: await hydrateWrapped(PostgresPortfolioStore, workDb, attachPortfolioWriteThrough, null,
         withNow(omit(deps.portfolioDeps, ["service", "institutionFor"]), isoNow)),
     }));
     await hydrate("jobs", "jobsDeps", deps.jobsDeps?.service, async () => ({
-      service: await hydrateWrapped(PostgresJobsStore, db, attachJobsWriteThrough, null,
+      service: await hydrateWrapped(PostgresJobsStore, workDb, attachJobsWriteThrough, null,
         withNow(omit(deps.jobsDeps, ["service"]), isoNow)),
     }));
     await hydrate("booking", "bookingDeps", deps.bookingDeps?.service, async () => ({
-      service: await hydrateWrapped(PostgresBookingStore, db, attachBookingWriteThrough, null, {
+      service: await hydrateWrapped(PostgresBookingStore, workDb, attachBookingWriteThrough, null, {
         paymentVerifier: null, refundProcessor: null,
         ...withNow(omit(deps.bookingDeps, ["service"]), isoNow),
       }),
@@ -422,7 +555,7 @@ export async function createPostgresWiring({
     // win; a DB router with no active model is null, honestly.
     await hydrate("ai", "aiDeps",
       deps.aiDeps?.service ?? deps.aiDeps?.ledger, async () => {
-        const pg = new PostgresAiStore(db);
+        const pg = new PostgresAiStore(workDb);
         const ledger = await pg.hydrateLedger({
           defaultBudgetMicro: deps.aiDeps?.defaultBudgetMicro ?? 0,
         });
@@ -440,7 +573,7 @@ export async function createPostgresWiring({
         };
       });
     await hydrate("earning", "earningDeps", deps.earningDeps?.service, async () => {
-      const pg = new PostgresEarningStore(db);
+      const pg = new PostgresEarningStore(workDb);
       const service = await pg.hydrate({
         ...(deps.earningDeps?.store ? { store: deps.earningDeps.store } : {}),
         ...(deps.earningDeps?.config ? { config: deps.earningDeps.config } : {}),
@@ -450,7 +583,7 @@ export async function createPostgresWiring({
       return { service: attachEarningWriteThrough(service, pg) };
     });
     await hydrate("domains", "domainsDeps", deps.domainsDeps?.service, async () => ({
-      service: await hydrateWrapped(PostgresDomainsStore, db, attachDomainsWriteThrough, {
+      service: await hydrateWrapped(PostgresDomainsStore, workDb, attachDomainsWriteThrough, {
         serviceOptions: {
           ...(rootDomain ? { rootDomain } : {}),
           ...withNow(omit(deps.domainsDeps, ["service"]), dateNow),
@@ -458,26 +591,26 @@ export async function createPostgresWiring({
       }),
     }));
     await hydrate("sso", "ssoDeps", deps.ssoDeps?.service, async () => ({
-      service: await hydrateWrapped(PostgresSsoStore, db, attachSsoWriteThrough, {
+      service: await hydrateWrapped(PostgresSsoStore, workDb, attachSsoWriteThrough, {
         serviceOptions: withNow(
           omit(deps.ssoDeps, ["service", "reauthWindowMs"]), msNow),
       }),
     }));
     await hydrate("ads", "adsDeps", deps.adsDeps?.service, async () => ({
-      service: await hydrateWrapped(PostgresAdsStore, db, attachAdsWriteThrough, {
+      service: await hydrateWrapped(PostgresAdsStore, workDb, attachAdsWriteThrough, {
         serviceOptions: withNow(
           omit(deps.adsDeps, ["service", "botDetector", "knownAdvertisers"]), isoNow),
       }),
     }));
     await hydrate("automation", "automationDeps", deps.automationDeps?.service, async () => ({
-      service: await hydrateWrapped(PostgresAutomationStore, db, attachAutomationWriteThrough, {
+      service: await hydrateWrapped(PostgresAutomationStore, workDb, attachAutomationWriteThrough, {
         serviceOptions: withNow(
           omit(deps.automationDeps, ["service", "paymentVerifier"]),
           dateNow ?? (() => new Date())),
       }),
     }));
     await hydrate("analytics", "analyticsDeps", deps.analyticsDeps?.service, async () => ({
-      service: await hydrateWrapped(PostgresAnalyticsStore, db, attachAnalyticsWriteThrough, {
+      service: await hydrateWrapped(PostgresAnalyticsStore, workDb, attachAnalyticsWriteThrough, {
         serviceOptions: withNow(omit(deps.analyticsDeps, ["service"]), msNow),
       }),
     }));
@@ -489,7 +622,7 @@ export async function createPostgresWiring({
     // failure aborts boot like any other hydrate failure.
     let tenantIds;
     try {
-      tenantIds = await listTenantIds(db);
+      tenantIds = await listTenantIds(workDb);
     } catch (err) {
       throw new Error(
         `postgres wiring: listing tenants for tenant-scoped hydrate ` +
@@ -499,10 +632,10 @@ export async function createPostgresWiring({
         `empty tenant-scoped modules.`,
         { cause: err });
     }
-    await hydrateTenantModules(db, tenantIds, deps, hydrate, now);
+    await hydrateTenantModules(workDb, tenantIds, deps, hydrate, now);
   } catch (err) {
-    // Boot is aborting; do not leak the pool.
-    await db.close().catch(() => {});
+    // Boot is aborting; do not leak the pools.
+    await closePools();
     throw err;
   }
 
@@ -523,7 +656,7 @@ export async function createPostgresWiring({
      */
     rateLimitStore() {
       rateLimitStorePromise ??= (async () => {
-        const { rows } = await db.query(
+        const { rows } = await workDb.query(
           "SELECT to_regclass($1) AS reg", ["public.rate_limit_buckets"]);
         if (!rows[0]?.reg) {
           throw new Error(
@@ -533,7 +666,7 @@ export async function createPostgresWiring({
             "rate limiting explicitly. Refusing to fall back to " +
             "per-process rate-limit counters in database mode.");
         }
-        const priv = await db.query(
+        const priv = await workDb.query(
           "SELECT has_table_privilege(current_user, $1, 'SELECT') AS can_select, " +
             "has_table_privilege(current_user, $1, 'INSERT') AS can_insert, " +
             "has_table_privilege(current_user, $1, 'UPDATE') AS can_update",
@@ -547,11 +680,52 @@ export async function createPostgresWiring({
             "login must be a member). Refusing to boot with rate " +
             "limiting that would fail every request.");
         }
-        return createPostgresRateLimitStore(db);
+        return createPostgresRateLimitStore(workDb);
       })();
       return rateLimitStorePromise;
     },
     adapter: db,
+    /** Service-path adapter (role-scoped when roles are on). */
+    serviceAdapter: workDb,
+    /** App-path adapter (main_app), null when roles are off. */
+    appAdapter: appDb,
+    /** Counted platform apply report, null when not opted in. */
+    platformMigration,
+    /** Boot opt-in state (flags only, no URLs/secrets). */
+    boot: {
+      applyPlatformMigration: boot.applyPlatformMigration,
+      runtimeRoles: boot.runtimeRoles,
+      separateServiceLogin: Boolean(serviceDb),
+      rolesProbed,
+    },
+    /**
+     * Tenant-scoped app path: SET LOCAL ROLE main_app +
+     * app.tenant_id in one transaction, so RLS scopes every row.
+     * Refuses honestly when runtime roles are off instead of
+     * running tenant queries as the login role.
+     */
+    withAppTenant(tenantId, fn) {
+      if (!appDb) {
+        throw new Error(
+          "postgres wiring: withAppTenant needs " +
+          "DATABASE_RUNTIME_ROLES=on (main_app path); refusing to " +
+          "run tenant work as the login role");
+      }
+      return appDb.withTenant(tenantId, fn);
+    },
+    /**
+     * Live platform/roles readiness: re-assessed per call, ok only
+     * when the platform migration is tracked applied, both roles
+     * have exact attributes, and runtime role selection is on and
+     * was probed at boot. Never forced green by config alone.
+     */
+    async rolesCheck() {
+      const fresh = await assessPlatformState(db);
+      return databaseRolesReadiness({
+        config: boot, assessed: fresh, probed: rolesProbed,
+        separateServiceLogin: Boolean(serviceDb),
+      });
+    },
     /** Redacted config summary (host/db/ssl), null for injected pool. */
     describe,
     /** *Deps overrides to merge under the caller's deps. */
@@ -570,6 +744,8 @@ export async function createPostgresWiring({
      */
     async databaseCheck() {
       const health = await db.healthCheck();
+      const serviceHealth = serviceDb
+        ? await serviceDb.healthCheck() : null;
       return {
         configured: true,
         ...(describe ? { host: describe.host, database: describe.database,
@@ -577,9 +753,20 @@ export async function createPostgresWiring({
         ...(health.ok
           ? { latencyMs: health.latencyMs }
           : { code: health.code, error: health.error }),
-        ok: health.ok,
+        // Boot state, labelled as such; the live platform/roles
+        // verdict is rolesCheck() (databaseRoles readiness).
+        platformMigrationAppliedAtBoot:
+          platformMigration?.appliedNow.length ?? null,
+        runtimeRoles: boot.runtimeRoles,
+        ...(serviceHealth
+          ? { serviceConnection: serviceHealth.ok
+              ? { ok: true, latencyMs: serviceHealth.latencyMs }
+              : { ok: false, code: serviceHealth.code,
+                  error: serviceHealth.error } }
+          : {}),
+        ok: health.ok && (serviceHealth?.ok ?? true),
       };
     },
-    close: () => db.close(),
+    close: closePools,
   };
 }

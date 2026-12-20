@@ -47,7 +47,7 @@ import type { DeliveryState } from "./types.ts";
  *   request body is ignored, never forwarded. On success the core's
  *   freshly issued trustedDeviceToken and trustedDeviceMaxAgeSeconds
  *   travel back on the RouteResult for the server to set as that
- *   cookie — never in the body, whose three fields stay fixed. When
+ *   cookie — never in the body, whose four fields stay fixed (mfaRequired discriminant, SEC-35). When
  *   the core issues none, neither field is fabricated here.
  * - Every route declares a rate-limit policy (buckets + limits). This
  *   module only DECLARES it; enforcement is the HTTP/server layer's job
@@ -108,6 +108,13 @@ export interface RouteContext {
    * was presented.
    */
   sessionToken?: string | null;
+  /**
+   * Platform grants of the authenticated account, resolved by the
+   * host from RBAC (kill-switch routes). Never read from
+   * body/headers: the host overwrites this from its own
+   * session/RBAC state on every request.
+   */
+  platformPermissions?: readonly string[];
   requestId: string;
 }
 
@@ -171,7 +178,9 @@ export interface RateLimitPolicy {
 export interface IdentityRoute {
   method: "GET" | "POST" | "PATCH" | "DELETE";
   path: string;
-  permission: "public" | "authenticated";
+  permission:
+    | "public" | "authenticated"
+    | "platform.audit.read" | "platform.kill_switch.toggle";
   rateLimit: RateLimitPolicy;
   handler: (ctx: RouteContext) => Promise<RouteResult>;
 }
@@ -220,6 +229,30 @@ export const DEFAULT_IDENTITY_RATE_LIMITS: Readonly<Record<string, RateLimitPoli
   ),
   "POST /api/v1/auth/login": policy(
     { key: "ip", limit: 30, windowMs: 15 * MINUTE },
+  ),
+  // MFA completion is a factor-guessing target: IP bucket here,
+  // challenge attempt cap + TOTP lockout in the core (SEC-35).
+  "POST /api/v1/auth/login/mfa": policy(
+    { key: "ip", limit: 30, windowMs: 15 * MINUTE },
+  ),
+  "GET /api/v1/identity/terms": policy(
+    { key: "ip", limit: 120, windowMs: MINUTE },
+  ),
+  "GET /api/v1/identity/terms/me": policy(
+    { key: "ip", limit: 60, windowMs: MINUTE },
+    { key: "account", limit: 60, windowMs: MINUTE },
+  ),
+  "POST /api/v1/identity/terms/accept": policy(
+    { key: "ip", limit: 30, windowMs: HOUR },
+    { key: "account", limit: 20, windowMs: HOUR },
+  ),
+  "GET /api/v1/identity/kill-switch": policy(
+    { key: "ip", limit: 60, windowMs: MINUTE },
+    { key: "account", limit: 60, windowMs: MINUTE },
+  ),
+  "POST /api/v1/identity/kill-switch": policy(
+    { key: "ip", limit: 30, windowMs: HOUR },
+    { key: "account", limit: 20, windowMs: HOUR },
   ),
   "POST /api/v1/auth/logout": policy(
     { key: "ip", limit: 60, windowMs: MINUTE },
@@ -362,17 +395,29 @@ export interface LoginService {
     email: unknown,
     password: unknown,
     deviceLabel: string,
-    options: { rememberMe: boolean; trustedDeviceToken?: string },
-  ): Promise<{
-    accountId: string;
-    emailVerified: boolean;
-    sessionToken: string;
-    expiresAt: string;
-    sessionCookieMaxAgeSeconds?: unknown;
-    sessionTtlMs?: unknown;
-    trustedDeviceToken?: unknown;
-    trustedDeviceMaxAgeSeconds?: unknown;
-  }>;
+    options: {
+      rememberMe: boolean; trustedDeviceToken?: string;
+      totpCode?: unknown; backupCode?: unknown;
+    },
+  ): Promise<
+    | {
+        mfaRequired?: false;
+        accountId: string;
+        emailVerified: boolean;
+        sessionToken: string;
+        expiresAt: string;
+        sessionCookieMaxAgeSeconds?: unknown;
+        sessionTtlMs?: unknown;
+        trustedDeviceToken?: unknown;
+        trustedDeviceMaxAgeSeconds?: unknown;
+      }
+    | {
+        mfaRequired: true;
+        challengeToken: string;
+        challengeExpiresAt: string;
+        methods: readonly string[];
+      }
+  >;
 }
 
 /**
@@ -817,6 +862,13 @@ export function identityRoutes(
               typeof ctx.trustedDeviceToken === "string"
                 ? ctx.trustedDeviceToken
                 : undefined,
+            // Inline second factor (SEC-35), only when present:
+            // absent fields stay absent so a plain password login
+            // on an MFA account answers the challenge shape below.
+            ...(ctx.body.totpCode !== undefined
+              ? { totpCode: ctx.body.totpCode } : {}),
+            ...(ctx.body.backupCode !== undefined
+              ? { backupCode: ctx.body.backupCode } : {}),
           },
         );
       } catch (error) {
@@ -825,9 +877,25 @@ export function identityRoutes(
         }
         stripErrorDetails(error, LOGIN_ERROR_CODES);
       }
+      // SEC-35 challenge: password matched, MFA active, NO session.
+      // 200 with mfaRequired + challenge fields and NO cookie —
+      // the client posts a factor to /auth/login/mfa next. A client
+      // that ignores mfaRequired holds no session and no accountId.
+      if (result.mfaRequired === true) {
+        return {
+          status: 200,
+          body: {
+            mfaRequired: true,
+            challengeToken: result.challengeToken,
+            challengeExpiresAt: result.challengeExpiresAt,
+            methods: [...result.methods],
+          },
+        };
+      }
       return {
         status: 200,
         body: {
+          mfaRequired: false,
           accountId: result.accountId,
           // Explicit, so a pending-verification login is never shown as
           // verified (design 2.4); anything but literal true is false.
@@ -854,6 +922,94 @@ export function identityRoutes(
           ? { trustedDeviceMaxAgeSeconds: result.trustedDeviceMaxAgeSeconds }
           : {}),
       };
+    }),
+    // Second login step (SEC-35): challenge token + exactly one
+    // factor. Success answers the same body/cookies as login;
+    // failure is the same bare AUTH_INVALID (LOGIN_LOCKED only
+    // after the password step already proved the password).
+    route("POST", "/api/v1/auth/login/mfa", "public", async (ctx) => {
+      let result: Awaited<ReturnType<IdentityService["completeMfaLogin"]>>;
+      try {
+        result = await service.completeMfaLogin(ctx.body.challengeToken, {
+          ...(ctx.body.totpCode !== undefined
+            ? { totpCode: ctx.body.totpCode } : {}),
+          ...(ctx.body.backupCode !== undefined
+            ? { backupCode: ctx.body.backupCode } : {}),
+        });
+      } catch (error) {
+        stripErrorDetails(error, LOGIN_ERROR_CODES);
+      }
+      return {
+        status: 200,
+        body: {
+          mfaRequired: false,
+          accountId: result.accountId,
+          emailVerified: result.emailVerified === true,
+          expiresAt: result.expiresAt,
+        },
+        setSessionToken: result.sessionToken,
+        sessionCookieMaxAgeSeconds: sessionCookieMaxAgeSeconds(result),
+        setTrustedDeviceToken: result.trustedDeviceToken,
+        trustedDeviceMaxAgeSeconds: result.trustedDeviceMaxAgeSeconds,
+      };
+    }),
+    // Terms registry (Wave 23): current version is public so a
+    // registering client consents to what the server actually
+    // issued; placeholder:true means no approved legal text yet.
+    route("GET", "/api/v1/identity/terms", "public", async () => ({
+      status: 200,
+      body: service.getCurrentTerms(),
+    })),
+    route("GET", "/api/v1/identity/terms/me", "authenticated", async (ctx) => ({
+      status: 200,
+      body: await service.getTermsStatus(requireAccount(ctx)),
+    })),
+    route("POST", "/api/v1/identity/terms/accept", "authenticated", async (ctx) => ({
+      status: 200,
+      body: await service.acceptTerms(
+        requireAccount(ctx), ctx.body.termsVersion ?? ctx.body.version),
+    })),
+    // Kill switch (Wave 23): platform toggle, same gates as every
+    // other module (GET platform.audit.read, POST
+    // platform.kill_switch.toggle). The handler re-checks
+    // ctx.platformPermissions, which the host derives from RBAC,
+    // never from the body. Login/auth are never gated by it.
+    route("GET", "/api/v1/identity/kill-switch", "platform.audit.read", async (ctx) => {
+      if (!(ctx.platformPermissions ?? []).includes("platform.audit.read")) {
+        throw new IdentityError("PERMISSION_DENIED", {
+          permission: "platform.audit.read",
+        });
+      }
+      return { status: 200, body: service.killSwitch.snapshot() };
+    }),
+    route("POST", "/api/v1/identity/kill-switch", "platform.kill_switch.toggle", async (ctx) => {
+      if (!(ctx.platformPermissions ?? []).includes("platform.kill_switch.toggle")) {
+        throw new IdentityError("PERMISSION_DENIED", {
+          permission: "platform.kill_switch.toggle",
+        });
+      }
+      if (typeof ctx.body.enabled !== "boolean") {
+        throw new IdentityError("VALIDATION_ERROR", { field: "enabled" });
+      }
+      const before = service.killSwitch.snapshot();
+      const record = service.killSwitch.set(
+        ctx.body.flag as never,
+        ctx.body.enabled,
+        {
+          by: requireAccount(ctx),
+          reason: typeof ctx.body.reason === "string" ? ctx.body.reason : null,
+        },
+      );
+      try {
+        await service.onKillSwitchChange?.(record);
+      } catch (err) {
+        // Durability failed: roll the flag back rather than report
+        // a toggle a restart would silently undo.
+        service.killSwitch.flags = { ...before.flags };
+        service.killSwitch.history = before.history;
+        throw err;
+      }
+      return { status: 200, body: record };
     }),
     route("POST", "/api/v1/auth/logout", "authenticated", async (ctx) => {
       // Logout revokes THIS session server-side (not just the cookie):
@@ -973,7 +1129,17 @@ export function identityRoutes(
     }),
     route("POST", "/api/v1/auth/backup-codes", "authenticated", async (ctx) => ({
       status: 201,
-      body: { codes: await service.issueBackupCodes(requireAccount(ctx), ctx.body.password) },
+      // SEC-35: password + factor when MFA is active (totpCode or
+      // backupCode in the body); password only without MFA.
+      body: {
+        codes: await service.issueBackupCodes(
+          requireAccount(ctx), ctx.body.password, {
+            ...(ctx.body.totpCode !== undefined
+              ? { totpCode: ctx.body.totpCode } : {}),
+            ...(ctx.body.backupCode !== undefined
+              ? { backupCode: ctx.body.backupCode } : {}),
+          }),
+      },
     })),
     route("GET", "/api/v1/identity/export", "authenticated", async (ctx) => ({
       status: 200,

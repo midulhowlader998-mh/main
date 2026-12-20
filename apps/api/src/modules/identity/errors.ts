@@ -24,7 +24,9 @@ export type IdentityErrorCode =
   | "VERIFICATION_INVALID"
   | "LOGIN_LOCKED"
   | "ACCOUNT_NOT_FOUND"
-  | "ACCOUNT_CLOSED";
+  | "ACCOUNT_CLOSED"
+  | "MODULE_DISABLED"
+  | "PERMISSION_DENIED";
 
 const CATALOG: Record<
   IdentityErrorCode,
@@ -139,6 +141,19 @@ const CATALOG: Record<
     status: 403,
     en: "This account is closed.",
     bn: "এই অ্যাকাউন্ট বন্ধ করা হয়েছে।",
+  },
+  // Kill switch (Wave 23): a frozen identity mutation answers 503,
+  // never a fake success. Login/authenticate/logout are never gated
+  // by it, so this code cannot mean "you are locked out".
+  MODULE_DISABLED: {
+    status: 503,
+    en: "This service is temporarily disabled.",
+    bn: "এই সেবা সাময়িকভাবে বন্ধ আছে।",
+  },
+  PERMISSION_DENIED: {
+    status: 403,
+    en: "You do not have permission for this action.",
+    bn: "এই কাজের অনুমতি আপনার নেই।",
   },
 };
 

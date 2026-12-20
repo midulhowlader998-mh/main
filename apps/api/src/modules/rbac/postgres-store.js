@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { RbacError, conflict, fail } from "./errors.js";
 import { RbacStore } from "./store.js";
+import { DEFAULT_AUDIT_LOG_MAX_ENTRIES } from "./service.js";
 
 /**
  * PostgreSQL persistence for RBAC over the packages/db adapter port.
@@ -275,7 +276,10 @@ export class PostgresRbacStore {
         event.at ?? new Date().toISOString()]);
   }
 
-  async listAudit({ tenantId = undefined, limit = 1000 } = {}) {
+  async listAudit({ tenantId = undefined, limit = 1000, latest = false } = {}) {
+    if (!Number.isInteger(limit) || limit < 1) {
+      throw new TypeError(`listAudit limit must be a positive integer, got ${limit}`);
+    }
     const params = [];
     let where = "";
     if (tenantId !== undefined) {
@@ -283,17 +287,47 @@ export class PostgresRbacStore {
       else { params.push(tenantId); where = " WHERE tenant_id = $1"; }
     }
     params.push(limit);
+    // latest=true: newest `limit` rows, returned oldest-first so
+    // the retained window keeps emission order (Wave 23 cap).
     const { rows } = await this.db.query(
       "SELECT type, actor_id, user_id, tenant_id, role_code, assignment_id, " +
-        `detail, created_at FROM rbac_audit_log${where} ORDER BY id LIMIT $${params.length}`,
+        `detail, created_at FROM rbac_audit_log${where} ` +
+        `ORDER BY id ${latest ? "DESC" : "ASC"} LIMIT $${params.length}`,
       params);
+    const events = rows.map(toAuditEvent);
+    return latest ? events.reverse() : events;
+  }
+
+  /** Total durable audit rows (the archive the cap rotates into). */
+  async countAudit() {
+    const { rows } = await this.db.query(
+      "SELECT count(*)::int AS n FROM rbac_audit_log");
+    return rows[0]?.n ?? 0;
+  }
+
+  /**
+   * Latest kill_switch_changed event per flag. Loaded separately
+   * from the retained window so audit-cap rotation can never lose
+   * flag state across a restart (flags replay from these events).
+   */
+  async latestKillSwitchEvents() {
+    const { rows } = await this.db.query(
+      "SELECT DISTINCT ON (detail->>'flag') type, actor_id, user_id, " +
+        "tenant_id, role_code, assignment_id, detail, created_at " +
+        "FROM rbac_audit_log WHERE type = 'kill_switch_changed' " +
+        "ORDER BY detail->>'flag', id DESC");
     return rows.map(toAuditEvent);
   }
 
   // ---------- snapshot / hydrate ----------
 
-  /** Whole-store snapshot in RbacStore.snapshot() shape. */
-  async loadSnapshot() {
+  /**
+   * Whole-store snapshot in RbacStore.snapshot() shape. The audit
+   * window is bounded (Wave 23): newest `auditLimit` events plus
+   * the durable total and latest kill-switch events, never the
+   * whole append-only table into memory.
+   */
+  async loadSnapshot({ auditLimit = DEFAULT_AUDIT_LOG_MAX_ENTRIES } = {}) {
     const assignments = await this.listAssignments();
     const { rows } = await this.db.query(
       "SELECT r.code, r.tenant_id, r.name, r.version, r.created_by, " +
@@ -302,18 +336,32 @@ export class PostgresRbacStore {
         "FILTER (WHERE p.permission_code IS NOT NULL), '[]'::json) AS permissions " +
         "FROM rbac_roles r LEFT JOIN rbac_role_permissions p ON p.role_id = r.id " +
         "WHERE NOT r.is_system GROUP BY r.id ORDER BY r.tenant_id, r.code");
-    const auditLog = await this.listAudit({ limit: 100000 });
-    return { assignments, customRoles: rows.map(toCustomRole), auditLog };
+    const auditLog = await this.listAudit({ limit: auditLimit, latest: true });
+    const auditTotal = await this.countAudit();
+    const killSwitchAuditEvents = await this.latestKillSwitchEvents();
+    return {
+      assignments, customRoles: rows.map(toCustomRole), auditLog,
+      auditTotal, killSwitchAuditEvents,
+    };
   }
 
   /** Load a ready-to-use in-memory RbacStore for RbacService. */
-  async hydrate(store = new RbacStore()) {
-    const snapshot = await this.loadSnapshot();
+  async hydrate(store = new RbacStore(), { auditLimit } = {}) {
+    const snapshot = await this.loadSnapshot(
+      auditLimit === undefined ? {} : { auditLimit });
     for (const a of snapshot.assignments) store.assignments.set(a.id, a);
     for (const r of snapshot.customRoles) {
       store.customRoles.set(store.customKey(r.tenantId, r.code), r);
     }
     store.auditLog.push(...snapshot.auditLog);
+    // Events older than the retained window are archived in the
+    // append-only table itself — counted, never silently vanished.
+    store.auditTotalEmitted = snapshot.auditTotal;
+    store.auditArchivedCount = Math.max(
+      0, snapshot.auditTotal - snapshot.auditLog.length);
+    store.auditLastArchivedAt = store.auditArchivedCount > 0
+      ? snapshot.auditLog[0]?.at ?? null : null;
+    store.killSwitchAuditEvents = snapshot.killSwitchAuditEvents;
     return store;
   }
 }

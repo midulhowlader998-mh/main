@@ -1,4 +1,5 @@
 import { IdentityError } from "./errors.ts";
+import { KillSwitch, type KillSwitchRecord } from "./kill-switch.ts";
 import type {
   Account,
   BackupCode,
@@ -9,11 +10,13 @@ import type {
   InsertSessionResult,
   LoginFailureOutcome,
   LoginFailurePolicy,
+  MfaChallenge,
   MfaCredential,
   Profile,
   RecoveryToken,
   RegistrationBundle,
   Session,
+  TermsAcceptanceRecord,
   TrustedDevice,
   VerificationRequest,
 } from "./types.ts";
@@ -28,9 +31,10 @@ import type {
  * The adapter is injected, never constructed here, so this module keeps
  * zero runtime dependencies and tests drive the real packages/db adapter
  * over a recording fake pool. Requires migrations 0001 + 0002 + 0003
- * + 0004 applied (0002 aligns contacts/token-state with design 7.2-7.4;
- * 0003 adds session tenant binding/last-rotation; 0004 adds MFA +
- * session activity/step-up stamps, SEC-30).
+ * + 0004 + 0005 applied (0002 aligns contacts/token-state with design
+ * 7.2-7.4; 0003 adds session tenant binding/last-rotation; 0004 adds
+ * MFA + session activity/step-up stamps, SEC-30; 0005 adds MFA login
+ * challenges SEC-35, kill-switch history and the terms registry).
  *
  * Atomicity contract from types.ts, honoured in SQL, never read-then-write
  * where a race could break it:
@@ -92,6 +96,9 @@ const MFA_COLS =
   "account_id, secret_ciphertext, status, last_used_step, failed_attempts, " +
   "locked_until, created_at, confirmed_at, updated_at";
 const REQUEST_COLS = "id, account_id, requested_level, evidence_ref, status, created_at";
+const CHALLENGE_COLS =
+  "id, account_id, token_hash, device_label, remember_me, trusted, " +
+  "failed_attempts, created_at, expires_at, used_at, invalidated_at";
 
 /** pg returns Date for timestamptz; fakes may return ISO strings. */
 function iso(value: unknown): string {
@@ -195,6 +202,15 @@ function toMfa(r: any): MfaCredential {
     lockedUntil: isoOpt(r.locked_until),
     createdAt: iso(r.created_at), confirmedAt: isoOpt(r.confirmed_at),
     updatedAt: iso(r.updated_at),
+  };
+}
+function toChallenge(r: any): MfaChallenge {
+  return {
+    id: r.id, accountId: r.account_id, tokenHash: r.token_hash,
+    deviceLabel: r.device_label, rememberMe: r.remember_me === true,
+    trusted: r.trusted === true, failedAttempts: Number(r.failed_attempts),
+    createdAt: iso(r.created_at), expiresAt: iso(r.expires_at),
+    usedAt: isoOpt(r.used_at), invalidatedAt: isoOpt(r.invalidated_at),
   };
 }
 function toRequest(r: any): VerificationRequest {
@@ -1073,6 +1089,159 @@ export class PostgresIdentityRepository implements IdentityRepository {
         "ORDER BY created_at, id",
       [accountId]);
     return rows.map(toRequest);
+  }
+
+  // ---- MFA login challenges (SEC-35, migration 0005) -----------------
+  // One live challenge per account: insert invalidates the previous
+  // live rows in the same transaction (account row lock serialises
+  // concurrent password steps). Consume/failure-count are single
+  // conditional UPDATEs whose RETURNING decides the winner.
+
+  async insertMfaChallenge(challenge: MfaChallenge, nowIso: string): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      await tx.query(
+        "SELECT id FROM identity_accounts WHERE id = $1 FOR UPDATE",
+        [challenge.accountId]);
+      await tx.query(
+        "UPDATE identity_mfa_challenges SET invalidated_at = $2 " +
+          "WHERE account_id = $1 AND used_at IS NULL AND invalidated_at IS NULL",
+        [challenge.accountId, nowIso]);
+      await tx.query(
+        `INSERT INTO identity_mfa_challenges (${CHALLENGE_COLS}) ` +
+          "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+        [challenge.id, challenge.accountId, challenge.tokenHash,
+          challenge.deviceLabel, challenge.rememberMe, challenge.trusted,
+          challenge.failedAttempts, challenge.createdAt, challenge.expiresAt,
+          challenge.usedAt ?? null, challenge.invalidatedAt ?? null]);
+    });
+  }
+  async findMfaChallengeByTokenHash(
+    tokenHash: string,
+  ): Promise<MfaChallenge | undefined> {
+    const { rows } = await this.db.query(
+      `SELECT ${CHALLENGE_COLS} FROM identity_mfa_challenges WHERE token_hash = $1`,
+      [tokenHash]);
+    return rows.length ? toChallenge(rows[0]) : undefined;
+  }
+  async recordMfaChallengeFailure(
+    id: string, nowIso: string, maxAttempts: number,
+  ): Promise<number | undefined> {
+    const { rows } = await this.db.query(
+      "UPDATE identity_mfa_challenges SET failed_attempts = failed_attempts + 1, " +
+        "invalidated_at = CASE WHEN failed_attempts + 1 >= $3 THEN $2::timestamptz " +
+        "ELSE invalidated_at END " +
+        "WHERE id = $1 AND used_at IS NULL AND invalidated_at IS NULL " +
+        "AND expires_at > $2 RETURNING failed_attempts",
+      [id, nowIso, maxAttempts]);
+    return rows.length ? Number(rows[0].failed_attempts) : undefined;
+  }
+  async consumeMfaChallenge(
+    tokenHash: string, nowIso: string,
+  ): Promise<MfaChallenge | undefined> {
+    const { rows } = await this.db.query(
+      `UPDATE identity_mfa_challenges SET used_at = $2 WHERE token_hash = $1 ` +
+        `AND used_at IS NULL AND invalidated_at IS NULL AND expires_at > $2 ` +
+        `RETURNING ${CHALLENGE_COLS}`,
+      [tokenHash, nowIso]);
+    return rows.length ? toChallenge(rows[0]) : undefined;
+  }
+  async invalidateMfaChallenges(accountId: string, nowIso: string): Promise<void> {
+    await this.db.query(
+      "UPDATE identity_mfa_challenges SET invalidated_at = $2 " +
+        "WHERE account_id = $1 AND used_at IS NULL AND invalidated_at IS NULL",
+      [accountId, nowIso]);
+  }
+
+  // ---- kill switch (0005; deny-all RLS, service connection only) ----
+  // Platform-global: no tenant/account context for a platform toggle.
+
+  async setKillSwitchFlag(record: KillSwitchRecord): Promise<KillSwitchRecord> {
+    await this.db.query(
+      "INSERT INTO identity_kill_switch_history " +
+        "(flag, value, actor_id, reason, created_at) VALUES ($1,$2,$3,$4,$5)",
+      [record.flag, Boolean(record.value), record.by,
+        record.reason ?? null, record.at]);
+    return { ...record };
+  }
+
+  async loadKillSwitchHistory(): Promise<KillSwitchRecord[]> {
+    const { rows } = await this.db.query(
+      "SELECT flag, value, actor_id, reason, created_at " +
+        "FROM identity_kill_switch_history ORDER BY id");
+    return rows.map((r: any) => ({
+      flag: r.flag, value: r.value, by: r.actor_id,
+      reason: r.reason ?? null, at: iso(r.created_at),
+    }));
+  }
+
+  /** KillSwitch with persisted flags replayed (latest per flag wins). */
+  async hydrateKillSwitch(): Promise<KillSwitch> {
+    const killSwitch = new KillSwitch();
+    killSwitch.restoreHistory(await this.loadKillSwitchHistory());
+    return killSwitch;
+  }
+
+  // ---- terms registry (0005; deny-all RLS, service connection) ------
+  // Versions + append-only acceptances. The registry object itself
+  // lives in the server layer; this adapter only persists its
+  // snapshot shape and each acceptance (write-through).
+
+  async loadTermsSnapshot(): Promise<{
+    versions: Record<string, unknown>[];
+    acceptances: TermsAcceptanceRecord[];
+  }> {
+    const versions = await this.db.query(
+      "SELECT version, status, content_ref, placeholder, effective_from, " +
+        "accepted_until, registered_at, retired_at " +
+        "FROM platform_terms_versions ORDER BY registered_at, version");
+    const acceptances = await this.db.query(
+      "SELECT account_id, version, accepted_at, source, placeholder " +
+        "FROM platform_terms_acceptances ORDER BY id");
+    return {
+      versions: versions.rows.map((r: any) => ({
+        version: r.version, status: r.status,
+        contentRef: r.content_ref ?? null, placeholder: r.placeholder === true,
+        effectiveFrom: r.effective_from ? iso(r.effective_from) : null,
+        acceptedUntil: r.accepted_until ? iso(r.accepted_until) : null,
+        registeredAt: iso(r.registered_at),
+        retiredAt: r.retired_at ? iso(r.retired_at) : null,
+      })),
+      acceptances: acceptances.rows.map((r: any) => ({
+        accountId: r.account_id, version: r.version,
+        acceptedAt: iso(r.accepted_at), source: r.source,
+        placeholder: r.placeholder === true,
+      })),
+    };
+  }
+
+  /** Upsert one version row (seed/hydrate write-back). */
+  async upsertTermsVersion(record: {
+    version: string; status: string; contentRef: string | null;
+    placeholder: boolean; effectiveFrom: string | null;
+    acceptedUntil?: string | null; registeredAt: string;
+    retiredAt: string | null;
+  }): Promise<void> {
+    await this.db.query(
+      "INSERT INTO platform_terms_versions (version, status, content_ref, " +
+        "placeholder, effective_from, accepted_until, registered_at, retired_at) " +
+        "VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (version) DO UPDATE SET " +
+        "status = EXCLUDED.status, content_ref = EXCLUDED.content_ref, " +
+        "placeholder = EXCLUDED.placeholder, " +
+        "effective_from = EXCLUDED.effective_from, " +
+        "accepted_until = EXCLUDED.accepted_until, " +
+        "retired_at = EXCLUDED.retired_at",
+      [record.version, record.status, record.contentRef, record.placeholder,
+        record.effectiveFrom, record.acceptedUntil ?? null,
+        record.registeredAt, record.retiredAt]);
+  }
+
+  async insertTermsAcceptance(record: TermsAcceptanceRecord): Promise<void> {
+    await this.db.query(
+      "INSERT INTO platform_terms_acceptances " +
+        "(account_id, version, accepted_at, source, placeholder) " +
+        "VALUES ($1,$2,$3,$4,$5)",
+      [record.accountId, record.version, record.acceptedAt,
+        record.source, record.placeholder]);
   }
 }
 

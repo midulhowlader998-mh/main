@@ -97,6 +97,19 @@ gates pass/deny by role → member add/role-change/remove syncing RBAC
   caller-declared `persistent: true` with durable stores/services
   injected for every module (refused without them). The
   session-context map is single-process memory in both modes.
+  Wave 23 (`postgres-boot.js`): `DATABASE_APPLY_PLATFORM_MIGRATION=1`
+  applies the platform scope (roles/grants/rate buckets) at boot
+  before hydration — counted log, failure aborts boot, module
+  migrations stay an operator step; `DATABASE_RUNTIME_ROLES=on`
+  probes `main_app` (NOBYPASSRLS) / `main_service` (BYPASSRLS) and
+  selects them per transaction (`SET LOCAL ROLE`): all wiring work
+  runs on the service path, the tenant app path is exposed as
+  `app.database.withAppTenant` (no module routes through it yet —
+  readiness says so). `DATABASE_SERVICE_URL` optionally splits the
+  service login. Both flags default off; `checks.databaseRoles`
+  stays `ok: false` until the platform migration is tracked
+  applied AND roles are on and probed. Fake-pool proven only —
+  live PostgreSQL proof is still `tools/pg-proof.mjs`.
 - **Mail is wired from env (Wave 19 Dev5, `mail-wiring.js`).**
   `node server.js` passes `mail: { env: process.env }`: one real
   provider (SMTP/Resend, notifications module transports) serves
@@ -116,7 +129,12 @@ gates pass/deny by role → member add/role-change/remove syncing RBAC
   the `mail` option keeps the old no-mailer behaviour and claims no
   mail check. No real provider account exists yet, so no live mail
   has been sent or claimed; proof so far is fake-Resend + loopback
-  SMTP in `tests/mail-wiring.test.js` (9).
+  SMTP in `tests/mail-wiring.test.js` (9). Wave 23 adds the
+  operator proof command: `MAIL_PROOF_TO=<own inbox>
+  MAIL_PROOF_SEND=1 npm run mail:proof` sends one probe through the
+  real transport and counts provider acceptance (exit 0 accepted
+  1/1, 1 configured-but-failed, 2 proof PENDING with nothing sent;
+  acceptance is not delivery — confirm inbox arrival).
 - Modules not yet wired are discovered and imported but **not
   wired** — loading code is not wiring. `/health/modules` reports
   the exact wired set; do not trust a count written here.

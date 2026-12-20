@@ -29,6 +29,11 @@ export {
   createPostgresWiring,
   POSTGRES_DURABLE_MODULES, POSTGRES_SNAPSHOT_MODULES, POSTGRES_IN_MEMORY_MODULES,
 } from "./postgres-wiring.js";
+export {
+  APP_ROLE, SERVICE_ROLE, PLATFORM_SCOPE, parseBootFlag,
+  postgresBootConfig, applyPlatformMigrations, assessPlatformState,
+  probeRuntimeRoles, createRoleScopedAdapter, databaseRolesReadiness,
+} from "./postgres-boot.js";
 export { registerPlatformModules, platformHttpError } from "./platform-wiring.js";
 export { createServerMail, parseAppBaseUrl } from "./mail-wiring.js";
 export { registerGrowthModules, growthHttpError, GROWTH_MODULES } from "./growth-wiring.js";

@@ -43,8 +43,12 @@ export const OPENAPI_INFO = Object.freeze({
     "`npm run openapi:check`. Every response uses the envelope " +
     "{ data, requestId } on success and { error: { code, " +
     "message: { en, bn }, details? }, requestId } on error. " +
-    "Core routes (auth, tenant create/context, wallet payout " +
-    "destinations) carry real body schemas read from the handlers " +
+    "Core routes (auth, tenant create/context, wallet account/" +
+    "balance/top-up/payout/points and payout destinations, billing " +
+    "checkout/payment-intent/subscription/invoices, payments " +
+    "charge/refund/webhook, institution onboarding, exam attempt " +
+    "start/submit, fees invoices/collections) carry real body " +
+    "schemas read from the handlers " +
     "(x-schema-status: documented); every other operation is " +
     "envelope-only — the route table does not carry body schemas, " +
     "so none are invented. Authentication is " +

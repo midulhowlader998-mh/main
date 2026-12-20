@@ -11,6 +11,7 @@ import type {
   InsertSessionResult,
   LoginFailureOutcome,
   LoginFailurePolicy,
+  MfaChallenge,
   MfaCredential,
   Profile,
   RecoveryToken,
@@ -42,6 +43,7 @@ export class InMemoryIdentityRepository implements IdentityRepository {
   private recoveryTokens = new Map<string, RecoveryToken>();
   private backupCodes = new Map<string, BackupCode>();
   private mfaCredentials = new Map<string, MfaCredential>();
+  private mfaChallenges = new Map<string, MfaChallenge>();
   private verificationRequests = new Map<string, VerificationRequest>();
   private emailVerifications = new Map<string, EmailVerification>();
 
@@ -749,6 +751,64 @@ export class InMemoryIdentityRepository implements IdentityRepository {
   }
   async deleteMfaCredential(accountId: string): Promise<void> {
     this.mfaCredentials.delete(accountId);
+  }
+
+  // MFA login challenges (SEC-35): check-and-set with no await, so
+  // consume/failure-count each have exactly one winner per turn.
+  async insertMfaChallenge(challenge: MfaChallenge, nowIso: string): Promise<void> {
+    for (const existing of this.mfaChallenges.values()) {
+      if (existing.accountId === challenge.accountId &&
+          existing.usedAt === undefined && existing.invalidatedAt === undefined) {
+        existing.invalidatedAt = nowIso;
+      }
+    }
+    this.mfaChallenges.set(challenge.id, structuredClone(challenge));
+  }
+  async findMfaChallengeByTokenHash(
+    tokenHash: string,
+  ): Promise<MfaChallenge | undefined> {
+    for (const challenge of this.mfaChallenges.values()) {
+      if (challenge.tokenHash === tokenHash) return structuredClone(challenge);
+    }
+    return undefined;
+  }
+  async recordMfaChallengeFailure(
+    id: string, nowIso: string, maxAttempts: number,
+  ): Promise<number | undefined> {
+    const challenge = this.mfaChallenges.get(id);
+    if (!challenge || challenge.usedAt !== undefined ||
+        challenge.invalidatedAt !== undefined ||
+        new Date(challenge.expiresAt) <= new Date(nowIso)) {
+      return undefined;
+    }
+    challenge.failedAttempts += 1;
+    if (challenge.failedAttempts >= maxAttempts) {
+      challenge.invalidatedAt = nowIso;
+    }
+    return challenge.failedAttempts;
+  }
+  async consumeMfaChallenge(
+    tokenHash: string, nowIso: string,
+  ): Promise<MfaChallenge | undefined> {
+    for (const challenge of this.mfaChallenges.values()) {
+      if (challenge.tokenHash !== tokenHash) continue;
+      if (challenge.usedAt !== undefined ||
+          challenge.invalidatedAt !== undefined ||
+          new Date(challenge.expiresAt) <= new Date(nowIso)) {
+        return undefined;
+      }
+      challenge.usedAt = nowIso;
+      return structuredClone(challenge);
+    }
+    return undefined;
+  }
+  async invalidateMfaChallenges(accountId: string, nowIso: string): Promise<void> {
+    for (const challenge of this.mfaChallenges.values()) {
+      if (challenge.accountId === accountId &&
+          challenge.usedAt === undefined && challenge.invalidatedAt === undefined) {
+        challenge.invalidatedAt = nowIso;
+      }
+    }
   }
 
   async replaceBackupCodes(accountId: string, codes: BackupCode[]): Promise<void> {

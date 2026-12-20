@@ -19,6 +19,14 @@ export const AUDIT_EVENT_TYPES = Object.freeze([
 const iso = (ms) => (ms == null ? null : new Date(ms).toISOString());
 
 /**
+ * Wave 23 (SEC-15 tail): in-memory audit retention cap. The log was
+ * unbounded — every denial appended forever, so a denial flood was
+ * a memory-exhaustion vector. Default retains the newest 10,000
+ * events; see _archiveAuditPrefix for the rotation policy.
+ */
+export const DEFAULT_AUDIT_LOG_MAX_ENTRIES = 10_000;
+
+/**
  * RBAC engine: deny-by-default checks over role assignments in two strictly
  * separated scopes (platform / tenant). See catalog.js for the matrix and
  * README.md for delegation rules, audit-hook semantics and limitations.
@@ -35,13 +43,31 @@ export class RbacService {
     now = () => Date.now(),
     maxDelegationDepth = 3,
     auditDenials = true,
+    auditLogMaxEntries = DEFAULT_AUDIT_LOG_MAX_ENTRIES,
+    onAuditArchive = null,
   } = {}) {
+    if (!Number.isInteger(auditLogMaxEntries) || auditLogMaxEntries < 1) {
+      fail("AUDIT_CAP_INVALID",
+        `auditLogMaxEntries must be a positive integer, got ${auditLogMaxEntries}`);
+    }
+    if (onAuditArchive !== null && typeof onAuditArchive !== "function") {
+      fail("AUDIT_CAP_INVALID", "onAuditArchive must be a function or null");
+    }
     this.store = store;
     this.killSwitch = killSwitch;
     this.onAudit = onAudit;
     this.now = now;
     this.maxDelegationDepth = maxDelegationDepth;
     this.auditDenials = auditDenials;
+    this.auditLogMaxEntries = auditLogMaxEntries;
+    this.onAuditArchive = onAuditArchive;
+    // A hydrated/pre-filled store may already exceed the cap:
+    // rotate the oldest prefix out now (same policy as _emit), so
+    // memory is bounded from construction, not from first emit.
+    this.store.auditTotalEmitted = Math.max(
+      this.store.auditTotalEmitted ?? 0, this.store.auditLog.length);
+    const overflow = this.store.auditLog.length - auditLogMaxEntries;
+    if (overflow > 0) this._archiveAuditPrefix(overflow);
   }
 
   // ---------- audit hooks ----------
@@ -60,10 +86,73 @@ export class RbacService {
           { status: 500 });
       }
     }
+    // Rotation BEFORE the push: if the archive sink refuses, the
+    // emit (and therefore the mutation) aborts with the log
+    // untouched — fail-closed, never a silently lost record.
+    const overflow = this.store.auditLog.length + 1 - this.auditLogMaxEntries;
+    if (overflow > 0) this._archiveAuditPrefix(overflow);
     this.store.auditLog.push(event);
+    this.store.auditTotalEmitted += 1;
     return event;
   }
+
+  /**
+   * Bounded-memory rotation, append-only preserved: retained
+   * entries are never mutated, reordered or removed except as the
+   * oldest prefix leaving memory in emission order. Policy:
+   *  - with onAuditArchive(entries): the prefix is handed to the
+   *    host sink first (durable archive / SIEM / DB export); only
+   *    acceptance removes it from memory. A throwing sink aborts
+   *    the emit (AUDIT_ARCHIVE_FAILED) — memory may exceed the cap
+   *    only while the sink is broken, and mutations stop rather
+   *    than lose audit records.
+   *  - without a sink: the prefix is truncated and counted as
+   *    dropped. In PostgreSQL wiring every event is already in
+   *    rbac_audit_log (append-only table) before success, so the
+   *    DB is the archive and truncation loses nothing durable;
+   *    in pure in-memory mode the host accepts that the retained
+   *    window is the whole record. auditLogStats() says which.
+   */
+  _archiveAuditPrefix(count) {
+    const entries = this.store.auditLog.slice(0, count);
+    if (this.onAuditArchive) {
+      try { this.onAuditArchive(structuredClone(entries)); }
+      catch (err) {
+        fail("AUDIT_ARCHIVE_FAILED",
+          `audit archive sink refused ${entries.length} oldest ` +
+          `entr${entries.length === 1 ? "y" : "ies"}: ${err?.message ?? err}; ` +
+          `mutation aborted, audit log untouched`,
+          { status: 500 });
+      }
+      this.store.auditArchivedCount += entries.length;
+    } else {
+      this.store.auditDroppedCount += entries.length;
+    }
+    this.store.auditLog.splice(0, count);
+    this.store.auditLastArchivedAt =
+      entries.at(-1)?.at ?? iso(this.now());
+  }
+
+  /** Retained window only (newest auditLogMaxEntries events). */
   auditLog() { return structuredClone(this.store.auditLog); }
+
+  /** Counted retention state: what left memory, and how. */
+  auditLogStats() {
+    const log = this.store.auditLog;
+    return {
+      retained: log.length,
+      maxEntries: this.auditLogMaxEntries,
+      totalEmitted: this.store.auditTotalEmitted,
+      archived: this.store.auditArchivedCount,
+      dropped: this.store.auditDroppedCount,
+      lastArchivedAt: this.store.auditLastArchivedAt,
+      firstRetainedAt: log[0]?.at ?? null,
+      lastRetainedAt: log.at(-1)?.at ?? null,
+      policy: this.onAuditArchive
+        ? "archive-callback (fail-closed)"
+        : "truncate-oldest (counted as dropped)",
+    };
+  }
 
   // ---------- role / assignment lookup ----------
   _resolveRole(roleCode, tenantId) {
