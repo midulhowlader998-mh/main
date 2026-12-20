@@ -28,3 +28,5 @@ Architect, Backend Developer, Frontend Developer, Designer, QA Engineer, Securit
 সৎ অবস্থা: গ্রাহক ০, আয় ০, পাইলট ০। সব সংখ্যা লক্ষ্য ও মাপকাঠি, অর্জন নয়।
 
 রিপোতে প্রতিটি খণ্ড parts/ ফোল্ডারে অংশে ভাগ করে রাখা আছে; অংশগুলো ক্রমে জোড়া দিলেই পূর্ণ খণ্ড পাওয়া যাবে।
+
+খণ্ড ৬ (সব ধরনের সাইট): volume-06-site-types.md — যাচাই-ছক `docs/SITE-TYPES-COVERAGE-BANGLA.md`।

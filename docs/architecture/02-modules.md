@@ -35,3 +35,7 @@ theme-engine, plugin-sandbox, sdk-cli, directory (থিম/প্লাগই�
 4. প্রতিটি মডিউলের নিজের টেবিলের নামে মডিউলের উপসর্গ; অন্যের টেবিলে লেখা নিষিদ্ধ।
 5. মডিউল বন্ধ করার সুইচ (kill-switch) প্রতিটিতে; বন্ধ হলে বাকিরা চলে।
 6. নতুন মডিউল মানেই: মালিক, টেবিল তালিকা, API তালিকা, অনুমতি তালিকা, QA কার্ড, বন্ধ-সুইচ — ছয়টা ছাড়া চালু নয়।
+
+## সাইট-ধরন মডিউল (অধ্যায় ৫৩)
+
+site-builder (কনটেন্ট টাইপ, ফিল্ড, ট্যাক্সোনমি, পৃষ্ঠা নির্মাতা, ছাঁচ-ভান্ডার), forms, blog, newsroom, jobs, directory-general, classified-digital, booking-online, membership-content, multivendor, podcast, wiki-docs, helpdesk, crm-lite, auction-digital, nonprofit, events-online, landing। প্রতিটির পূর্ণ সিদ্ধান্ত ও ডিজিটাল-সীমা: `docs/SITE-TYPES-COVERAGE-BANGLA.md`। শারীরিক পণ্য, রিয়েল এস্টেট লেনদেন, রেস্তোরাঁ, হোটেল, ডেটিং, জুয়া — মডিউল হবে না।
