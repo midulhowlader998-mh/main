@@ -17,6 +17,16 @@
  *  - GET    /tenants/:id/invites            members:manage
  *      -> { invites: [{ id, tenantId, accountId, role, status,
  *                       expiresAt, createdAt }] } (pending only)
+ *      Wave 28 / SEC-37 (probed live after the server fix landed):
+ *      account-addressed rows are { source:"account", accountId,
+ *      ... }; identifier-addressed rows are { source:"identifier",
+ *      identifier:<the address the inviter typed>, ... } with NO
+ *      accountId — and a nonexistent identifier leaves an identical
+ *      entry, so the list cannot prove an account exists. Revoke
+ *      travels on the row id either way. This UI also tolerates
+ *      anonymous/revokeId/handle variants and, for an identifier
+ *      invite, never prints an accountId even if a server answer
+ *      still carried one.
  *  - POST   /tenants/invites/:inviteId/accept   invited account only
  *  - POST   /tenants/invites/:inviteId/decline  invited account only
  *  - DELETE /tenants/:id/invites/:inviteId  members:manage (revoke)
@@ -140,16 +150,61 @@ function memberRow(locale, state, member, index, { canManage, isSelf }) {
   </li>`;
 }
 
+/** Wave 28 / SEC-37: is this list row an identifier invite whose
+ * invitee must stay anonymous? True when the server marks it
+ * (anonymous / invitedVia|via|source === "identifier") or simply
+ * withholds the accountId. An account-id invite always carries the
+ * id the inviter typed, so a missing id is never rendered as "—"
+ * beside a role — it is the anonymous shape. */
+export function isAnonymousInvite(invite) {
+  if (!invite || typeof invite !== "object") return true;
+  if (invite.anonymous === true) return true;
+  const via = invite.invitedVia ?? invite.via ?? invite.source;
+  if (via === "identifier" || via === "email" || via === "handle") return true;
+  return typeof invite.accountId !== "string" || invite.accountId.trim() === "";
+}
+
+/** The opaque handle revoke travels on: the server's revokeId /
+ * handle when it gives one, else the invite id (the pre-SEC-37
+ * shape, where DELETE /tenants/:id/invites/:inviteId takes the id).
+ * Empty string means the server gave no revoke path for this row. */
+export function inviteRevokeHandle(invite) {
+  for (const value of [invite?.revokeId, invite?.handle, invite?.id]) {
+    if (typeof value === "string" && value.trim() !== "") return value;
+    if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  }
+  return "";
+}
+
 function inviteRow(locale, state, invite, canManage) {
-  const id = String(invite?.id ?? "");
+  const anonymous = isAnonymousInvite(invite);
+  const handle = inviteRevokeHandle(invite);
+  // Anonymous rows never print an accountId — even if a not-yet-fixed
+  // server answer carried one, the UI does not become the oracle.
+  // The identifier label is the address the inviter themselves
+  // typed (the server returns it for real and ghost rows alike),
+  // so showing it distinguishes rows without leaking existence.
+  const identifierLabel = anonymous
+    && typeof invite?.identifier === "string" && invite.identifier.trim() !== ""
+    ? ` <code>${escapeHtml(invite.identifier)}</code>` : "";
+  const head = anonymous
+    ? `<strong>${escapeHtml(t(locale, "members.inviteAnonymous"))}</strong>${identifierLabel}
+    <span class="state-badge">${escapeHtml(t(locale, "members.inviteViaIdentifier"))}</span>`
+    : `<code>${escapeHtml(String(invite.accountId))}</code>`;
+  const refLabel = anonymous ? "members.inviteRef" : "members.inviteId";
+  const revoke = !canManage ? ""
+    : handle
+      ? `<p class="cta-row"><button type="button" class="btn"
+      data-action="tenant-invite-revoke" data-id="${escapeHtml(handle)}"${busyAttr(state, `invite-revoke:${handle}`)}>${escapeHtml(t(locale, "members.revoke"))}</button></p>`
+      : `<p class="muted">${escapeHtml(t(locale, "members.revokeUnavailable"))}</p>`;
   return `<li class="card member-card">
-    <p class="member-head"><code>${escapeHtml(String(invite?.accountId ?? "—"))}</code>
+    <p class="member-head">${head}
     <span class="state-badge">${escapeHtml(invite?.role ?? "—")}</span>
     <span class="state-badge">${escapeHtml(invite?.status ?? "—")}</span></p>
-    <p class="muted">${escapeHtml(t(locale, "members.inviteId"))}: <code>${escapeHtml(id || "—")}</code> ·
+    ${anonymous ? `<p class="muted">${escapeHtml(t(locale, "members.inviteAnonymousNote"))}</p>` : ""}
+    <p class="muted">${escapeHtml(t(locale, refLabel))}: <code>${escapeHtml(handle || "—")}</code> ·
     ${escapeHtml(t(locale, "members.inviteExpires"))}: ${escapeHtml(invite?.expiresAt ?? "—")}</p>
-    ${canManage ? `<p class="cta-row"><button type="button" class="btn"
-      data-action="tenant-invite-revoke" data-id="${escapeHtml(id)}"${busyAttr(state, `invite-revoke:${id}`)}>${escapeHtml(t(locale, "members.revoke"))}</button></p>` : ""}
+    ${revoke}
   </li>`;
 }
 
@@ -250,6 +305,7 @@ export function renderTenantMembers(locale, state, auth) {
   <h3>${escapeHtml(t(loc, "members.inviteTitle"))}</h3>
   ${inviteForm}
   <h3>${escapeHtml(t(loc, "members.invitesTitle"))}</h3>
+  <p class="muted">${escapeHtml(t(loc, "members.invitesLead"))}</p>
   ${invites}
 </section>${respond}`;
 }

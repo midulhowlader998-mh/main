@@ -34,6 +34,7 @@ import {
   canManageTermsAdmin, canViewTermsAdmin,
   validateTermsEffective, validateTermsRegister,
 } from "./terms-admin-page.js";
+import { canViewOps } from "./ops-page.js";
 import {
   PAGE_NAMES, REPUTATION_VISIBILITIES, buildExamAnswers,
   buildNotificationPreferences, validateApiKeyCreate, validateCsat,
@@ -86,12 +87,14 @@ let killSwitchState = null; // #/ops/kill-switch: {status,permissions,permission
 let killSwitchSeq = 0;
 let termsAdminState = null; // #/ops/terms: {status,permissions,permissionsError,versions,versionsError,busy,noticeKey,actionError,formErrors,values}
 let termsAdminSeq = 0;
+let opsState = null; // #/ops: {status,permissions,permissionsError,readiness,readinessError,modules,modulesError}
+let opsSeq = 0;
 const submitGuard = createSubmitGuard();
 
 function paint({ focusError = false } = {}) {
   document.documentElement.lang = locale === "bn" ? "bn" : "en";
   document.documentElement.dataset.theme = theme;
-  root.innerHTML = renderApp({ hash: location.hash, locale, theme, auth, form, verifyState, modulesState, pageState, termsState, registerTermsState, killSwitchState, termsAdminState });
+  root.innerHTML = renderApp({ hash: location.hash, locale, theme, auth, form, verifyState, modulesState, pageState, termsState, registerTermsState, killSwitchState, termsAdminState, opsState });
   if (focusError) root.querySelector("[data-error-summary]")?.focus();
 }
 
@@ -128,6 +131,7 @@ async function checkSession() {
   paint();
   if (parseRoute(location.hash).name === "kill-switch") void loadKillSwitch();
   if (parseRoute(location.hash).name === "terms-admin") void loadTermsAdmin();
+  if (parseRoute(location.hash).name === "ops") void loadOps();
 }
 
 
@@ -260,6 +264,53 @@ async function loadTermsAdmin() {
   termsAdminState = { ...termsAdminState, status: "ready", permissions,
     versions: versions.data ?? null,
     versionsError: versions.error ?? null };
+  paint();
+}
+
+/** Platform ops summary data (Wave 28): platform gate first;
+ * readiness + module detail are fetched only with
+ * platform.audit.read (the server only sends detail to that
+ * caller — SEC-19), each into its own error slot so one failing
+ * answer never hides or fakes the other. */
+async function loadOps() {
+  const seq = ++opsSeq;
+  if (auth.status !== "authenticated") {
+    opsState = null;
+    paint();
+    return;
+  }
+  opsState = { status: "checking", permissions: null,
+    permissionsError: null, readiness: null, readinessError: null,
+    modules: null, modulesError: null };
+  paint();
+  let permissions;
+  try {
+    permissions = await api.rbacEffective("platform");
+  } catch (err) {
+    if (seq !== opsSeq) return;
+    opsState = { ...opsState, status: "ready",
+      permissionsError: toDisplayError(err) };
+    paint();
+    return;
+  }
+  if (seq !== opsSeq) return;
+  if (!canViewOps(permissions)) {
+    opsState = { ...opsState, status: "ready", permissions };
+    paint();
+    return;
+  }
+  const [readiness, modules] = await Promise.all([
+    api.readiness().then((data) => ({ data }),
+      (err) => ({ error: toDisplayError(err) })),
+    api.modules().then((data) => ({ data }),
+      (err) => ({ error: toDisplayError(err) })),
+  ]);
+  if (seq !== opsSeq) return;
+  opsState = { ...opsState, status: "ready", permissions,
+    readiness: readiness.data ?? null,
+    readinessError: readiness.error ?? null,
+    modules: modules.data ?? null,
+    modulesError: modules.error ?? null };
   paint();
 }
 
@@ -1539,6 +1590,7 @@ async function logout() {
     termsState = null;
     killSwitchState = null;
     termsAdminState = null;
+    opsState = null;
     pageLoadedKey = null;
     try { localStorage.removeItem("main.walletId"); } catch { /* private mode */ }
     auth = { ...ANONYMOUS };
@@ -1584,6 +1636,8 @@ root.addEventListener("click", (event) => {
     void loadKillSwitch();
   } else if (el.dataset.action === "retry-terms-admin") {
     void loadTermsAdmin();
+  } else if (el.dataset.action === "retry-ops") {
+    void loadOps();
   } else if (el.dataset.action === "mfa-cancel") {
     // Drop the in-memory challenge and return to the password form;
     // no session was ever issued for it.
@@ -1864,6 +1918,7 @@ addEventListener("hashchange", () => {
   if (routeName === "register") void loadRegisterTerms();
   if (routeName === "kill-switch") void loadKillSwitch();
   if (routeName === "terms-admin") void loadTermsAdmin();
+  if (routeName === "ops") void loadOps();
   if (routeName === "dashboard" && auth.status !== "authenticated") {
     void checkSession();
   }
@@ -1877,5 +1932,6 @@ void checkSession().then(() => {
   if (routeName === "terms") void loadTerms();
   if (routeName === "kill-switch") void loadKillSwitch();
   if (routeName === "terms-admin") void loadTermsAdmin();
+  if (routeName === "ops") void loadOps();
 });
 void checkModules();

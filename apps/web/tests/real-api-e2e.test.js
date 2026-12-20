@@ -53,7 +53,15 @@
  *     super-admin lists the placeholder v1, a hash mismatch is
  *     refused (TERMS_CONTENT_REJECTED, nothing registered),
  *     registering v2 with verified content then making it
- *     effective really changes GET /identity/terms. */
+ *     effective really changes GET /identity/terms.
+ *  8. Ops dashboard (Wave 28): a member's readiness answer carries
+ *     ok-flags only (no detail) and the page shows none of it; a
+ *     super-admin reads the real failing checks (in-memory
+ *     persistence, placeholder terms) and module summary, rendered
+ *     with the server's own numbers. Invite list (SEC-37): the
+ *     owner list renders in whatever shape the server returns —
+ *     anonymous rows never print the invitee accountId — and the
+ *     rendered revoke handle really revokes. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
@@ -62,6 +70,9 @@ import { createApiClient } from "../src/api.js";
 import { renderApp } from "../src/app.js";
 import { t } from "../src/i18n.js";
 import { KILL_SWITCH_MODULES } from "../src/kill-switch-page.js";
+import {
+  inviteRevokeHandle, isAnonymousInvite,
+} from "../src/tenant-members.js";
 
 const PASSWORD = "correct-horse-9";
 
@@ -798,5 +809,152 @@ test("real API: tenant members invite/accept/decline/revoke/role/remove + refusa
       assert.deepEqual(members.map((m) => m.accountId).sort(),
         [byId.accountId, owner.accountId].sort(),
         "accept created the membership");
+    });
+  });
+
+test("real API: ops dashboard gate/readiness/modules + invite list revoke handle",
+  { timeout: 55_000 }, async () => {
+    await withRealApi(async ({ app, base }) => {
+      const ops = await makeUser(base, "e2e_ops_ops");
+      const member = await makeUser(base, "e2e_ops_member");
+      app.services.rbac.bootstrapPlatformSuperAdmin(ops.accountId,
+        { by: "host", reason: "web e2e ops dashboard operator" });
+
+      // Member: the server's readiness answer is ok-flags only
+      // (SEC-19) — no persistence mode, no terms detail — and the
+      // page shows no check or number without audit.read, even
+      // when handed the answers.
+      const memberPermissions = await member.api.rbacEffective("platform");
+      assert.ok(!memberPermissions.permissions.includes("platform.audit.read"));
+      const memberReadiness = await member.api.readiness();
+      assert.equal(typeof memberReadiness.ready, "boolean");
+      assert.deepEqual(Object.keys(memberReadiness.checks.persistence), ["ok"],
+        "member readiness detail is withheld server-side");
+      const memberModules = await member.api.modules();
+      assert.equal(typeof memberModules.summary.wired, "number",
+        "member module summary is counts only");
+      const memberHtml = renderApp({ hash: "#/ops", locale: "bn",
+        auth: await authOf(member),
+        opsState: { status: "ready", permissions: memberPermissions,
+          permissionsError: null, readiness: memberReadiness,
+          readinessError: null, modules: memberModules, modulesError: null } });
+      assert.ok(memberHtml.includes(t("bn", "ops.noPermission")));
+      assert.ok(!memberHtml.includes("<code>persistence</code>"),
+        "member page claims no check detail");
+      assert.ok(memberHtml.includes('href="#/ops/kill-switch"'));
+
+      // Ops: real readiness — this harness is in-memory with
+      // placeholder terms, so ready must be false with those two
+      // checks failing and auth passing; 503 is the answer.
+      const opsPermissions = await ops.api.rbacEffective("platform");
+      assert.ok(opsPermissions.permissions.includes("platform.audit.read"));
+      const readiness = await ops.api.readiness();
+      assert.equal(readiness.ready, false,
+        "in-memory + placeholder terms is honestly not ready");
+      assert.equal(readiness.checks.auth.ok, true);
+      assert.equal(readiness.checks.persistence.ok, false);
+      assert.equal(readiness.checks.persistence.mode, "in-memory",
+        "ops detail from the server");
+      assert.equal(readiness.checks.terms.ok, false);
+      assert.equal(readiness.checks.terms.placeholder, true);
+      const modules = await ops.api.modules();
+      assert.equal(modules.summary.discovered, modules.total,
+        "summary discovered matches the paginated total");
+      assert.equal(modules.records.size, modules.total,
+        "every reported module collected");
+      assert.ok(Array.isArray(modules.summary.wired)
+        && modules.summary.wired.length > 0, "ops wired name list");
+      assert.ok(modules.summary.wiredRoutes > 0, "wired routes reported");
+      for (const locale of ["bn", "en"]) {
+        const html = renderApp({ hash: "#/ops", locale,
+          auth: await authOf(ops),
+          opsState: { status: "ready", permissions: opsPermissions,
+            permissionsError: null, readiness, readinessError: null,
+            modules, modulesError: null } });
+        assert.ok(html.includes(t(locale, "ops.notReady")), locale);
+        assert.ok(html.includes("<code>persistence</code>"));
+        assert.ok(html.includes("<code>terms</code>"));
+        assert.ok(html.includes(`<dd>${modules.summary.discovered}</dd>`),
+          "discovered number is the server's");
+        assert.ok(html.includes(`<dd>${modules.summary.wiredRoutes}</dd>`),
+          "wiredRoutes number is the server's");
+        assert.equal((html.match(/class="card ops-module"/g) ?? []).length,
+          modules.records.size, "one row per server module, counted");
+        assert.equal((html.match(/class="card ops-check"/g) ?? []).length,
+          Object.keys(readiness.checks).length,
+          "one row per server check, counted");
+        assert.ok(html.includes('href="#/ops/kill-switch"'));
+        assert.equal((html.match(/data-action="lang"/g) ?? []).length, 1,
+          "exactly one toggle");
+      }
+
+      // Invite list shape (SEC-37): identifier invite, then render
+      // the owner's real list and revoke by the rendered handle.
+      const owner = await makeUser(base, "e2e_ops_owner");
+      const target = await makeUser(base, "e2e_ops_target");
+      const repo = app.services.identity.repo;
+      const account = await repo.findAccountById(target.accountId);
+      account.emailVerified = true;
+      account.status = "active";
+      await repo.updateAccount(account);
+      const tenant = await owner.api.tenantCreate({
+        slug: "e2e-invite-list", kind: "school",
+        displayName: "Ops Invites", locale: "bn",
+      });
+      await owner.api.tenantSwitch(tenant.id);
+      assert.deepEqual(await owner.api.tenantInviteByIdentifier(tenant.id,
+        { identifier: "e2e_ops_target@example.com", role: "viewer" }),
+        { inviteSent: true });
+      const invites = await owner.api.tenantInvites(tenant.id);
+      const tenants = await owner.api.tenants();
+      const members = await owner.api.tenantMembers(tenant.id);
+      const html = renderApp({ hash: "#/tenants", locale: "bn",
+        auth: await authOf(owner),
+        pageState: { tenants: ready({
+          tenants, members, invites, myInvites: [] }) } });
+      assert.ok(html.includes("e2e_ops_target@example.com"),
+        "the address the inviter typed is the row label");
+      assert.ok(!html.includes(target.accountId),
+        "invitee accountId never in the owner list (SEC-37)");
+      if (invites.length === 0) {
+        // Server omits identifier invites from the owner list:
+        // nothing to revoke here, invitee still holds it.
+        assert.equal((await target.api.tenantMyInvites()).length, 1,
+          "omitted from owner list, present for the invitee");
+      } else {
+        assert.equal(invites.length, 1, "one pending invite listed");
+        const [row] = invites;
+        assert.equal(row.source, "identifier",
+          "server marks identifier-addressed rows");
+        assert.ok(!("accountId" in row),
+          "server withholds the accountId (SEC-37)");
+        assert.equal(isAnonymousInvite(row), true);
+        assert.ok(html.includes(t("bn", "members.inviteAnonymous")));
+        // A ghost identifier leaves an identical-shaped entry:
+        // the list cannot prove the real account exists.
+        await owner.api.tenantInviteByIdentifier(tenant.id,
+          { identifier: "e2e-ghost-none@example.com", role: "viewer" });
+        const withGhost = await owner.api.tenantInvites(tenant.id);
+        assert.equal(withGhost.length, 2, "ghost entry stands beside real");
+        assert.deepEqual(
+          withGhost.map((r) => Object.keys(r).sort()),
+          [Object.keys(row).sort(), Object.keys(row).sort()],
+          "real and ghost rows have identical shape");
+        const ghost = withGhost.find(
+          (r) => r.identifier === "e2e-ghost-none@example.com");
+        assert.ok(ghost, "ghost row labelled by the typed address");
+        assert.equal((await owner.api.tenantRevokeInvite(tenant.id, ghost.id))
+          .revoked, true, "ghost entry revocable by id too");
+        const handle = inviteRevokeHandle(row);
+        assert.ok(handle, "server gave a revoke handle");
+        assert.ok(html.includes(`data-id="${handle}"`),
+          "rendered revoke button carries the server handle");
+        assert.equal((await owner.api.tenantRevokeInvite(tenant.id, handle))
+          .revoked, true, "revoke by the rendered handle works");
+        assert.deepEqual(await owner.api.tenantInvites(tenant.id), [],
+          "revoked invite leaves the owner list");
+        assert.deepEqual(await target.api.tenantMyInvites(), [],
+          "revoked invite leaves my-invites");
+      }
     });
   });

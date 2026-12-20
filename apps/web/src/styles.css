@@ -242,3 +242,10 @@ h3 { font-size: 19px; margin: 0 0 8px; }
 .member-form .btn, .member-card .btn { min-height: 48px; }
 /* Wave 26: terms-admin hashes/refs wrap on mobile, never overflow. */
 .member-card code { overflow-wrap: anywhere; word-break: break-all; }
+
+/* Wave 28: ops summary — mobile-first check/module cards, detail
+   rows wrap, admin links keep 48px targets. */
+.ops-check, .ops-module { overflow-wrap: anywhere; }
+.ops-detail, .ops-summary { margin-top: 10px; }
+.ops-detail dd, .ops-summary dd { overflow-wrap: anywhere; word-break: break-word; text-align: start; }
+.ops-module-list { margin-top: 12px; }

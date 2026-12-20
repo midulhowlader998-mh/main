@@ -120,7 +120,7 @@ export function createApiClient({ base = "", fetchImpl = null, cookieReader = nu
   const readCookie = cookieReader ?? (() => (typeof document === "undefined" ? "" : document.cookie));
   let csrfToken = null; // memory only; bound to the session server-side
 
-  async function request(method, path, { body = undefined, csrf = false, envelope = true } = {}) {
+  async function request(method, path, { body = undefined, csrf = false, envelope = true, acceptStatuses = null } = {}) {
     const headers = { accept: "application/json" };
     if (body !== undefined) headers["content-type"] = "application/json";
     if (csrf) {
@@ -146,7 +146,11 @@ export function createApiClient({ base = "", fetchImpl = null, cookieReader = nu
     }
     let payload = null;
     try { payload = await res.json(); } catch { payload = null; }
-    if (res.ok) {
+    // Wave 28: /health/ready answers 503 with a real {ready,checks}
+    // body when a gate fails — that body IS the answer, not an error
+    // envelope. Only statuses the caller names are accepted this way.
+    if (res.ok || (Array.isArray(acceptStatuses)
+        && acceptStatuses.includes(res.status))) {
       if (!envelope) {
         // /health/* handler bodies are wrapped in the {data} envelope
         // by the server app; accept that and a bare body alike, but
@@ -421,10 +425,14 @@ export function createApiClient({ base = "", fetchImpl = null, cookieReader = nu
      * always paginated server-side, so follow pages until
      * the reported total is collected; a page that does not match the
      * documented shape is a bad_response, never silently partial.
-     * Returns { records: Map<name, record>, total }. */
+     * Returns { records: Map<name, record>, total, summary } where
+     * summary is the server's own counts object (ops callers get
+     * name lists, public callers counts — SEC-19), or null when the
+     * server sent none; counts are never computed client-side. */
     async modules() {
       const records = new Map();
       let total = null;
+      let summary = null;
       for (let page = 0; page < 20; page++) {
         const payload = await request(
           "GET", `/health/modules?limit=100&offset=${records.size}`, { envelope: false });
@@ -434,15 +442,35 @@ export function createApiClient({ base = "", fetchImpl = null, cookieReader = nu
           throw new ApiError({ kind: "bad_response", status: 200 });
         }
         total = payload.pagination.total;
+        if (payload.summary && typeof payload.summary === "object"
+            && !Array.isArray(payload.summary)) summary = payload.summary;
         for (const record of payload.modules) {
           if (record && typeof record.name === "string") records.set(record.name, record);
         }
-        if (records.size >= total) return { records, total };
+        if (records.size >= total) return { records, total, summary };
         if (payload.modules.length === 0) break;
       }
       // Server reported more modules than it delivered: say so instead
       // of presenting a partial list as the whole truth.
       throw new ApiError({ kind: "bad_response", status: 200 });
+    },
+    /** GET /health/ready (Wave 28 ops dashboard) — 200 when every
+     * gate passes, 503 with the same { ready, checks } body when one
+     * fails; both are real answers and the failing checks must be
+     * shown, never collapsed into a transport error. Detail beyond
+     * per-check ok flags is ops-only server-side (SEC-19: verified
+     * platform.audit.read); this client renders whatever the server
+     * sent and invents no check. A body without a boolean ready and
+     * a checks object is bad_response. */
+    async readiness() {
+      const data = await request("GET", "/health/ready",
+        { envelope: false, acceptStatuses: [503] });
+      if (!data || typeof data.ready !== "boolean"
+          || !data.checks || typeof data.checks !== "object"
+          || Array.isArray(data.checks)) {
+        throw new ApiError({ kind: "bad_response", status: 200 });
+      }
+      return data;
     },
 
     /* ---- Wave 15: learning / wallet / shop / community pages ----
@@ -617,6 +645,13 @@ export function createApiClient({ base = "", fetchImpl = null, cookieReader = nu
       }
       return data;
     },
+    /** GET /tenants/:id/invites — pending invites for managers.
+     * Wave 28 / SEC-37: identifier-created invites come back as
+     * { source:"identifier", identifier, ... } with no accountId
+     * (a nonexistent identifier leaves an identical entry), while
+     * account-created ones are { source:"account", accountId, ... };
+     * revoke travels on the row id. Rows pass through untouched;
+     * tenant-members.js renders both shapes. */
     tenantInvites(tenantId) {
       return request("GET", `/api/v1/tenants/${encodeURIComponent(tenantId)}/invites`)
         .then((d) => expectField(d, "invites"));

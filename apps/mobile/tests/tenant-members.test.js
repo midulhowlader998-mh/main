@@ -82,8 +82,12 @@ test("client: member/invite paths, methods, allowlist bodies, picked fields", as
     { accountId: "a2", role: "member", status: "accepted" });
   assert.equal(sent.status, "pending");
   assert.equal(sent.invitedBy, undefined);
+  // Wave 28: rows carry anonymized:false when the server named
+  // the account, plus the counted anonymized total (0 here).
   assert.deepEqual(await api.tenantInvites("t1"),
-    { invites: [invite("i1", "a2")] });
+    { invites: [{ ...invite("i1", "a2"), source: "account",
+        identifier: null, anonymized: false }],
+      anonymizedCount: 0 });
   assert.deepEqual(await api.acceptTenantInvite("i1"),
     { accountId: "a2", role: "member", tenantId: "t1" });
   assert.deepEqual(await api.declineTenantInvite("i1"), { declined: true });

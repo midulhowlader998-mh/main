@@ -13,7 +13,8 @@ import { DICT, LOCALES, t } from "../src/i18n.js";
 import { escapeHtml, renderApp } from "../src/app.js";
 import { createApiClient } from "../src/api.js";
 import {
-  TENANT_ROLES, validateIdentifierInvite, validateInviteRespond,
+  TENANT_ROLES, inviteRevokeHandle, isAnonymousInvite,
+  validateIdentifierInvite, validateInviteRespond,
   validateMemberInvite,
   validateMemberRole,
 } from "../src/tenant-members.js";
@@ -42,9 +43,9 @@ const ready = (data, errors = {}, extra = {}) =>
 const render = (locale, a, state) => renderApp({
   hash: "#/tenants", locale, auth: a, pageState: { tenants: state } });
 
-test("i18n parity: 42 members keys both locales, one toggle, roles counted", () => {
+test("i18n parity: 48 members keys both locales, one toggle, roles counted", () => {
   const keys = Object.keys(DICT.bn).filter((k) => k.startsWith("members."));
-  assert.equal(keys.length, 42, `counted ${keys.length} members keys`);
+  assert.equal(keys.length, 48, `counted ${keys.length} members keys`);
   for (const key of keys) {
     assert.ok(DICT.bn[key]?.length > 0, `bn ${key}`);
     assert.ok(DICT.en[key]?.length > 0, `en ${key}`);
@@ -319,4 +320,61 @@ test("main wiring + mobile CSS: context-only tenant, actions wired", () => {
   assert.match(css, /\.member-head \{[^}]*flex-wrap: wrap/, "wraps on mobile");
   assert.match(css, /\.member-form \.btn, \.member-card \.btn \{ min-height: 48px; \}/,
     "touch targets");
+});
+
+test("Wave 28 SEC-37: anonymous identifier invites, revoke handle paths", () => {
+  // Shape classification: marker, missing id, and account-id rows.
+  assert.equal(isAnonymousInvite({ accountId: null, role: "viewer" }), true);
+  assert.equal(isAnonymousInvite({ role: "viewer" }), true);
+  assert.equal(isAnonymousInvite(
+    { accountId: "leaked-1", invitedVia: "identifier" }), true,
+    "identifier marker wins even if a server still sent accountId");
+  assert.equal(isAnonymousInvite({ accountId: "new-3" }), false);
+  assert.equal(inviteRevokeHandle({ revokeId: "rv-1", id: "inv-1" }), "rv-1");
+  assert.equal(inviteRevokeHandle({ handle: "h-1", id: "inv-1" }), "h-1");
+  assert.equal(inviteRevokeHandle({ id: "inv-1" }), "inv-1",
+    "pre-SEC-37 shape revokes by invite id");
+  assert.equal(inviteRevokeHandle({ accountId: null }), "",
+    "no handle given, no revoke path invented");
+
+  const invites = [
+    // New anonymous shape: no accountId, opaque revoke handle.
+    { revokeId: "rv-<b>1</b>", tenantId: "tn-1", source: "identifier",
+      identifier: "typed-<i>@example.com", role: "viewer", status: "pending",
+      expiresAt: "2026-12-27T00:00:00Z", createdAt: "2026-12-20T00:00:00Z" },
+    // Marker shape with a leaked accountId: UI must not print it.
+    { id: "inv-2", tenantId: "tn-1", accountId: "leaked-secret-9",
+      invitedVia: "identifier", role: "member", status: "pending",
+      expiresAt: "2026-12-27T00:00:00Z", createdAt: "2026-12-20T00:00:00Z" },
+    // Anonymous with no revoke handle at all.
+    { tenantId: "tn-1", accountId: null, role: "member", status: "pending",
+      expiresAt: "2026-12-27T00:00:00Z", createdAt: "2026-12-20T00:00:00Z" },
+    // Account-id invite keeps its known shape.
+    ...INVITES,
+  ];
+  for (const locale of LOCALES) {
+    const html = render(locale, auth("tn-1"),
+      ready({ tenants: [tenant("owner")], members: MEMBERS, invites }));
+    assert.ok(html.includes(escapeHtml(t(locale, "members.inviteAnonymous"))),
+      locale);
+    assert.ok(html.includes(escapeHtml(t(locale, "members.inviteViaIdentifier"))));
+    assert.ok(html.includes(escapeHtml(t(locale, "members.invitesLead"))),
+      "list anonymity explained");
+    assert.ok(html.includes("typed-&lt;i&gt;@example.com"),
+      "typed identifier label shown, escaped");
+    assert.ok(!html.includes("leaked-secret-9"),
+      "identifier invite accountId never rendered (no oracle in the UI)");
+    assert.ok(html.includes('data-id="rv-&lt;b&gt;1&lt;/b&gt;"'),
+      "revoke travels on the opaque handle, escaped");
+    assert.ok(html.includes('data-id="inv-2"'),
+      "marker row revokes by its id handle");
+    assert.ok(html.includes('data-id="inv-&lt;i&gt;1&lt;/i&gt;"'),
+      "account-id invite revoke unchanged");
+    assert.equal((html.match(/data-action="tenant-invite-revoke"/g) ?? []).length,
+      3, "revoke offered exactly where a handle exists");
+    assert.ok(html.includes(escapeHtml(t(locale, "members.revokeUnavailable"))),
+      "handle-less row says so instead of a dead button");
+    assert.ok(html.includes("<code>new-3</code>"),
+      "account-id invite still shows the id the inviter typed");
+  }
 });

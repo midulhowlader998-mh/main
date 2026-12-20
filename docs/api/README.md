@@ -51,7 +51,7 @@ envelope; the raw document is this directory's `openapi.json`.
   writes to non-public routes, and the pipeline error responses
   (400/401/403/413/415/429/500 as applicable; `GET /health` is
   rate-limit-exempt and claims no 429).
-- **Real body schemas on core routes (269 operations):** auth
+- **Real body schemas on core routes (362 operations):** auth
   register/login/step-up/MFA (9), tenant create/context (2), wallet
   payout-destinations (5), wallet account/balance/top-up/payout/
   points (10), billing checkout/payment-intent/subscription/
@@ -79,10 +79,18 @@ envelope; the raw document is this directory's `openapi.json`.
   kill-switch (8 — every search route), reputation profiles/
   events/moderate/score/badges/privacy/credential/disputes (14),
   tenant my-invites + invite-by-identifier (2) and identity terms
-  versions list/register/make-effective (3) carry
+  versions list/register/make-effective (3), and every
+  sso client/authorize/consent/token/revoke/introspect/userinfo/
+  kill-switch (18), ads advertiser/campaign/ad/review/serving/
+  events/report/audit/kill-switch (37), automation catalogue/
+  definitions/workflows/runs/quota/templates/webhook/kill-switch
+  (22) and analytics ingest/batch/summary/timeseries/funnel/
+  retention/breakdown/export/count/privacy/purge/kill-switch (16)
+  route carry
   request/response schemas read
   out of the handlers/services/validation code
-  (`apps/api/src/server/openapi-overrides.js`), marked
+  (`apps/api/src/server/openapi-overrides/`, one file per module
+  merged by `openapi-overrides.js`), marked
   `x-schema-status: "documented"` with exact 2xx statuses and the
   real error codes. Where the server coerces instead of rejecting
   (locale, rememberMe, atPeriodEnd, non-string ids treated as `""`,
@@ -117,7 +125,11 @@ envelope; the raw document is this directory's `openapi.json`.
   site-builder entry filters/sort/paging, miniapps store
   category/q, developer listings kind, search suggest
   prefix/q/limit, reputation score context and badges
-  includeRevoked).
+  includeRevoked, sso authorize/token aliases and Bearer userinfo,
+  ads eligible context/limit, campaign events status/limit and
+  report from/to, automation runs workflowId/status, template
+  install and webhook signature/event-id headers, analytics
+  range/name, bucket, retention and breakdown/export params).
   Paid/escrow honesty is in the schemas: the wired app injects no
   freelance escrow verifier (fund is 503, milestone stays
   pending_funding; approve records ledger instructions, not a
@@ -135,7 +147,18 @@ envelope; the raw document is this directory's `openapi.json`.
   invite-by-identifier answers one uniform 202 whether the target
   exists, is already a member, or does not exist, and terms admin
   registration is real-versions-only (contentRef + SHA-256 hash;
-  the seeded v1 stays an honestly-marked placeholder).
+  the seeded v1 stays an honestly-marked placeholder). Growth
+  honesty likewise: sso is OAuth 2.0 + userinfo, not certified
+  OIDC (no id_token/JWKS/discovery; JSON bodies only, authorize
+  needs a session); an ads budget cap is a cap, not collected
+  money, serving has no auction, and the event viewer is the
+  session account (anonymous ingestion is not offered); automation
+  has no scheduler/worker and no injected handlers/secret
+  resolver/payment verifier by default (handlerRequired steps end
+  no_handler, inbound webhooks 503 NO_HANDLER, paid template
+  installs stay 402); analytics rejects PII-looking keys/values
+  (422, never stripped), rates with a zero denominator are null,
+  and privacy operations are never kill-switch gated.
 - **Envelope-only bodies everywhere else:** the
   route table carries no body schemas, so none are invented. Those
   operations are marked `x-schema-status: "envelope-only"`; success
@@ -150,8 +173,14 @@ envelope; the raw document is this directory's `openapi.json`.
 
 ## Adding a real schema for an endpoint
 
-Add the schema to `CORE_SCHEMA_OVERRIDES` in
-`apps/api/src/server/openapi-overrides.js`, keyed by `"METHOD /path"`
+Add the schema to the module's file under
+`apps/api/src/server/openapi-overrides/` (shared builders live in
+`helpers.js`; a new module gets a new file registered in the
+`openapi-overrides.js` aggregator, whose merge throws on a
+duplicate operation key across modules — the former single file
+outgrew the 450 KiB auto-push limit and was split in Wave 28, and
+a test keeps every override file under that limit), keyed by
+`"METHOD /path"`
 (router pattern form) with any of `summary`, `description`,
 `requestBody`, `parameters`, `responses` — fields/types/required
 read from the handler and service code, never guessed from the route
