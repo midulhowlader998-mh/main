@@ -253,3 +253,27 @@ test("tenant-visible file: same-tenant non-owner can read, never write (SEC-07)"
   assert.equal(s.deleteFile({ tenantId: "t1", actorId: "admin", fileId: id,
     isAdmin: true }).deleted, true);
 });
+
+test("SEC-17: upload idempotency is owner-scoped, no cross-owner replay/oracle", () => {
+  const { s } = svc();
+  const mine = s.initiateUpload(decl({ idempotencyKey: "sec17-shared-key" }));
+  assert.equal(mine.deduplicated, false);
+  // Same tenant/key/declaration, different owner: own file, not a replay.
+  const theirs = s.initiateUpload(decl({ ownerId: "u2", idempotencyKey: "sec17-shared-key" }));
+  assert.equal(theirs.deduplicated, false);
+  assert.notEqual(theirs.file.id, mine.file.id);
+  assert.equal(theirs.file.ownerId, "u2");
+  // Same key, different declaration, different owner: no conflict oracle.
+  const theirs2 = s.initiateUpload(decl({
+    ownerId: "u3", filename: "other.png", sizeBytes: 2000, idempotencyKey: "sec17-shared-key",
+  }));
+  assert.equal(theirs2.file.ownerId, "u3");
+  // Same owner replay dedupes; different declaration still conflicts.
+  const replay = s.initiateUpload(decl({ idempotencyKey: "sec17-shared-key" }));
+  assert.equal(replay.deduplicated, true);
+  assert.equal(replay.file.id, mine.file.id);
+  assert.equal(
+    code(() => s.initiateUpload(decl({ sizeBytes: 3000, idempotencyKey: "sec17-shared-key" }))),
+    "IDEMPOTENCY_CONFLICT",
+  );
+});

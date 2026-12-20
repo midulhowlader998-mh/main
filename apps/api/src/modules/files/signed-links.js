@@ -1,5 +1,6 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { fail } from "./errors.js";
+import { secretWeakness } from "../../shared/secret-policy.js";
 
 // HMAC-SHA256 signed download links: v1.<base64url payload>.<base64url sig>.
 // Payload binds fileId + tenantId + purpose + iat/exp + jti (+ optional
@@ -10,13 +11,21 @@ import { fail } from "./errors.js";
 export const LINK_PURPOSES = Object.freeze(["download", "preview"]);
 export const MIN_TTL_SECONDS = 60;
 export const MAX_TTL_SECONDS = 7 * 24 * 3600;
+// SEC-32: a signed link is never unlimited by default. Download links
+// get a small default budget, previews a larger one; callers may ask
+// for an explicit positive cap up to MAX_DOWNLOADS. Explicit null
+// (the old "unlimited") is rejected, and pre-fix tokens carrying
+// maxDownloads:null are capped at the default on redemption.
+export const DEFAULT_MAX_DOWNLOADS = Object.freeze({ download: 5, preview: 20 });
+export const MAX_DOWNLOADS = 1000;
 const CLOCK_SKEW_SECONDS = 60;
 
 const b64u = (buf) => Buffer.from(buf).toString("base64url");
 export class SignedLinks {
   constructor({ secret, now = () => Date.now(), idGen = () => randomUUID() } = {}) {
-    if (typeof secret !== "string" || secret.length < 32)
-      fail("SIGNING_SECRET_WEAK", "signed-link secret must be a string of at least 32 characters (host-injected, never stored)");
+    const weakness = secretWeakness(secret);
+    if (weakness)
+      fail("SIGNING_SECRET_WEAK", `signed-link secret is weak (${weakness}); use at least 32 random characters, host-injected, never stored`);
     this.secret = secret; this.now = now; this.idGen = idGen;
     this.revoked = new Map();     // jti -> exp (unix s)
     this.redemptions = new Map(); // jti -> count
@@ -25,13 +34,14 @@ export class SignedLinks {
   #sign(payloadB64) {
     return createHmac("sha256", this.secret).update(`v1.${payloadB64}`).digest();
   }
-  issue({ fileId, tenantId, purpose = "download", ttlSeconds = 3600, maxDownloads = null } = {}) {
+  issue({ fileId, tenantId, purpose = "download", ttlSeconds = 3600, maxDownloads = undefined } = {}) {
     if (!fileId || !tenantId) fail("LINK_BINDING_REQUIRED", "signed link requires fileId and tenantId");
     if (!LINK_PURPOSES.includes(purpose)) fail("LINK_PURPOSE_INVALID", `purpose must be one of ${LINK_PURPOSES.join(", ")}`);
     if (!Number.isInteger(ttlSeconds) || ttlSeconds < MIN_TTL_SECONDS || ttlSeconds > MAX_TTL_SECONDS)
       fail("LINK_TTL_INVALID", `ttlSeconds must be an integer ${MIN_TTL_SECONDS}-${MAX_TTL_SECONDS}`);
-    if (maxDownloads != null && (!Number.isInteger(maxDownloads) || maxDownloads < 1))
-      fail("LINK_MAX_DOWNLOADS_INVALID", "maxDownloads must be a positive integer or null");
+    if (maxDownloads === undefined) maxDownloads = DEFAULT_MAX_DOWNLOADS[purpose];
+    if (!Number.isInteger(maxDownloads) || maxDownloads < 1 || maxDownloads > MAX_DOWNLOADS)
+      fail("LINK_MAX_DOWNLOADS_INVALID", `maxDownloads must be a positive integer up to ${MAX_DOWNLOADS} (unlimited links are not issued)`);
     const iat = Math.floor(this.now() / 1000);
     const payload = { fileId, tenantId, purpose, iat, exp: iat + ttlSeconds, jti: this.idGen(), maxDownloads };
     const body = b64u(JSON.stringify(payload));
@@ -68,11 +78,16 @@ export class SignedLinks {
   }
   /** Consume one redemption after the service's state checks pass. */
   consume(payload) {
+    // Legacy tokens (maxDownloads:null) are capped at the purpose
+    // default, never treated as unlimited (SEC-32).
+    const cap = Number.isInteger(payload.maxDownloads) && payload.maxDownloads >= 1
+      ? Math.min(payload.maxDownloads, MAX_DOWNLOADS)
+      : (DEFAULT_MAX_DOWNLOADS[payload.purpose] ?? DEFAULT_MAX_DOWNLOADS.download);
     const count = (this.redemptions.get(payload.jti) ?? 0) + 1;
-    if (payload.maxDownloads != null && count > payload.maxDownloads)
+    if (count > cap)
       fail("LINK_DOWNLOAD_LIMIT", "signed link download limit reached", { statusCode: 403 });
     this.redemptions.set(payload.jti, count);
-    return { downloadsUsed: count, downloadsRemaining: payload.maxDownloads == null ? null : payload.maxDownloads - count };
+    return { downloadsUsed: count, downloadsRemaining: cap - count };
   }
   revoke(jti) { if (jti) this.revoked.set(jti, Math.floor(this.now() / 1000)); return { jti, revoked: true }; }
   revokeAllForFile(fileId) {

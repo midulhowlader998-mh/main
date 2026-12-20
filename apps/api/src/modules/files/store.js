@@ -4,7 +4,7 @@
 export class Store {
   constructor() {
     this.files = new Map();        // fileId -> record (incl. tombstones)
-    this.idempotency = new Map();  // `${tenantId}|${key}` -> fileId
+    this.idempotency = new Map();  // SEC-17 scope JSON [tenant, account:owner, op, key] -> fileId
     this.audit = [];               // {at, actor, action, tenantId, fileId, detail}
   }
   put(file) { this.files.set(file.id, structuredClone(file)); return structuredClone(file); }

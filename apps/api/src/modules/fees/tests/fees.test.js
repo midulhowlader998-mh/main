@@ -246,3 +246,78 @@ test("validation: floats, bad currency/date, draft collection, deactivated plan,
   assert.ok(audit.some((a) => a.type === "invoice.created"));
   assert.equal(code(() => s.auditLog({ tenantId: T, actor: accountant })), "FORBIDDEN");
 });
+
+test("SEC-17: idempotency scope is tenant+principal+operation, no cross-principal replay/oracle", async () => {
+  const s = svc();
+  const planInput = (actor, over = {}) => ({
+    tenantId: T, actor, name: "Class 10 monthly", currency: "BDT",
+    idempotencyKey: "sec17-plan-key",
+    items: [{ code: "tuition", label: "Tuition", amountMinor: 100000 }], ...over,
+  });
+  const mine = s.createFeePlan(planInput(admin));
+  // Same key + same payload, different admin: separate plan, no replay.
+  const theirs = s.createFeePlan(planInput(admin2));
+  assert.notEqual(theirs.id, mine.id);
+  assert.equal(theirs.duplicate, undefined);
+  // Same key + different payload, different admin: no conflict oracle.
+  const admin3 = { accountId: "admin-3", tenantId: T, role: "admin" };
+  const other = s.createFeePlan(planInput(admin3, { name: "Other plan" }));
+  assert.equal(other.name, "Other plan");
+  // Own retry replays; own conflicting reuse conflicts.
+  assert.equal(s.createFeePlan(planInput(admin)).id, mine.id);
+  assert.equal(code(() => s.createFeePlan(planInput(admin, { name: "Changed" }))), "IDEMPOTENCY_CONFLICT");
+
+  // Invoice principal is the payer: a second staff member retrying
+  // the same deterministic key dedupes instead of double-invoicing,
+  // while the same key for a different payer is separate (no oracle).
+  const invInput = (actor, payerAccountId, over = {}) => ({
+    tenantId: T, actor, payerAccountId, periodLabel: "2026-12",
+    dueDate: "2026-12-31", currency: "BDT", idempotencyKey: "sec17-invoice-key",
+    items: [{ code: "tuition", label: "Tuition", amountMinor: 100000 }], ...over,
+  });
+  const inv = s.createInvoice(invInput(accountant, "stu-1"));
+  const invRetry = s.createInvoice(invInput(admin, "stu-1"));
+  assert.equal(invRetry.id, inv.id);
+  assert.equal(invRetry.duplicate, true);
+  const invOtherPayer = s.createInvoice(invInput(accountant, "stu-2", {
+    items: [{ code: "tuition", label: "Tuition", amountMinor: 5000 }],
+  }));
+  assert.notEqual(invOtherPayer.id, inv.id);
+  assert.equal(code(() => s.createInvoice(invInput(admin, "stu-1", {
+    items: [{ code: "tuition", label: "Tuition", amountMinor: 1 }],
+  }))), "IDEMPOTENCY_CONFLICT");
+
+  // Waiver / collection principal is the invoice resource:
+  // cross-staff retries dedupe, money/waiver applied exactly once.
+  const issued = s.issueInvoice({ tenantId: T, actor: accountant, invoiceId: inv.id });
+  const waiver = { tenantId: T, invoiceId: issued.id, amountMinor: 10000,
+    reason: "hardship", idempotencyKey: "sec17-waiver-key" };
+  const w1 = s.applyWaiver({ ...waiver, actor: admin });
+  const w2 = s.applyWaiver({ ...waiver, actor: admin2 });
+  assert.equal(w2.duplicate, true);
+  assert.equal(w2.waiverMinor, w1.waiverMinor);
+  assert.equal(w2.waiverMinor, 10000, "waiver applied once, not twice");
+  assert.equal(code(() => s.applyWaiver({ ...waiver, actor: admin2, amountMinor: 20000 })),
+    "IDEMPOTENCY_CONFLICT");
+
+  const colInput = (actor) => ({
+    tenantId: T, actor, invoiceId: issued.id, method: "cash",
+    amountMinor: 90000, reference: "cash-sec17", idempotencyKey: "sec17-collection-key",
+  });
+  const c1 = await s.recordCollection(colInput(accountant));
+  const c2 = await s.recordCollection(colInput(admin));
+  assert.equal(c2.id, c1.id);
+  assert.equal(c2.duplicate, true);
+  assert.equal(s.listCollections({ tenantId: T, actor: admin }).length, 1,
+    "cash recorded once across staff retries");
+
+  // Late fee on an overdue invoice: same resource scope.
+  const overdue = issuedInvoice(s, { total: 50000, dueDate: "2026-12-01", payer: "stu-9" });
+  const late = { tenantId: T, invoiceId: overdue.id, amountMinor: 1000,
+    reason: "late", idempotencyKey: "sec17-late-key" };
+  const l1 = s.assessLateFee({ ...late, actor: accountant });
+  const l2 = s.assessLateFee({ ...late, actor: admin });
+  assert.equal(l2.duplicate, true);
+  assert.equal(l2.totalMinor, l1.totalMinor);
+  assert.equal(l2.totalMinor, 51000, "late fee assessed once");
+});

@@ -97,13 +97,23 @@ export class FilesService {
     const declarationHash = createHash("sha256")
       .update(JSON.stringify([ownerId, decl.filename, decl.contentType, decl.sizeBytes, decl.sha256, visibility]))
       .digest("hex");
-    if (idempotencyKey) {
-      const priorId = this.store.idempotency.get(`${tenantId}|${idempotencyKey}`);
+    // SEC-17: scope is tenant + owner + operation + key. Another member
+    // of the same tenant reusing the key gets their own upload — never
+    // this owner's file replay, never a conflict oracle. JSON-encoded
+    // so no component can forge another scope with separators.
+    const idempotencyScope = idempotencyKey
+      ? JSON.stringify([tenantId, `account:${ownerId}`, "upload.initiate", idempotencyKey])
+      : null;
+    if (idempotencyScope) {
+      const priorId = this.store.idempotency.get(idempotencyScope);
       if (priorId) {
         const prior = this.store.get(priorId);
-        if (prior && prior.declarationHash !== declarationHash)
-          fail("IDEMPOTENCY_CONFLICT", "idempotencyKey already used with a different upload declaration", { statusCode: 409 });
-        if (prior && prior.status !== "deleted") return { file: this.#view(prior), deduplicated: true };
+        // Ownership re-checked before replay, defence in depth.
+        if (prior && prior.ownerId === ownerId && prior.tenantId === tenantId) {
+          if (prior.declarationHash !== declarationHash)
+            fail("IDEMPOTENCY_CONFLICT", "idempotencyKey already used with a different upload declaration", { statusCode: 409 });
+          if (prior.status !== "deleted") return { file: this.#view(prior), deduplicated: true };
+        }
       }
     }
     const res = this.quota.reserve(tenantId, decl.sizeBytes);
@@ -124,7 +134,7 @@ export class FilesService {
       createdAt: this.#iso(), updatedAt: this.#iso(), completedAt: null,
     };
     this.store.put(file);
-    if (idempotencyKey) this.store.idempotency.set(`${tenantId}|${idempotencyKey}`, id);
+    if (idempotencyScope) this.store.idempotency.set(idempotencyScope, id);
     this.#audit(ownerId, "upload.initiated", file, { sizeBytes: decl.sizeBytes, extension: decl.extension });
     // storageKey is returned to the host caller only (to receive the bytes);
     // it is stripped from every read view.
@@ -250,7 +260,7 @@ export class FilesService {
   }
 
   issueSignedLink({ tenantId, actorId, fileId, purpose = "download",
-                    ttlSeconds = this.defaultLinkTtlSeconds, maxDownloads = null, isAdmin = false } = {}) {
+                    ttlSeconds = this.defaultLinkTtlSeconds, maxDownloads = undefined, isAdmin = false } = {}) {
     this.killSwitch.assertEnabled("signedLinks");
     this.killSwitch.assertEnabled("downloads");
     this.#requireActor(tenantId, actorId);
@@ -259,7 +269,10 @@ export class FilesService {
       fail("FILE_NOT_DOWNLOADABLE", this.#blockedReason(f), { statusCode: 409 });
     const link = this.links.issue({ fileId: f.id, tenantId, purpose, ttlSeconds, maxDownloads });
     this.#audit(actorId, "link.issued", f, { jti: link.jti, purpose, expiresAt: link.expiresAt });
-    return { ...link, url: `/files/${f.id}/${purpose}?token=${link.token}` };
+    // SEC-32: no token in a URL (logs/history/referrer). The token
+    // travels in the response body; redeemPath is where the client
+    // POSTs it back.
+    return { ...link, redeemPath: "/api/v1/files/links/redeem" };
   }
   /** Redeem: signature, expiry, revocation, tenant binding, live file state
    *  (quarantine/delete/scan) and kill-switch are ALL re-checked now. Returns

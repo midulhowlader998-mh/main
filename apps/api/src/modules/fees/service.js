@@ -23,6 +23,15 @@ import { assertAmountMinor, assertCurrency, sumMinor } from "./money.js";
  *
  * In-memory reference store (local dev/tests), not production persistence;
  * migrations/0001_fees.sql mirrors these rules in PostgreSQL.
+ *
+ * Idempotency keys are scoped tenant+principal+operation (SEC-17,
+ * Wave 15). Principal is the acting account for fee-plan creation,
+ * the payer account for invoice creation (so a second staff member's
+ * retry of the same deterministic key dedupes instead of issuing a
+ * duplicate invoice), and the invoice resource for waiver / late-fee
+ * / collection (staff-on-resource work: cross-staff retries dedupe
+ * instead of double-waiving or double-recording cash). Another
+ * principal reusing a key gets neither a replay nor a conflict oracle.
  */
 
 export const INVOICE_STATUSES = Object.freeze([
@@ -81,7 +90,7 @@ export class FeesService {
     this.plans = new Map();
     this.invoices = new Map();
     this.collections = new Map();
-    this.idempotency = new Map(); // `${tenantId}:${op}:${key}` -> {fingerprint, kind, id}
+    this.idempotency = new Map(); // SEC-17 scope JSON [tenant, principal, op, key] -> {fingerprint, kind, id}
     this.invoiceSeq = new Map(); // tenantId -> last invoice number
     this.receiptSeq = new Map();
     this.audit = [];
@@ -106,18 +115,22 @@ export class FeesService {
   #log(tenantId, type, actor, entityId, detail = {}) {
     this.audit.push({ id: randomUUID(), tenantId, type, actorId: actor?.accountId ?? null, entityId, detail, at: this.now() });
   }
-  #idem(tenantId, op, key, fp) {
+  // SEC-17 scope key, JSON-encoded so no component can forge another
+  // scope with separator characters.
+  #scopeKey(tenantId, principal, op, key) {
+    return JSON.stringify([tenantId, principal, op, key]);
+  }
+  #idem(tenantId, principal, op, key, fp) {
     reqString(key, "idempotencyKey", 128);
-    const k = `${tenantId}:${op}:${key}`;
-    const prior = this.idempotency.get(k);
+    const prior = this.idempotency.get(this.#scopeKey(tenantId, principal, op, key));
     if (prior) {
       if (prior.fingerprint !== fp) fail("IDEMPOTENCY_CONFLICT", "idempotencyKey already used with a different payload");
       return prior;
     }
     return null;
   }
-  #claimIdem(tenantId, op, key, fp, kind, id) {
-    this.idempotency.set(`${tenantId}:${op}:${key}`, { fingerprint: fp, kind, id });
+  #claimIdem(tenantId, principal, op, key, fp, kind, id) {
+    this.idempotency.set(this.#scopeKey(tenantId, principal, op, key), { fingerprint: fp, kind, id });
   }
 
   // ---- derived amounts / status ---------------------------------------
@@ -173,7 +186,7 @@ export class FeesService {
     const currency = assertCurrency(input.currency);
     const items = validateItems(input.items);
     const fp = fingerprint({ name, currency, items: JSON.stringify(items) });
-    const prior = this.#idem(tenantId, "createFeePlan", idempotencyKey, fp);
+    const prior = this.#idem(tenantId, `account:${actor.accountId}`, "createFeePlan", idempotencyKey, fp);
     if (prior) return { ...clone(this.plans.get(prior.id)), duplicate: true };
     const plan = {
       id: randomUUID(), tenantId, name, currency, items,
@@ -181,7 +194,7 @@ export class FeesService {
       active: true, createdBy: actor.accountId, createdAt: this.now(), updatedAt: this.now(),
     };
     this.plans.set(plan.id, plan);
-    this.#claimIdem(tenantId, "createFeePlan", idempotencyKey, fp, "plan", plan.id);
+    this.#claimIdem(tenantId, `account:${actor.accountId}`, "createFeePlan", idempotencyKey, fp, "plan", plan.id);
     this.#log(tenantId, "fee_plan.created", actor, plan.id, { totalMinor: plan.totalMinor, currency });
     return clone(plan);
   }
@@ -229,11 +242,11 @@ export class FeesService {
       items = validateItems(input.items); currency = assertCurrency(input.currency);
     }
     const fp = fingerprint({ payerAccountId, periodLabel, dueDate, feePlanId: plan?.id ?? "", items: JSON.stringify(items), currency });
-    const prior = this.#idem(tenantId, "createInvoice", idempotencyKey, fp);
+    const prior = this.#idem(tenantId, `account:${payerAccountId}`, "createInvoice", idempotencyKey, fp);
     if (prior) return { ...this.#view(this.invoices.get(prior.id)), duplicate: true };
     const inv = this.#buildInvoice(tenantId, actor, { payerAccountId, plan, items, currency, periodLabel, dueDate });
     this.invoices.set(inv.id, inv);
-    this.#claimIdem(tenantId, "createInvoice", idempotencyKey, fp, "invoice", inv.id);
+    this.#claimIdem(tenantId, `account:${payerAccountId}`, "createInvoice", idempotencyKey, fp, "invoice", inv.id);
     this.#log(tenantId, "invoice.created", actor, inv.id, { payerAccountId, periodLabel, totalMinor: inv.totalMinor, currency });
     return this.#view(inv);
   }
@@ -313,7 +326,7 @@ export class FeesService {
     const inv = this.#getInvoice(tenantId, actor, invoiceId);
     assertAmountMinor(amountMinor); reqString(reason, "reason");
     const fp = fingerprint({ invoiceId, amountMinor, reason: reason.trim() });
-    const prior = this.#idem(tenantId, "applyWaiver", idempotencyKey, fp);
+    const prior = this.#idem(tenantId, `resource:invoice:${inv.id}`, "applyWaiver", idempotencyKey, fp);
     if (prior) return { ...this.#view(inv), duplicate: true };
     const status = this.#deriveStatus(inv);
     if (!["issued", "partially_paid"].includes(status)) fail("INVALID_STATE", `cannot waive a ${status} invoice`);
@@ -322,7 +335,7 @@ export class FeesService {
       fail("WAIVER_EXCEEDS_OUTSTANDING", "waiver exceeds outstanding minus pending collections");
     }
     inv.waiverMinor += amountMinor; inv.updatedAt = this.now();
-    this.#claimIdem(tenantId, "applyWaiver", idempotencyKey, fp, "invoice", inv.id);
+    this.#claimIdem(tenantId, `resource:invoice:${inv.id}`, "applyWaiver", idempotencyKey, fp, "invoice", inv.id);
     this.#log(tenantId, "invoice.waiver_applied", actor, inv.id, { amountMinor, reason: reason.trim() });
     return this.#view(inv);
   }
@@ -332,14 +345,14 @@ export class FeesService {
     const inv = this.#getInvoice(tenantId, actor, invoiceId);
     assertAmountMinor(amountMinor); reqString(reason, "reason");
     const fp = fingerprint({ invoiceId, amountMinor, reason: reason.trim() });
-    const prior = this.#idem(tenantId, "assessLateFee", idempotencyKey, fp);
+    const prior = this.#idem(tenantId, `resource:invoice:${inv.id}`, "assessLateFee", idempotencyKey, fp);
     if (prior) return { ...this.#view(inv), duplicate: true };
     const view = this.#view(inv);
     if (!view.isOverdue) fail("INVALID_STATE", "late fee can only be assessed on an overdue invoice");
     inv.items.push({ code: `late_fee_${inv.items.filter((i) => i.kind === "late_fee").length + 1}`, label: "Late fee", amountMinor, kind: "late_fee" });
     inv.totalMinor = sumMinor(inv.items.map((i) => i.amountMinor));
     inv.updatedAt = this.now();
-    this.#claimIdem(tenantId, "assessLateFee", idempotencyKey, fp, "invoice", inv.id);
+    this.#claimIdem(tenantId, `resource:invoice:${inv.id}`, "assessLateFee", idempotencyKey, fp, "invoice", inv.id);
     this.#log(tenantId, "invoice.late_fee_assessed", actor, inv.id, { amountMinor, reason: reason.trim() });
     return this.#view(inv);
   }
@@ -355,7 +368,7 @@ export class FeesService {
     const reference = reqString(input.reference, "reference", 128);
     const inv = this.#getInvoice(tenantId, actor, invoiceId);
     const fp = fingerprint({ invoiceId, method, amountMinor, reference });
-    const prior = this.#idem(tenantId, "recordCollection", idempotencyKey, fp);
+    const prior = this.#idem(tenantId, `resource:invoice:${inv.id}`, "recordCollection", idempotencyKey, fp);
     if (prior) {
       const existing = this.collections.get(prior.id);
       // Retry of an unsettled gateway collection re-checks proof on the SAME record.
@@ -382,7 +395,7 @@ export class FeesService {
       createdAt: this.now(), updatedAt: this.now(),
     };
     this.collections.set(c.id, c);
-    this.#claimIdem(tenantId, "recordCollection", idempotencyKey, fp, "collection", c.id);
+    this.#claimIdem(tenantId, `resource:invoice:${inv.id}`, "recordCollection", idempotencyKey, fp, "collection", c.id);
     this.#log(tenantId, "collection.recorded", actor, c.id, { invoiceId, method, amountMinor });
     if (method === "gateway") return this.#verifyGateway(c, actor);
     return { ...clone(c), invoice: this.#view(inv) };

@@ -68,8 +68,13 @@ sequential per tenant, assigned at issue/settlement respectively.
   `listCollections`.
 - `applyWaiver`, `assessLateFee`, `collectionSummary`, `auditLog`.
 - Idempotency key required on plan/invoice/collection/waiver/late-fee
-  writes: same key + same payload replays, different payload →
-  `IDEMPOTENCY_CONFLICT`.
+  writes, scoped tenant+principal+operation (SEC-17, Wave 15):
+  principal is the acting account (plan), the payer account (invoice,
+  so cross-staff retries dedupe instead of double-invoicing), or the
+  invoice resource (waiver/late-fee/collection, so cross-staff retries
+  never double-waive or double-record cash). Same scope + key + same
+  payload replays, different payload → `IDEMPOTENCY_CONFLICT`; another
+  principal reusing a key gets neither a replay nor an oracle.
 
 ## Access
 
@@ -104,7 +109,26 @@ in the same transaction as the collection change; the guard trigger
 rejects any inconsistent claim. `overdue` is derived, so it is not a
 stored status in the schema either.
 
-Not included: HTTP routes (parent app wires the service), receipt PDF /
+HTTP is wired (Wave 12, `routes.js` + `server/education-wiring.js`,
+21 routes under `/api/v1/fees`): `tenant.fees.read` own
+invoices/receipts + plan catalog, `tenant.fees.collect`
+accountant issue/collect/verify, `tenant.fees.manage` owner/admin
+plans/waivers/voids/reversals/audit. Actor role is derived from
+membership/grants; gateway collections need the host-injected
+`paymentVerifier` (`feesDeps.paymentVerifier`), otherwise
+`PROVIDER_NOT_CONFIGURED` and nothing is created.
+
+Not included: receipt PDF /
 SMS / email sending, automatic late-fee schedules, instalment plans,
 refunds executed at a gateway, and any real gateway adapter (that is
 the payments module; no merchant account is assumed here).
+
+## PostgreSQL adapter (Wave 16)
+
+`postgres-store.js` exports `PostgresFeesStore` over the `packages/db` adapter port,
+persisting plans/invoices/collections in integer minor units, SEC-17 idempotency claims, audit and kill-switch history. Migration `0003_fees_pg_adapter.sql` adds `fees_kill_switch_history`. The stored invoice status is never a derived "paid" the settled collections do not prove, and no gateway is configured or faked here. `hydrate()` loads a snapshot at boot into the existing
+synchronous service; the write methods persist each record in the exact
+shapes the service produces. Honest scope: this is the durable layer
+beside the in-memory service. Wave 18 Dev3 wired write-through persistence into the live service (`server/money-content-write-through.js`): mutations resolve only after the diff is persisted, and a persistence failure rolls back with 503 `PERSISTENCE_FAILED`. The service/BYPASSRLS connection for hydrate remains host work. Tests
+(`tests/postgres-store.test.js`) run the real `packages/db` adapter over a
+recording fake pool; no live PostgreSQL has been exercised.

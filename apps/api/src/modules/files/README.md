@@ -64,9 +64,11 @@ Per-tenant `maxStorageBytes` (1 GiB), `maxFiles` (10,000),
 `maxPendingUploads` (100), overridable per tenant. Bytes are **reserved at
 initiation** (parallel initiations cannot oversubscribe), committed on
 completion, released on abort/expiry/rejection/delete. Reserved + stored
-both count. `initiateUpload` accepts an `idempotencyKey` per tenant: same
-key + same declaration returns the same file without double-reserving;
-same key + different declaration is `IDEMPOTENCY_CONFLICT`. Stale pending
+both count. `initiateUpload` accepts an `idempotencyKey` scoped
+tenant+owner+operation (SEC-17, Wave 14): same owner + same key + same
+declaration returns the same file without double-reserving; same owner
++ same key + different declaration is `IDEMPOTENCY_CONFLICT`; another
+tenant member reusing the key gets their own upload. Stale pending
 uploads expire (`uploadTtlSeconds`, default 1 h; `sweepExpiredUploads()`).
 
 ## Signed links (`signed-links.js`)
@@ -103,3 +105,18 @@ byte deletion after `deleteFile` are the parent app's job. The down
 migration drops metadata only — host bytes must be purged separately.
 
 Run: `node --test tests/*.test.js` (17 tests)
+
+## PostgreSQL adapter (Wave 16)
+
+`postgres-store.js` (`PostgresFilesStore`) persists file metadata,
+quota usage, issued/revoked/redeemed signed links, audit log and kill
+switches over the packages/db port (migrations 0001+0002+0003+0004;
+0004 records issued links so revoke-all-per-file and download caps
+survive a restart): SEC-17 upload replay returns the original file,
+quota reservation is one conditional update, link redemption only
+increments under cap and unrevoked, and `hydrate`/`hydrateQuota`/
+`hydrateSignedLinks` restore service state per tenant. Bytes still
+live in host object storage. It is the durable layer beside the
+synchronous service, not yet wired into the live path
+(host/coordinator work), and is tested against a recording fake pool
+(`tests/postgres-store.test.js`, 9 tests), NOT a live PostgreSQL.
