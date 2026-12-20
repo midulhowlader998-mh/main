@@ -40,7 +40,11 @@
  *       notifications; Wave 25 + audit/files/institution/language/
  *       learning/support — every non-money tenant module) route
  *       their tenant reads/writes through it via
- *       createTenantModuleAdapter below; every other module stays
+ *       createTenantModuleAdapter below. Wave 28 routes the five
+ *       cleanest snapshot modules the same way (admission/
+ *       analytics/attendance/automation/domains: tenant writes
+ *       withTenant, hydrate/kill-switch/tenantless platform
+ *       writes plain); every other module stays
  *       on the service path for a counted reason
  *       (docs/db/APP-PATH-MODULES.md) and readiness names both
  *       lists instead of claiming all tenant queries run under
@@ -411,8 +415,11 @@ export function createRoleScopedAdapter(base, role) {
 }
 
 /**
- * Wave 24/25 — tenant-scoped module adapter: the per-module routing
- * decision between the app path and the service path.
+ * Wave 24/25/28 — tenant module adapter: the per-module routing
+ * decision between the app path and the service path. Wave 28
+ * applies it to snapshot modules too, whose whole-store hydrate
+ * is plain query (service path, cross-tenant) while runtime
+ * tenant writes are withTenant (app path).
  *
  * App-path modules (chosen in postgres-wiring.js
  * POSTGRES_APP_PATH_MODULES; Wave 25 audited every non-money
@@ -589,7 +596,7 @@ export function databaseRolesReadiness({ config, assessed, probed,
       serviceRole: SERVICE_ROLE,
       appRole: APP_ROLE,
       separateServiceLogin,
-      // Wave 24/25 counted routing: app-path modules actually routed
+      // Wave 24/25/28 counted routing: app-path modules actually routed
       // (caller-injected ones excluded by the wiring), the rest
       // named as service-path. Roles off routes nothing.
       appPathModules: config.runtimeRoles ? [...appPathModules] : [],
@@ -600,7 +607,7 @@ export function databaseRolesReadiness({ config, assessed, probed,
         : appPathModules.length
           ? `app-path modules [${appPathModules.join(", ")}] tenant ` +
             `reads/writes via ${APP_ROLE} + app.tenant_id ` +
-            `(platform/pre-context/purge ops stay ${SERVICE_ROLE}); ` +
+            `(platform/pre-context/purge/hydrate/kill-switch ops stay ${SERVICE_ROLE}); ` +
             `${servicePathModules.length} modules still on the ` +
             `service path (docs/db/APP-PATH-MODULES.md)`
           : "available via withAppTenant; no module routed " +

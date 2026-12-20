@@ -74,15 +74,32 @@
  * revoked from main_app; routed whole-method to the service
  * store, see tenant-persistence.js) stay on main_service, as
  * their migrations require. With roles on, the tenant
- * reads/writes of POSTGRES_APP_PATH_MODULES (9 of 39) run under
+ * reads/writes of POSTGRES_APP_PATH_MODULES (then 9 of 39) run under
  * main_app + app.tenant_id via createTenantModuleAdapter
  * (per-tenant hydrate + write-through). Roles off = the old
  * behaviour byte-for-byte (app-path modules on the login/service
- * path, readiness says so). The other 30 wired modules stay
+ * path, readiness says so). The other wired modules stay
  * service-path for the counted reasons in
  * POSTGRES_SERVICE_PATH_REASONS / docs/db/APP-PATH-MODULES.md —
  * money tenant modules (billing/wallet) deliberately wait for
  * live-PostgreSQL proof, which still does not exist.
+ *
+ * Wave 28: the five cleanest snapshot modules from the Wave 27
+ * write audit (admission, analytics, attendance, automation,
+ * domains) join the app path — 14 of 39. Their stores already
+ * split exactly on the tenant module adapter's surface: tenant
+ * writes through db.withTenant(record tenant/institution/scope)
+ * under FORCE RLS, while whole-store boot hydrate, kill-switch
+ * writes, tenantless audit rows, domains reserved names and
+ * tenantless slug tombstones are plain query/transaction and so
+ * stay on main_service. Hydrate therefore still loads every
+ * tenant cross-tenant at boot (service path); only runtime
+ * tenant writes move under main_app + app.tenant_id. A tenant
+ * write whose derived context is missing is refused by the
+ * adapter before any statement (fail closed, never downgraded
+ * to the service connection). The other two Wave 27 category-A
+ * modules (miniapps, search) stay service-path this wave for
+ * the counted reasons below; money still waits for live proof.
  *
  * Caller-injected deps win per module: if the caller already
  * supplied e.g. coursesDeps.service, that module is not hydrated
@@ -194,36 +211,49 @@ export const POSTGRES_WRITE_THROUGH_MODULES = Object.freeze([
 export const POSTGRES_IN_MEMORY_MODULES = Object.freeze([]);
 
 /**
- * Wave 24 pilot + Wave 25 expansion: tenant-scoped modules whose
- * tenant reads/writes route through the app path (main_app +
- * app.tenant_id) when DATABASE_RUNTIME_ROLES=on — every tenant
- * module except the money pair (billing/wallet). Audited split in
- * each store: every tenant operation goes through
- * db.withTenant(tenantId) with a tenant_id SQL filter; platform
- * ops use plain db.query and stay on main_service (kill switches,
- * tenant_id-NULL platform audit rows in support/files, learning's
- * pre-context certificate-serial read — deny-all/read-only for
- * main_app in their migrations). Audit additionally routes
- * purgePrefix/setLegalHold whole-method to the service store
+ * Wave 24 pilot + Wave 25 expansion + Wave 28 snapshot batch:
+ * modules whose tenant writes route through the app path
+ * (main_app + app.tenant_id) when DATABASE_RUNTIME_ROLES=on —
+ * every non-money tenant module (9) plus the five cleanest
+ * Wave 27 category-A snapshot modules (admission, analytics,
+ * attendance, automation, domains). Audited split in each store:
+ * every tenant operation goes through db.withTenant(tenantId)
+ * with a tenant_id/institution_id/scope_id SQL scope; platform
+ * ops use plain db.query/db.transaction and stay on
+ * main_service (kill switches, tenant_id-NULL platform audit
+ * rows, learning's pre-context certificate-serial read, snapshot
+ * whole-store hydrate, domains reserved names + tenantless slug
+ * tombstones — deny-all/read-only for main_app in their
+ * migrations). Audit additionally routes purgePrefix/
+ * setLegalHold whole-method to the service store
  * (routeServiceMethods): UPDATE/DELETE on audit tables are
  * revoked from main_app on purpose (append-only), and the purge
  * transaction must stay atomic. Learning tenant ids must be
  * UUIDs (its RLS policy is uuid-shaped; a non-uuid tenant matches
  * no rows and its inserts fail on the uuid column either way).
- * Sorted; 9 of 39 wired modules.
+ * Domains slug claims are ON CONFLICT (slug) DO UPDATE against a
+ * global unique: a slug owned by another tenant is RLS-invisible
+ * under main_app, so a racing claim must fail closed (unique/RLS
+ * refusal, mapped SLUG_TAKEN), never take the row over — proven
+ * in the fake-pool test, still owed on live PostgreSQL.
+ * Sorted; 14 of 39 wired modules.
  */
 export const POSTGRES_APP_PATH_MODULES = Object.freeze([
-  "audit", "chat", "exam", "files", "institution", "language",
+  "admission", "analytics", "attendance", "audit", "automation",
+  "chat", "domains", "exam", "files", "institution", "language",
   "learning", "notifications", "support",
 ]);
 
 /**
- * Counted reasons the other 30 wired modules still run on the
+ * Counted reasons the other 25 wired modules still run on the
  * service path (main_service / login role). One entry per module;
  * docs/db/APP-PATH-MODULES.md is the readable version. Categories:
  * global-registry (identity/tenant are cross-tenant by design),
  * snapshot-hydrate (whole-store boot hydrate is cross-tenant;
- * mixed platform/tenant writes need a per-module audit first),
+ * the Wave 27 audit classified every snapshot module — the five
+ * cleanest category-A modules routed in Wave 28, miniapps/search
+ * are category-A but not routed yet, the rest have no tenant
+ * dimension, an unsplit store, or money sequencing),
  * money-deferred (billing/wallet: routable in shape, deliberately
  * after live-PostgreSQL proof of the app path).
  */
@@ -231,30 +261,26 @@ export const POSTGRES_SERVICE_PATH_REASONS = Object.freeze({
   // Durable async repositories (2): global by design.
   identity: "global-registry: accounts/sessions span tenants; login is pre-tenant-context",
   tenant: "global-registry: the tenant registry itself; enumeration/membership is cross-tenant",
-  // Snapshot modules (26): whole-store cross-tenant hydrate.
-  admission: "snapshot-hydrate: whole-store boot hydrate; per-module write audit pending",
+  // Snapshot modules still service-path (21 of 26; admission,
+  // analytics, attendance, automation, domains routed Wave 28).
   ads: "snapshot-hydrate: whole-store boot hydrate; advertiser/platform rows mixed with tenant rows",
   ai: "snapshot-hydrate: whole-store boot hydrate; ledger/router are platform-scoped",
-  analytics: "snapshot-hydrate: whole-store boot hydrate; cross-tenant aggregates by design",
-  attendance: "snapshot-hydrate: whole-store boot hydrate; per-module write audit pending",
-  automation: "snapshot-hydrate: whole-store boot hydrate; template/platform rows mixed with tenant rows",
   booking: "snapshot-hydrate: whole-store boot hydrate; per-module write audit pending",
   books: "snapshot-hydrate: whole-store boot hydrate; public catalogue rows are tenantless",
   community: "snapshot-hydrate: whole-store boot hydrate; shared/global groups cross tenants",
   courses: "snapshot-hydrate: whole-store boot hydrate; public catalogue rows are tenantless",
   creator: "snapshot-hydrate: whole-store boot hydrate; creator/platform rows mixed with tenant rows",
   developer: "snapshot-hydrate: whole-store boot hydrate; registry is platform-scoped",
-  domains: "snapshot-hydrate: whole-store boot hydrate; domain claims are global/pre-tenant",
   earning: "snapshot-hydrate: whole-store boot hydrate; money-adjacent, deferred with wallet/billing",
   fees: "snapshot-hydrate: whole-store boot hydrate; money-adjacent, deferred with wallet/billing",
   freelance: "snapshot-hydrate: whole-store boot hydrate; marketplace rows cross tenants",
   jobs: "snapshot-hydrate: whole-store boot hydrate; public listings cross tenants",
-  miniapps: "snapshot-hydrate: whole-store boot hydrate; app registry/platform kill-switch tenantless",
+  miniapps: "snapshot-hydrate: Wave 27 category-A write-ready but not routed in Wave 28; install audit appends write plain (service) and registry/kill-switch are tenantless",
   payments: "snapshot-hydrate: whole-store boot hydrate; gateway/webhook rows are pre-tenant; money-deferred",
   portfolio: "snapshot-hydrate: whole-store boot hydrate; public portfolio rows cross tenants",
   rbac: "snapshot-hydrate: whole-store boot hydrate; role catalogue is platform-scoped",
   reputation: "snapshot-hydrate: whole-store boot hydrate; scores cross tenants by design",
-  search: "snapshot-hydrate: whole-store boot hydrate; index spans tenants/platform docs",
+  search: "snapshot-hydrate: Wave 27 category-A write-ready but not routed in Wave 28; tenantless documents and owner purge are plain cross-tenant service work",
   shop: "snapshot-hydrate: whole-store boot hydrate; public catalogue rows are tenantless",
   "site-builder": "snapshot-hydrate: whole-store boot hydrate; per-module write audit pending",
   sso: "snapshot-hydrate: whole-store boot hydrate; IdP config is platform/pre-tenant",
@@ -263,7 +289,7 @@ export const POSTGRES_SERVICE_PATH_REASONS = Object.freeze({
   wallet: "money-deferred: ledger/escrow/payout after live app-path proof; settlement sweeps are cross-tenant service work",
 });
 
-/** Service-path module names, sorted; 30 of 39 wired modules. */
+/** Service-path module names, sorted; 25 of 39 wired modules. */
 export const POSTGRES_SERVICE_PATH_MODULES = Object.freeze(
   Object.keys(POSTGRES_SERVICE_PATH_REASONS).sort());
 
@@ -350,16 +376,24 @@ export async function createPostgresWiring({
     ? createRoleScopedAdapter(serviceDb ?? db, SERVICE_ROLE) : db;
   const appDb = boot.runtimeRoles
     ? createRoleScopedAdapter(db, APP_ROLE) : null;
-  // Wave 24/25 app-path routing: app-path tenant modules get the tenant
-  // module adapter (tenant ops -> main_app, platform ops ->
-  // main_service); everything else keeps workDb. Roles off ->
-  // null, so tenant-persistence uses workDb exactly as before.
+  // Wave 24/25/28 app-path routing: app-path modules (tenant +
+  // Wave 28 snapshot batch) get the tenant module adapter
+  // (tenant ops -> main_app, platform ops -> main_service);
+  // everything else keeps workDb. Roles off -> null, so
+  // tenant-persistence and snapshot hydrate use workDb exactly
+  // as before.
   const dbForModule = appDb
     ? (module) => POSTGRES_APP_PATH_MODULES.includes(module)
       ? createTenantModuleAdapter({
           module, serviceAdapter: workDb, appAdapter: appDb })
       : workDb
     : null;
+  // Wave 28: snapshot app-path modules get the same adapter.
+  // Their hydrate + platform writes are plain query/transaction
+  // (service path, cross-tenant by design); their tenant writes
+  // are withTenant (app path). Roles off -> workDb for all,
+  // exactly the old behaviour.
+  const dbFor = (module) => dbForModule?.(module) ?? workDb;
   let platformMigration = null;
   let rolesProbed = false;
   const closePools = async () => {
@@ -609,7 +643,7 @@ export async function createPostgresWiring({
       }),
     }));
     await hydrate("attendance", "attendanceDeps", deps.attendanceDeps?.service, async () => ({
-      service: await hydrateWrapped(PostgresAttendanceStore, workDb, attachAttendanceWriteThrough, {
+      service: await hydrateWrapped(PostgresAttendanceStore, dbFor("attendance"), attachAttendanceWriteThrough, {
         serviceOptions: withNow(omit(deps.attendanceDeps, ["service"]), isoNow),
       }),
     }));
@@ -621,7 +655,7 @@ export async function createPostgresWiring({
       return { service: attachFeesWriteThrough(service, pg) };
     });
     await hydrate("admission", "admissionDeps", deps.admissionDeps?.service, async () => ({
-      service: await hydrateWrapped(PostgresAdmissionStore, workDb, attachAdmissionWriteThrough, {
+      service: await hydrateWrapped(PostgresAdmissionStore, dbFor("admission"), attachAdmissionWriteThrough, {
         serviceOptions: withNow(omit(deps.admissionDeps, ["service"]), isoNow),
       }),
     }));
@@ -693,7 +727,7 @@ export async function createPostgresWiring({
       return { service: attachEarningWriteThrough(service, pg) };
     });
     await hydrate("domains", "domainsDeps", deps.domainsDeps?.service, async () => ({
-      service: await hydrateWrapped(PostgresDomainsStore, workDb, attachDomainsWriteThrough, {
+      service: await hydrateWrapped(PostgresDomainsStore, dbFor("domains"), attachDomainsWriteThrough, {
         serviceOptions: {
           ...(rootDomain ? { rootDomain } : {}),
           ...withNow(omit(deps.domainsDeps, ["service"]), dateNow),
@@ -713,14 +747,14 @@ export async function createPostgresWiring({
       }),
     }));
     await hydrate("automation", "automationDeps", deps.automationDeps?.service, async () => ({
-      service: await hydrateWrapped(PostgresAutomationStore, workDb, attachAutomationWriteThrough, {
+      service: await hydrateWrapped(PostgresAutomationStore, dbFor("automation"), attachAutomationWriteThrough, {
         serviceOptions: withNow(
           omit(deps.automationDeps, ["service", "paymentVerifier"]),
           dateNow ?? (() => new Date())),
       }),
     }));
     await hydrate("analytics", "analyticsDeps", deps.analyticsDeps?.service, async () => ({
-      service: await hydrateWrapped(PostgresAnalyticsStore, workDb, attachAnalyticsWriteThrough, {
+      service: await hydrateWrapped(PostgresAnalyticsStore, dbFor("analytics"), attachAnalyticsWriteThrough, {
         serviceOptions: withNow(omit(deps.analyticsDeps, ["service"]), msNow),
       }),
     }));
@@ -813,7 +847,7 @@ export async function createPostgresWiring({
     serviceAdapter: workDb,
     /** App-path adapter (main_app), null when roles are off. */
     appAdapter: appDb,
-    /** App-path modules actually routed via main_app (Wave 24/25). */
+    /** App-path modules actually routed via main_app (Wave 24/25/28). */
     appPathModules,
     /** Wired modules still on the service path, counted. */
     servicePathModules,
