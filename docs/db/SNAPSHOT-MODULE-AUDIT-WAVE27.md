@@ -10,6 +10,11 @@ app-path list stays the 9 tenant modules in
 `docs/db/APP-PATH-MODULES.md` until a later wave routes the
 ready modules below with fake-pool routing tests and live
 `tools/pg-proof.mjs` rows, exactly like Wave 24/25 did.
+(Wave 28 update: the five cleanest category-A modules —
+admission, analytics, attendance, automation, domains — are
+now routed, 14/39, with fake-pool tests and a pg-proof denial
+step; live PostgreSQL proof is still pending. Miniapps/search
+remain unrouted. See `docs/db/APP-PATH-MODULES.md`.)
 
 Method: for each module, every write method of its
 `postgres-store` was classified by (1) the adapter surface it runs

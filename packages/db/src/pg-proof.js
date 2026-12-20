@@ -51,13 +51,27 @@ import { loadMigrations, runMigrations, rollbackMigrations } from "./migrations.
  *                  rows, audit purge DELETE — platform/pre-context/
  *                  purge ops really need main_service). Learning
  *                  seeds its own UUID tenant pair (uuid-shaped RLS).
- *   7. rate-limit  two store instances share one counter, 3rd hit
+ *   7. app-path    Wave 28 snapshot modules (5: admission/
+ *      snapshot    analytics/attendance/automation/domains):
+ *                  same A/B denial shape on their head tables
+ *                  (admission_cycles draft — open cycles are
+ *                  public-read by policy — attendance_routines,
+ *                  automation_workflows, analytics_events,
+ *                  domains_slugs), platform writes as main_app
+ *                  denied / 0 rows (kill-switch history/tables,
+ *                  reserved names, tenant_id-NULL audit rows and
+ *                  slug tombstones), and the domains slug race:
+ *                  main_app under B claiming A's slug via
+ *                  ON CONFLICT (slug) DO UPDATE is refused
+ *                  (23505/42501) and A's row is unchanged — no
+ *                  takeover through the global unique.
+ *   8. rate-limit  two store instances share one counter, 3rd hit
  *                  at max 2 denied (platform table proven live)
- *   8. rollback    platform first, then modules in reverse; every
+ *   9. rollback    platform first, then modules in reverse; every
  *                  migration rolled back, 0 public tables left
  *                  (schema_migrations bookkeeping excluded), 0
  *                  tracking rows
- *   9. reapply     full apply again (downs left a clean slate);
+ *  10. reapply     full apply again (downs left a clean slate);
  *                  skip with --no-reapply
  *
  * The identity service and rate-limit store are injected by the
@@ -564,6 +578,229 @@ export async function runPgProof({
       report.counts.appPathPilotTables = pilot.length;
       return { tables: perTable, killSwitchWriteDenied: true,
         platformWritesDenied };
+    });
+
+
+    await step("app-path-snapshot-modules", async () => {
+      // Wave 28: the five snapshot modules routed to the app path
+      // (docs/db/APP-PATH-MODULES.md). Same denial shape as the
+      // pilot step, on each module's head table, with its own
+      // tenant column name (institution_id/scope_id/tenant_id).
+      // Admission cycles seed as draft: an open cycle is
+      // public-read by policy (status='open' OR own institution),
+      // so only draft proves foreign invisibility. Domains adds
+      // the slug race: ON CONFLICT (slug) DO UPDATE against the
+      // global unique must fail closed for a foreign tenant.
+      const tenantA = `pgproof-tenant-a-${suffix}`;
+      const tenantB = `pgproof-tenant-b-${suffix}`;
+      const snapshot = [
+        { table: "admission_cycles", tenantCol: "institution_id",
+          updateCol: "title", updateValue: "PG Proof Foreign",
+          insert: (t, tag) => [
+            "INSERT INTO admission_cycles (id, institution_id, " +
+              "title, capacity, created_by) VALUES ($1, $2, $3, 10, $4)",
+            [`pgproof-cycle-${tag}-${suffix}`, t,
+              "PG Proof Cycle", `pgproof-${suffix}`]] },
+        { table: "attendance_routines", tenantCol: "scope_id",
+          updateCol: "title", updateValue: "PG Proof Foreign",
+          insert: (t, tag) => [
+            "INSERT INTO attendance_routines (id, scope_id, " +
+              "group_id, title, starts_on, ends_on, created_by) " +
+              "VALUES ($1, $2, 'class6a', 'PG Proof Routine', " +
+              "'2026-12-01', '2026-12-31', $3)",
+            [`pgproof-routine-${tag}-${suffix}`, t,
+              `pgproof-${suffix}`]] },
+        { table: "automation_workflows", tenantCol: "tenant_id",
+          updateCol: "name", updateValue: "PG Proof Foreign",
+          insert: (t, tag) => [
+            "INSERT INTO automation_workflows (id, tenant_id, " +
+              "owner_id, name, definition) VALUES ($1, $2, $3, " +
+              "'PG Proof Flow', '{}'::jsonb)",
+            [`pgproof-workflow-${tag}-${suffix}`, t,
+              `pgproof-${suffix}`]] },
+        { table: "analytics_events", tenantCol: "tenant_id",
+          updateCol: "name", updateValue: "pgproof_foreign",
+          insert: (t, tag) => [
+            "INSERT INTO analytics_events (id, tenant_id, name, " +
+              "subject_id, occurred_at, seq) VALUES ($1, $2, " +
+              "'pgproof_event', $3, now(), $4)",
+            [`pgproof-event-${tag}-${suffix}`, t,
+              `pgproof-${suffix}`, { a: 1, b: 2, foreign: 3 }[tag]]] },
+        { table: "domains_slugs", tenantCol: "tenant_id",
+          updateCol: "status", updateValue: "released",
+          insert: (t, tag) => [
+            "INSERT INTO domains_slugs (slug, tenant_id, status, " +
+              "claimed_at) VALUES ($1, $2, 'active', now())",
+            [`pgproof-${tag}-${suffix}`, t]] },
+      ];
+      for (const entry of snapshot) {
+        for (const [tenantId, tag] of [[tenantA, "a"], [tenantB, "b"]]) {
+          const [sql, params] = entry.insert(tenantId, tag);
+          await adapter.withClient((client) =>
+            client.transaction(async (tx) => {
+              await tx.query(
+                "SELECT set_config('app.tenant_id', $1, true)",
+                [tenantId]);
+              await tx.query(sql, params);
+            }));
+        }
+      }
+      const asApp = (tenantId, fn) =>
+        adapter.withClient((client) => client.transaction(async (tx) => {
+          await tx.query("SET LOCAL ROLE main_app");
+          if (tenantId) {
+            await tx.query("SELECT set_config('app.tenant_id', $1, true)",
+              [tenantId]);
+          }
+          return fn(tx);
+        }));
+      const denied42501 = async (fn) => {
+        try { await fn(); return false; }
+        catch (err) {
+          return (err?.cause?.code ?? err?.code) === "42501";
+        }
+      };
+      const perTable = {};
+      for (const entry of snapshot) {
+        const { table, tenantCol, updateCol, updateValue } = entry;
+        const seen = await asApp(tenantA, async (tx) => {
+          const { rows } = await tx.query(
+            `SELECT ${tenantCol} AS tenant_id FROM ${table} ` +
+              `ORDER BY ${tenantCol}`);
+          return rows.map((r) => r.tenant_id);
+        });
+        assert(JSON.stringify(seen) === JSON.stringify([tenantA]),
+          `main_app under A saw ${table} tenants ${JSON.stringify(seen)}`);
+        const [foreignSql, foreignParams] = entry.insert(tenantB, "foreign");
+        const insertDenied = await denied42501(() =>
+          asApp(tenantA, (tx) => tx.query(foreignSql, foreignParams)));
+        assert(insertDenied,
+          `main_app inserted a foreign-tenant row into ${table}`);
+        const updated = await asApp(tenantA, async (tx) => {
+          const result = await tx.query(
+            `UPDATE ${table} SET ${updateCol} = $1 WHERE ${tenantCol} = $2`,
+            [updateValue, tenantB]);
+          return result.rowCount;
+        });
+        assert(updated === 0,
+          `main_app updated ${updated} foreign rows in ${table}`);
+        const unsetCount = await asApp(null, async (tx) => {
+          const { rows } = await tx.query(
+            `SELECT count(*)::int AS n FROM ${table}`);
+          return rows[0].n;
+        });
+        assert(unsetCount === 0,
+          `main_app with no tenant context saw ${unsetCount} rows in ${table}`);
+        perTable[table] = {
+          seenUnderA: seen.length, foreignInsertDenied: true,
+          foreignUpdateRows: updated, unsetSees: unsetCount,
+        };
+      }
+      // Domains slug race: B claims A's slug with the store's
+      // exact upsert shape. A's row is RLS-invisible under B, so
+      // the global unique must refuse (23505) or RLS must deny
+      // (42501) — either way fail closed, never a takeover.
+      const slugA = `pgproof-a-${suffix}`;
+      let raceCode = null;
+      try {
+        await asApp(tenantB, (tx) => tx.query(
+          "INSERT INTO domains_slugs (slug, tenant_id, status, " +
+            "claimed_at, released_at, reuse_ban_until, created_at, " +
+            "updated_at) VALUES ($1, $2, 'active', now(), NULL, " +
+            "NULL, now(), now()) ON CONFLICT (slug) DO UPDATE SET " +
+            "tenant_id = EXCLUDED.tenant_id, " +
+            "status = EXCLUDED.status, " +
+            "claimed_at = EXCLUDED.claimed_at, " +
+            "released_at = EXCLUDED.released_at, " +
+            "reuse_ban_until = EXCLUDED.reuse_ban_until, " +
+            "updated_at = EXCLUDED.updated_at",
+          [slugA, tenantB]));
+      } catch (err) {
+        raceCode = err?.cause?.code ?? err?.code ?? null;
+      }
+      assert(raceCode === "23505" || raceCode === "42501",
+        `domains slug race was not refused (code ${raceCode})`);
+      const slugAfter = await adapter.withClient((client) =>
+        client.transaction(async (tx) => {
+          await tx.query("SET LOCAL ROLE main_service");
+          const { rows } = await tx.query(
+            "SELECT tenant_id, status FROM domains_slugs WHERE slug = $1",
+            [slugA]);
+          return rows[0] ?? null;
+        }));
+      assert(slugAfter?.tenant_id === tenantA &&
+        slugAfter?.status === "active",
+        `slug row changed by foreign claim: ${JSON.stringify(slugAfter)}`);
+      // Platform writes as main_app denied: kill-switch history
+      // (deny-all), reserved names (SELECT-only policy),
+      // tenant_id-NULL audit rows and slug tombstones (WITH
+      // CHECK tenant_id = context rejects NULL). That is why the
+      // tenant module adapter keeps them on main_service.
+      const platformDenied = [
+        ["admission_kill_switch_history",
+          "INSERT INTO admission_kill_switch_history " +
+            "(flag, value, actor_id) VALUES ('module', true, $1)",
+          [`pgproof-${suffix}`]],
+        ["attendance_kill_switch_history",
+          "INSERT INTO attendance_kill_switch_history " +
+            "(flag, value, actor_id) VALUES ('module', true, $1)",
+          [`pgproof-${suffix}`]],
+        ["analytics_kill_switch_history",
+          "INSERT INTO analytics_kill_switch_history " +
+            "(flag, value, actor) VALUES ('module', true, $1)",
+          [`pgproof-${suffix}`]],
+        ["domains_reserved_names",
+          "INSERT INTO domains_reserved_names (name, category) " +
+            "VALUES ($1, 'ops')",
+          [`pgproof-reserved-${suffix}`]],
+        ["admission_audit_log platform row",
+          "INSERT INTO admission_audit_log (id, action, entity_id, " +
+            "tenant_id) VALUES ($1, 'pgproof', 'pgproof', NULL)",
+          [`pgproof-adm-audit-${suffix}`]],
+        ["attendance_audit_log platform row",
+          "INSERT INTO attendance_audit_log (id, action, entity_id, " +
+            "tenant_id) VALUES ($1, 'pgproof', 'pgproof', NULL)",
+          [`pgproof-att-audit-${suffix}`]],
+        ["automation_audit_log platform row",
+          "INSERT INTO automation_audit_log (actor, action, " +
+            "entity_id, tenant_id) VALUES ($1, 'pgproof', " +
+            "'pgproof', NULL)",
+          [`pgproof-${suffix}`]],
+        ["domains_audit_log platform row",
+          "INSERT INTO domains_audit_log (id, tenant_id, action, " +
+            "entity, entity_id) VALUES ($1, NULL, 'pgproof', " +
+            "'slug', 'pgproof')",
+          [`pgproof-dom-audit-${suffix}`]],
+        ["domains_slugs tenantless tombstone",
+          "INSERT INTO domains_slugs (slug, tenant_id, status) " +
+            "VALUES ($1, NULL, 'banned')",
+          [`pgproof-banned-${suffix}`]],
+      ];
+      const platformWritesDenied = {};
+      for (const [name, sql, params] of platformDenied) {
+        const denied = await denied42501(() =>
+          asApp(tenantA, (tx) => tx.query(sql, params)));
+        assert(denied, `main_app platform write not denied: ${name}`);
+        platformWritesDenied[name] = true;
+      }
+      // Read-only kill-switch tables: UPDATE as main_app
+      // touches 0 rows (no UPDATE policy; domains flags may also
+      // simply have no seeded row yet).
+      for (const [table, where] of [
+          ["automation_kill_switches", "scope = 'module'"],
+          ["domains_kill_switch", "flag = 'module'"]]) {
+        const touched = await asApp(tenantA, async (tx) => {
+          const result = await tx.query(
+            `UPDATE ${table} SET enabled = false WHERE ${where}`);
+          return result.rowCount;
+        });
+        assert(touched === 0,
+          `main_app updated ${touched} rows in ${table}`);
+        platformWritesDenied[`${table} update`] = "0 rows";
+      }
+      report.counts.appPathSnapshotTables = snapshot.length;
+      return { tables: perTable, platformWritesDenied,
+        slugRaceDenied: raceCode, slugOwnerUnchanged: true };
     });
 
     await step("rate-limit-shared-store", async () => {

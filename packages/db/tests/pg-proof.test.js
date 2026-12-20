@@ -2,7 +2,8 @@
  * Wave 22 Dev1 — pg-proof harness logic over a scripted fake pool.
  *
  * This proves orchestration only: scope order (platform last),
- * counted apply/idempotent/rollback/reapply, step sequencing and
+ * counted apply/idempotent/rollback/reapply, step sequencing
+ * (incl. the Wave 28 app-path-snapshot-modules denial step) and
  * the non-empty-database refusal. It does NOT prove live
  * PostgreSQL semantics — no server exists in this workspace, and
  * the report under test carries live:false for exactly that
@@ -32,6 +33,7 @@ function fakeServer({ preexisting = [] } = {}) {
     tenants: new Map(), // id -> slug
     members: [], // { tenant_id }
     pilotRows: [], // { table, tenant_id } app-path pilot seeds
+    slugs: new Map(), // slug -> { tenant_id, status } (Wave 28 race)
     execSqlCount: 0,
     statements: [],
   };
@@ -139,7 +141,43 @@ function fakeServer({ preexisting = [] } = {}) {
             // main_app inserts only its context tenant, selects
             // only its context tenant, updates 0 foreign rows
             // (audit_entries UPDATE grant-denied outright).
-            const pilotInsert = /^INSERT INTO (exam_exams|notifications|chat_conversations|audit_entries|support_tickets|files_files|institution_institutions|language_enrollments|learning_courses)\b/
+            // Wave 28 domains slug race: stateful slugs; a
+            // foreign ON CONFLICT claim under main_app raises
+            // 23505, a tenantless tombstone under main_app 42501.
+            if (sql.startsWith("INSERT INTO domains_slugs")) {
+              state.statements.push(text);
+              const [slug, owner] = params;
+              if (role === "main_app" && owner !== tenantId &&
+                  !sql.includes("ON CONFLICT")) {
+                throw Object.assign(new Error("new row violates RLS policy"),
+                  { code: "42501" });
+              }
+              const existing = state.slugs.get(slug);
+              if (existing && role === "main_app" &&
+                  existing.tenant_id !== tenantId) {
+                throw Object.assign(
+                  new Error("duplicate key value violates unique " +
+                    "constraint \"domains_slugs_pkey\""),
+                  { code: "23505", constraint: "domains_slugs_pkey" });
+              }
+              if (role === "main_app" && owner !== tenantId) {
+                throw Object.assign(new Error("new row violates RLS policy"),
+                  { code: "42501" });
+              }
+              state.slugs.set(slug, { tenant_id: owner ?? null,
+                status: params[2] ??
+                  (sql.includes("'banned'") ? "banned" : "active") });
+              state.pilotRows.push(
+                { table: "domains_slugs", tenant_id: owner });
+              return { rows: [], rowCount: 1 };
+            }
+            if (sql.includes("FROM domains_slugs WHERE slug")) {
+              state.statements.push(text);
+              const row = state.slugs.get(params[0]);
+              return { rows: row ? [row] : [],
+                rowCount: row ? 1 : 0 };
+            }
+            const pilotInsert = /^INSERT INTO (exam_exams|notifications|chat_conversations|audit_entries|support_tickets|files_files|institution_institutions|language_enrollments|learning_courses|admission_cycles|attendance_routines|automation_workflows|analytics_events)\b/
               .exec(sql);
             if (pilotInsert) {
               state.statements.push(text);
@@ -151,9 +189,10 @@ function fakeServer({ preexisting = [] } = {}) {
                 { table: pilotInsert[1], tenant_id: params[1] });
               return { rows: [], rowCount: 1 };
             }
-            if (/^INSERT INTO (exam|support|audit)_kill_switch_history\b/.test(sql) ||
+            if (/^INSERT INTO (exam|support|audit|admission|attendance|analytics)_kill_switch_history\b/.test(sql) ||
                 sql.startsWith("INSERT INTO institution_kill_switch") ||
-                /^INSERT INTO (support|files)_audit_log\b/.test(sql) ||
+                sql.startsWith("INSERT INTO domains_reserved_names") ||
+                /^INSERT INTO (support|files|admission|attendance|automation|domains)_audit_log\b/.test(sql) ||
                 sql.startsWith("DELETE FROM audit_entries")) {
               // Platform/pre-context/purge writes: deny-all,
               // platform-row WITH CHECK, or revoked grant.
@@ -165,7 +204,7 @@ function fakeServer({ preexisting = [] } = {}) {
               }
               return { rows: [], rowCount: 1 };
             }
-            const pilotTable = /\bFROM (exam_exams|notifications|chat_conversations|audit_entries|support_tickets|files_files|institution_institutions|language_enrollments|learning_courses)\b/
+            const pilotTable = /\bFROM (exam_exams|notifications|chat_conversations|audit_entries|support_tickets|files_files|institution_institutions|language_enrollments|learning_courses|admission_cycles|attendance_routines|automation_workflows|analytics_events|domains_slugs)\b/
               .exec(sql);
             if (pilotTable) {
               state.statements.push(text);
@@ -178,7 +217,7 @@ function fakeServer({ preexisting = [] } = {}) {
               return { rows: visible.map((r) => ({ tenant_id: r.tenant_id })),
                 rowCount: visible.length };
             }
-            const pilotUpdate = /^UPDATE (exam_exams|notifications|chat_conversations|audit_entries|support_tickets|files_files|institution_institutions|language_enrollments|learning_courses)\b/
+            const pilotUpdate = /^UPDATE (exam_exams|notifications|chat_conversations|audit_entries|support_tickets|files_files|institution_institutions|language_enrollments|learning_courses|admission_cycles|attendance_routines|automation_workflows|analytics_events|domains_slugs)\b/
               .exec(sql);
             if (pilotUpdate) {
               state.statements.push(text);
@@ -192,7 +231,8 @@ function fakeServer({ preexisting = [] } = {}) {
                 ? 0 : 1;
               return { rows: [], rowCount: touched };
             }
-            if (/^UPDATE (files|language)_kill_switches\b/.test(sql)) {
+            if (/^UPDATE (files|language|automation)_kill_switches\b/.test(sql) ||
+                /^UPDATE domains_kill_switch\b/.test(sql)) {
               // Read-only for main_app: no updatable row visible.
               state.statements.push(text);
               return { rows: [], rowCount: role === "main_app" ? 0 : 1 };
@@ -296,7 +336,7 @@ test("harness logic: counted apply/idempotent/identity/tenant/rate/rollback/reap
   assert.deepEqual(report.steps.map((s) => s.name), [
     "preflight", "apply", "idempotent-rerun",
     "identity-register-restart-login", "cross-tenant-main-app",
-    "app-path-pilot-modules",
+    "app-path-pilot-modules", "app-path-snapshot-modules",
     "rate-limit-shared-store", "rollback", "reapply-after-rollback",
   ]);
   const appPath = report.steps.find(
@@ -321,7 +361,35 @@ test("harness logic: counted apply/idempotent/identity/tenant/rate/rollback/reap
       "language_kill_switches update", "support_audit_log platform row",
       "support_kill_switch_history",
     ]);
-  assert.equal(state.pilotRows.length, 18, "2 tenants x 9 app-path tables seeded");
+  assert.equal(state.pilotRows.length, 28,
+    "2 tenants x (9 pilot + 5 snapshot) app-path tables seeded");
+  const snapshot = report.steps.find(
+    (s) => s.name === "app-path-snapshot-modules");
+  assert.equal(report.counts.appPathSnapshotTables, 5);
+  assert.deepEqual(Object.keys(snapshot.detail.tables).sort(), [
+    "admission_cycles", "analytics_events", "attendance_routines",
+    "automation_workflows", "domains_slugs",
+  ]);
+  for (const [table, detail] of Object.entries(snapshot.detail.tables)) {
+    assert.deepEqual(detail, { seenUnderA: 1, foreignInsertDenied: true,
+      foreignUpdateRows: 0, unsetSees: 0 }, table);
+  }
+  assert.deepEqual(
+    Object.keys(snapshot.detail.platformWritesDenied).sort(), [
+      "admission_audit_log platform row",
+      "admission_kill_switch_history",
+      "analytics_kill_switch_history",
+      "attendance_audit_log platform row",
+      "attendance_kill_switch_history",
+      "automation_audit_log platform row",
+      "automation_kill_switches update",
+      "domains_audit_log platform row",
+      "domains_kill_switch update",
+      "domains_reserved_names",
+      "domains_slugs tenantless tombstone",
+    ]);
+  assert.equal(snapshot.detail.slugRaceDenied, "23505");
+  assert.equal(snapshot.detail.slugOwnerUnchanged, true);
   assert.ok(report.steps.every((s) => s.ok));
   assert.equal(report.counts.scopes, 40);
   assert.ok(report.counts.migrations >= 96);

@@ -36,6 +36,10 @@ import {
   validateOpenApiDocument,
   operationKeys,
 } from "../apps/api/src/server/openapi.js";
+// Aggregator merges the per-module override files under
+// apps/api/src/server/openapi-overrides/ (Wave 28 split: the single
+// file outgrew the auto-push per-file limit) and throws on a
+// duplicate operation key across modules.
 import { CORE_SCHEMA_OVERRIDES } from "../apps/api/src/server/openapi-overrides.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));

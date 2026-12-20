@@ -1,4 +1,4 @@
-# App-path (main_app) module routing — counted state (Wave 25)
+# App-path (main_app) module routing — counted state (Wave 28)
 
 With `DATABASE_RUNTIME_ROLES=on`, runtime SQL selects a role per
 transaction: service path `SET LOCAL ROLE main_service`
@@ -6,21 +6,27 @@ transaction: service path `SET LOCAL ROLE main_service`
 `app.tenant_id`, so FORCE RLS policies scope every row.
 
 **This is still not a finished migration, and still has no live
-PostgreSQL proof.** Of the 39 wired modules, **9** route their
-tenant reads/writes through the app path and **30** still run on
+PostgreSQL proof.** Of the 39 wired modules, **14** route their
+tenant writes through the app path and **25** still run on
 the service path, each for a counted reason below. Wave 24
 piloted chat/exam/notifications; Wave 25 audited the remaining
 tenant modules store by store and routed every non-money one
 (audit/files/institution/language/learning/support), separating
 platform-row, pre-context and purge operations onto the service
-path. Readiness (`checks.databaseRoles.runtimeRoles`) reports
-both lists live; roles off routes nothing and says so. Source of
-truth in code: `POSTGRES_APP_PATH_MODULES` /
-`POSTGRES_SERVICE_PATH_REASONS` in
-`apps/api/src/server/postgres-wiring.js` (a test asserts
-9 + 30 = 39 wired modules, disjoint).
+path. Wave 28 routed the five cleanest snapshot modules from
+the Wave 27 write audit (admission/analytics/attendance/
+automation/domains): their runtime tenant writes run under
+`main_app`, while whole-store boot hydrate, kill-switch writes
+and tenantless platform rows stay on `main_service` — hydrate
+still loads every tenant cross-tenant at boot, so snapshot
+scale is unchanged. Readiness
+(`checks.databaseRoles.runtimeRoles`) reports both lists live;
+roles off routes nothing and says so. Source of truth in code:
+`POSTGRES_APP_PATH_MODULES` / `POSTGRES_SERVICE_PATH_REASONS`
+in `apps/api/src/server/postgres-wiring.js` (a test asserts
+14 + 25 = 39 wired modules, disjoint).
 
-## App path (9)
+## App path (14)
 
 | Module | Tenant reads/writes | Platform ops staying on main_service |
 |---|---|---|
@@ -33,6 +39,11 @@ truth in code: `POSTGRES_APP_PATH_MODULES` /
 | learning | per-tenant hydrate + write-through via `withTenant`; tenant ids must be UUIDs (uuid-shaped RLS policy and column — a non-uuid tenant matches no rows and inserts fail on the column either way) | certificate serial verification (`findCertificateBySerial`) is a cross-tenant pre-context read on plain `query` |
 | notifications | per-tenant hydrate + write-through via `withTenant` | `notification_kill_switches` load/flip (read-only) |
 | support | per-tenant hydrate + write-through via `withTenant`, incl. tenant audit rows | `support_audit_log` platform rows (`tenant_id NULL`, incl. the tenantless boot list) and `support_kill_switch_history` (deny-all) |
+| admission | cycles/applications/documents/reviews + tenant audit via `withTenant(institutionId)` | whole-store hydrate; `admission_kill_switch_history` (deny-all); tenantless audit rows |
+| analytics | events/opt-outs/erase/purge via `withTenant(tenantId)` | whole-store hydrate; `analytics_kill_switch_history` (deny-all) |
+| attendance | routines/slots/members/leave/sessions/records + tenant audit via `withTenant(scopeId)` | whole-store hydrate; `attendance_kill_switch_history` (deny-all); tenantless audit rows |
+| automation | workflows/templates (author tenant)/installs/runs/steps/quota + tenant audit via `withTenant(tenantId)` | whole-store hydrate; `automation_kill_switches` (read-only); tenantless audit rows |
+| domains | slug claims/custom domains + tenant audit via `withTenant(tenantId)`; foreign slug `ON CONFLICT` claim fails closed (unique/RLS refusal, never takeover) | whole-store hydrate; reserved names + kill switch (read-only); tenantless slug tombstones + audit rows |
 
 Routing mechanism: `createTenantModuleAdapter`
 (`apps/api/src/server/postgres-boot.js`). `withTenant(tenantId)`
@@ -60,7 +71,7 @@ are on and `routeServiceMethods` dispatches `purgePrefix` /
 tenant context); append/read/hydrate stay on the app store.
 Roles off, audit keeps its single store exactly as before.
 
-## Still service path (30), counted by reason
+## Still service path (25), counted by reason
 
 ### Global registry (2) — cross-tenant by design
 
@@ -69,27 +80,28 @@ Roles off, audit keeps its single store exactly as before.
 - **tenant** — the tenant registry itself; enumeration and
   membership are cross-tenant.
 
-### Snapshot hydrate (26) — whole-store boot hydrate is cross-tenant
+### Snapshot hydrate still service-path (21 of 26)
 
 These hydrate one merged store for all tenants at boot and mix
 platform/public rows with tenant rows. The per-module audit of
 which writes are tenant vs platform/public is done (Wave 27):
 `docs/db/SNAPSHOT-MODULE-AUDIT-WAVE27.md` counts 7 app-path
 write-ready, 2 shape-ready but money-sequenced, 2 needing a
-store refactor, and 15 with no tenant dimension. Routing the
-ready modules is still not done — do not read this list as
-"impossible", and do not read the audit as routed.
+store refactor, and 15 with no tenant dimension. Wave 28
+routed the 5 cleanest write-ready modules (above); miniapps
+and search are write-ready but not routed yet (install audit
+appends write plain; tenantless documents + owner purge are
+plain cross-tenant service work).
 
-admission, ads, ai, analytics, attendance, automation, booking,
-books, community, courses, creator, developer, domains, earning,
-fees, freelance, jobs, miniapps, payments, portfolio, rbac,
-reputation, search, shop, site-builder, sso.
+ads, ai, booking, books, community, courses, creator,
+developer, earning, fees, freelance, jobs, miniapps, payments,
+portfolio, rbac, reputation, search, shop, site-builder, sso.
 
 Notable sub-reasons: public catalogue rows are tenantless
 (books, courses, shop); marketplace/public rows cross tenants
 (freelance, jobs, portfolio, community, reputation, search);
 platform registries/catalogues (developer, miniapps, rbac, ai,
-sso, domains); money-adjacent (payments, fees, earning) deferred
+sso); money-adjacent (payments, fees, earning) deferred
 with wallet/billing below.
 
 ### Tenant modules not routed (2) — the money pair
@@ -107,12 +119,14 @@ app path yet, and money does not go first.
 
 ## Proof state (honest)
 
-- Fake-pool tests (`apps/api/src/server/tests/tenant-app-path.test.js`)
-  prove statement shapes, role/context per statement for all 9
-  modules (hydrate reads, runtime writes, platform/purge ops on
-  the service path), refusal without tenant context, and
-  emulated-RLS denial. They do **not** prove live PostgreSQL
-  semantics.
+- Fake-pool tests (`apps/api/src/server/tests/tenant-app-path.test.js`
+  for the 9 tenant modules,
+  `apps/api/src/server/tests/snapshot-app-path-wave28.test.js`
+  for the 5 snapshot modules incl. the domains slug race)
+  prove statement shapes, role/context per statement (hydrate
+  reads, runtime writes, platform/purge ops on the service
+  path), refusal without tenant context, and emulated-RLS
+  denial. They do **not** prove live PostgreSQL semantics.
 - Live gate: `tools/pg-proof.mjs` on a disposable database
   includes the `app-path-pilot-modules` step — seeded A/B rows
   in one head table per app-path module (9 tables:
@@ -125,7 +139,15 @@ app path yet, and money does not go first.
   UPDATE grant-denied outright), unset context sees 0, and
   platform writes as `main_app` are denied or touch 0 rows
   (kill-switch history/tables, tenant_id-NULL platform audit
-  rows, audit purge DELETE). **Not yet run against a live
-  server** (none exists in this workspace); until it passes
-  there, the app path is code-proven only, and billing/wallet
-  stay deferred behind that gate.
+  rows, audit purge DELETE). The Wave 28
+  `app-path-snapshot-modules` step adds the same denial shape
+  for the 5 snapshot head tables (`admission_cycles` draft,
+  `attendance_routines`, `automation_workflows`,
+  `analytics_events`, `domains_slugs`), platform-write denial
+  (kill-switch history/tables, reserved names, tenant_id-NULL
+  audit rows + slug tombstones), and the domains slug race
+  (foreign `ON CONFLICT` claim refused 23505/42501, owner row
+  unchanged). **Not yet run against a live server** (none
+  exists in this workspace); until it passes there, the app
+  path is code-proven only, and billing/wallet stay deferred
+  behind that gate.
