@@ -3,6 +3,7 @@
 
 export type ErrorCode =
   | "VALIDATION"
+  | "MODULE_DISABLED"
   | "NOT_FOUND"
   | "FORBIDDEN"
   | "CONFLICT"
@@ -21,6 +22,7 @@ export type ErrorCode =
 
 const HTTP: Record<ErrorCode, number> = {
   VALIDATION: 400,
+  MODULE_DISABLED: 503,
   NOT_FOUND: 404,
   FORBIDDEN: 403,
   CONFLICT: 409,

@@ -154,12 +154,23 @@ test("hydrate rebuilds registry: installable, yank fallback history intact", asy
     { match: "FROM developer_listing_publications ORDER BY", rows: [
       { slug: "ocean-theme", version: "1.0.0" }] },
     { match: "FROM developer_api_keys ORDER BY", rows: [] },
+    { match: "FROM developer_kill_switch_history ORDER BY", rows: [
+      { flag: "publishing", value: false, actor_id: "ops-1",
+        reason: "freeze", created_at: new Date(AT) }] },
   ]);
   const registry = await store.hydrate();
   assert.equal(queue.length, 0);
   assert.equal(registry.canInstall("ocean-theme"), true);
+  assert.equal(registry.killSwitch.flags.publishing, false,
+    "kill-switch history replayed on hydrate");
   assert.equal(registry.getListing("ocean-theme").currentVersion, "1.0.0");
-  // Self-review still refused on the hydrated registry.
+  // Publishing is killed, so review is refused before self-review;
+  // revive it and self-review is still refused on the hydrated registry.
+  assert.throws(
+    () => registry.review("ocean-theme", "1.0.0",
+      { reviewerId: "ops-1", decision: "approved" }),
+    (err) => err.code === "MODULE_DISABLED");
+  registry.killSwitch.set("publishing", true, { by: "ops-1" });
   assert.throws(
     () => registry.review("ocean-theme", "1.0.0",
       { reviewerId: "dev-1", decision: "approved" }),

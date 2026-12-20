@@ -5,3 +5,4 @@ export { splitAmount, reversalSplit, type Split } from "./money.ts";
 export { createMemoryStore, DEFAULT_CONFIG, type Deps, type EarningConfig, type EarningStore } from "./store.ts";
 export * from "./types.ts";
 export { PostgresEarningStore, createPostgresEarningStore, type PostgresDbPort } from "./postgres-store.ts";
+export { KillSwitch, KILL_SWITCH_FLAGS, type KillSwitchFlag, type KillSwitchRecord } from "./kill-switch.ts";

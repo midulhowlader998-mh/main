@@ -1,5 +1,6 @@
 import { AiError } from "./errors.js";
 import { detectInjection, filterOutput, redactPii } from "./guardrails.js";
+import { KillSwitch } from "./kill-switch.js";
 /**
  * Provider is injected: { complete({model, system, prompt, task,
  * maxTokens, signal}) -> {text, usageTokens} }. With no provider
@@ -33,12 +34,17 @@ export class AiService {
   constructor({
     provider = null, router, ledger, timeoutMs = 30000,
     blockOnInjection = true, maxOutputTokens = DEFAULT_MAX_OUTPUT_TOKENS,
+    killSwitch = null,
   }) {
     this.provider = provider; this.router = router; this.ledger = ledger;
+    this.killSwitch = killSwitch ?? new KillSwitch();
     this.timeoutMs = timeoutMs; this.blockOnInjection = blockOnInjection;
     this.maxOutputTokens = maxOutputTokens;
   }
   async complete({ userId, task, prompt, system = "", minQuality = 0, estTokens = null, maxOutputTokens = null }) {
+    // Kill switch first: a disabled module must not reserve budget or
+    // touch the provider, and must say so (MODULE_DISABLED -> 503).
+    this.killSwitch.assertEnabled("completions");
     if (!this.provider || typeof this.provider.complete !== "function")
       throw new AiError("AI_PROVIDER_NOT_CONFIGURED", "No AI provider is configured; refusing to fabricate a response");
     if (!userId || typeof prompt !== "string" || !prompt.trim())

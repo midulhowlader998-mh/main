@@ -1,5 +1,6 @@
 import { DomainError } from "./errors.ts";
 import { EarningService } from "./service.ts";
+import { KillSwitch, type KillSwitchRecord } from "./kill-switch.ts";
 import { createMemoryStore, type Deps, type EarningStore } from "./store.ts";
 import type {
   AffiliateAccount,
@@ -421,6 +422,40 @@ export class PostgresEarningStore {
 
   // ---------- snapshot / hydrate ----------
 
+  // ---- kill switch (0002; deny-all RLS, service connection only) ----
+
+  async setKillSwitchFlag(record: KillSwitchRecord): Promise<KillSwitchRecord> {
+    return this.#run(async (q) => {
+      await q.query(
+        "INSERT INTO earning_kill_switch_history " +
+          "(flag, value, actor_id, reason, created_at) VALUES ($1,$2,$3,$4,$5)",
+        [record.flag, Boolean(record.value), record.by,
+          record.reason ?? null, record.at]);
+      return { ...record };
+    });
+  }
+
+  async loadKillSwitchHistory(): Promise<KillSwitchRecord[]> {
+    return this.#run(async (q) => {
+      const { rows } = await q.query(
+        "SELECT flag, value, actor_id, reason, created_at " +
+          "FROM earning_kill_switch_history ORDER BY id");
+      return rows.map((r: any) => ({
+        flag: r.flag, value: r.value, by: r.actor_id,
+        reason: r.reason ?? null,
+        at: r.created_at instanceof Date
+          ? r.created_at.toISOString() : String(r.created_at),
+      }));
+    });
+  }
+
+  /** KillSwitch with persisted flags replayed (latest per flag wins). */
+  async hydrateKillSwitch(): Promise<KillSwitch> {
+    const killSwitch = new KillSwitch();
+    killSwitch.restoreHistory(await this.loadKillSwitchHistory());
+    return killSwitch;
+  }
+
   async loadSnapshot(): Promise<{
     listings: Listing[]; coupons: Coupon[]; orders: Order[];
     entitlements: Entitlement[]; ledger: LedgerEntry[]; payouts: Payout[];
@@ -460,7 +495,7 @@ export class PostgresEarningStore {
   }
 
   /** Load a ready-to-use EarningService (deps overrides pass through). */
-  async hydrate(overrides: Partial<Deps> = {}): Promise<EarningService> {
+  async hydrate(overrides: Partial<Deps> & { killSwitch?: KillSwitch } = {}): Promise<EarningService> {
     const snapshot = await this.loadSnapshot();
     const store: EarningStore = overrides.store ?? createMemoryStore();
     for (const l of snapshot.listings) store.listings.set(l.id, l);
@@ -481,7 +516,8 @@ export class PostgresEarningStore {
       store.refunds.set(r.id, r);
       store.refundIdempotency.set(`${r.orderId}:${r.idempotencyKey}`, r.id);
     }
-    return new EarningService({ ...overrides, store });
+    const killSwitch = overrides.killSwitch ?? await this.hydrateKillSwitch();
+    return new EarningService({ ...overrides, store, killSwitch });
   }
 }
 

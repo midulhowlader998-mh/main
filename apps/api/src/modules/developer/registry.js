@@ -1,6 +1,7 @@
 import { DeveloperError } from "./errors.js";
 import { validateManifest } from "./manifest.js";
 import { compareSemver } from "./semver.js";
+import { KillSwitch } from "./kill-switch.js";
 const fail = (c, m) => { throw new DeveloperError(c, m); };
 /**
  * In-memory reference registry. Production swaps the Maps for DB tables;
@@ -8,10 +9,12 @@ const fail = (c, m) => { throw new DeveloperError(c, m); };
  * submitted -> approved|rejected -> published -> yanked; versions immutable.
  */
 export class DeveloperRegistry {
-  constructor({ now = () => new Date().toISOString() } = {}) {
+  constructor({ now = () => new Date().toISOString(), killSwitch = null } = {}) {
     this.now = now; this.developers = new Map(); this.listings = new Map();
+    this.killSwitch = killSwitch ?? new KillSwitch({ now });
   }
   registerDeveloper({ id, name, email }) {
+    this.killSwitch.assertEnabled("registration");
     if (!id || !name) fail("INVALID_DEVELOPER", "id and name are required");
     if (typeof email !== "string" || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) fail("INVALID_EMAIL", "valid email required");
     if (this.developers.has(id)) fail("DUPLICATE_DEVELOPER", `developer exists: ${id}`);
@@ -21,6 +24,7 @@ export class DeveloperRegistry {
   #listing(slug) { const l = this.listings.get(slug); if (!l) fail("NOT_FOUND", `no listing: ${slug}`); return l; }
   #owned(devId, slug) { const l = this.#listing(slug); if (l.ownerId !== devId) fail("FORBIDDEN", "not the listing owner"); return l; }
   createListing(devId, manifest) {
+    this.killSwitch.assertEnabled("publishing");
     if (!this.developers.has(devId)) fail("NOT_FOUND", `no developer: ${devId}`);
     const v = validateManifest(manifest);
     if (!v.ok) fail("INVALID_MANIFEST", v.errors.join("; "));
@@ -37,6 +41,7 @@ export class DeveloperRegistry {
     listing.versions.set(manifest.version, { manifest: structuredClone(manifest), status: "submitted", submittedAt: this.now(), review: null });
   }
   submitVersion(devId, slug, manifest) {
+    this.killSwitch.assertEnabled("publishing");
     const listing = this.#owned(devId, slug);
     const v = validateManifest(manifest);
     if (!v.ok) fail("INVALID_MANIFEST", v.errors.join("; "));
@@ -45,6 +50,7 @@ export class DeveloperRegistry {
     return this.getListing(slug);
   }
   review(slug, version, { reviewerId, decision, reason = null }) {
+    this.killSwitch.assertEnabled("publishing");
     const listing = this.#listing(slug);
     if (reviewerId === listing.ownerId) fail("SELF_REVIEW", "owner cannot review own submission");
     const rec = listing.versions.get(version);
@@ -56,6 +62,7 @@ export class DeveloperRegistry {
     return this.getListing(slug);
   }
   publish(devId, slug, version) {
+    this.killSwitch.assertEnabled("publishing");
     const listing = this.#owned(devId, slug);
     const rec = listing.versions.get(version);
     if (!rec) fail("NOT_FOUND", `no version ${version}`);
@@ -64,6 +71,7 @@ export class DeveloperRegistry {
     return this.getListing(slug);
   }
   yank(slug, version, { by, reason }) {
+    this.killSwitch.assertEnabled("module");
     const listing = this.#listing(slug);
     const rec = listing.versions.get(version);
     if (!rec || rec.status !== "published") fail("INVALID_TRANSITION", "only a published version can be yanked");
@@ -76,6 +84,7 @@ export class DeveloperRegistry {
     return this.getListing(slug);
   }
   rollback(devId, slug, toVersion) {
+    this.killSwitch.assertEnabled("publishing");
     const listing = this.#owned(devId, slug);
     const rec = listing.versions.get(toVersion);
     if (!rec || rec.status !== "published") fail("INVALID_TRANSITION", "rollback target must be a published (not yanked) version");

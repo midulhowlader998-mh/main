@@ -1,5 +1,6 @@
 import { DeveloperError } from "./errors.js";
 import { DeveloperRegistry } from "./registry.js";
+import { KillSwitch } from "./kill-switch.js";
 
 /**
  * PostgreSQL persistence for Developer over the packages/db adapter port.
@@ -354,6 +355,40 @@ export class PostgresDeveloperStore {
 
   // ---- snapshot / hydrate (service connection only; see header) ----
 
+  // ---- kill switch (0002; deny-all RLS, service connection only) ----
+
+  async setKillSwitchFlag(record) {
+    return this.#guard(async () => {
+      await this.db.query(
+        "INSERT INTO developer_kill_switch_history " +
+          "(flag, value, actor_id, reason, created_at) VALUES ($1,$2,$3,$4,$5)",
+        [record.flag, Boolean(record.value), record.by,
+          record.reason ?? null, record.at]);
+      return { ...record };
+    });
+  }
+
+  async loadKillSwitchHistory() {
+    return this.#guard(async () => {
+      const { rows } = await this.db.query(
+        "SELECT flag, value, actor_id, reason, created_at " +
+          "FROM developer_kill_switch_history ORDER BY id");
+      return rows.map((r) => ({
+        flag: r.flag, value: r.value, by: r.actor_id,
+        reason: r.reason ?? null,
+        at: r.created_at instanceof Date
+          ? r.created_at.toISOString() : String(r.created_at),
+      }));
+    });
+  }
+
+  /** KillSwitch with persisted flags replayed (latest per flag wins). */
+  async hydrateKillSwitch() {
+    const killSwitch = new KillSwitch();
+    killSwitch.restoreHistory(await this.loadKillSwitchHistory());
+    return killSwitch;
+  }
+
   async loadSnapshot() {
     return this.#guard(async () => {
       const developers = await this.db.query(
@@ -384,7 +419,9 @@ export class PostgresDeveloperStore {
 
   async hydrate({ registryOptions = {} } = {}) {
     const snapshot = await this.loadSnapshot();
-    const registry = new DeveloperRegistry(registryOptions);
+    const killSwitch = registryOptions.killSwitch ??
+      await this.hydrateKillSwitch();
+    const registry = new DeveloperRegistry({ ...registryOptions, killSwitch });
     for (const dev of snapshot.developers) registry.developers.set(dev.id, dev);
     for (const listing of snapshot.listings) {
       registry.listings.set(listing.slug, {

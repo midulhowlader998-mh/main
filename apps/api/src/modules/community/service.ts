@@ -58,14 +58,55 @@ import {
   vote,
 } from "./qa.ts";
 import { RateLimiter } from "./ratelimit.ts";
+import { KillSwitch, type KillSwitchFlag } from "./kill-switch.ts";
 import { defaultDeps, type Deps } from "./store.ts";
+
+/**
+ * Kill-switch gate per mutation (Wave 22). Every facade mutation is
+ * listed; reads (get/list/membershipOf/reputationOf/suspensionUntil)
+ * are deliberately absent and stay available while disabled.
+ * Content removal rides `moderation`, not `posting`, so turning
+ * posting off never strands harmful content undeletable.
+ */
+const KILL_SWITCH_GATES: Record<string, KillSwitchFlag> = {
+  createGroup: "groupCreation",
+  updateGroup: "module", archiveGroup: "module", joinGroup: "module",
+  leaveGroup: "module", decideJoinRequest: "module",
+  createInvite: "module", revokeInvite: "module",
+  setMemberRole: "module", transferOwnership: "module",
+  removeMember: "module", banMember: "moderation", unbanMember: "moderation",
+  createPost: "posting", editPost: "posting", setPostPinned: "posting",
+  createComment: "posting", editComment: "posting", react: "posting",
+  removePost: "moderation", removeComment: "moderation",
+  askQuestion: "qa", answerQuestion: "qa", acceptAnswer: "qa", vote: "qa",
+  reportContent: "moderation", moderate: "moderation",
+  appealAction: "moderation", decideAppeal: "moderation",
+  blockUser: "moderation", unblockUser: "moderation",
+};
 
 export class CommunityService {
   readonly deps: Deps;
+  readonly killSwitch: KillSwitch;
   private limiter = new RateLimiter();
 
-  constructor(overrides: Partial<Deps> = {}) {
+  constructor(overrides: Partial<Deps> & { killSwitch?: KillSwitch } = {}) {
     this.deps = defaultDeps(overrides);
+    this.killSwitch = overrides.killSwitch ?? new KillSwitch({
+      now: () => new Date(this.deps.now()).toISOString(),
+    });
+    // Gate every listed mutation at the facade: routes and other
+    // modules only ever reach the domain through here.
+    const self = this as unknown as Record<string, (...args: unknown[]) => unknown>;
+    for (const [name, flag] of Object.entries(KILL_SWITCH_GATES)) {
+      const original = self[name];
+      if (typeof original !== "function") {
+        throw new Error(`community kill-switch gate names unknown method: ${name}`);
+      }
+      self[name] = (...args: unknown[]) => {
+        this.killSwitch.assertEnabled(flag);
+        return original(...args);
+      };
+    }
   }
 
   // Groups / membership

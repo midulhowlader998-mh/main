@@ -1,6 +1,7 @@
 import { AiError } from "./errors.js";
 import { CostLedger } from "./quota.js";
 import { createRouter } from "./router.js";
+import { KillSwitch } from "./kill-switch.js";
 
 /**
  * PostgreSQL persistence for AI over the packages/db adapter port.
@@ -10,7 +11,7 @@ import { createRouter } from "./router.js";
  *   const pg = new PostgresAiStore(createPostgresAdapter({ env }));
  *   const ledger = await pg.hydrateLedger({ defaultBudgetMicro });
  *   const router = await pg.hydrateRouter(); // null when no active model
- * Requires migration 0001 applied.
+ * Requires migrations 0001+0002 applied (0002: kill-switch history).
  *
  * Honest scope: CostLedger/AiService are synchronous-ish over
  * in-memory Maps, so this adapter is the durable layer beside them,
@@ -338,6 +339,40 @@ export class PostgresAiStore {
       return { id, suite, total: report.total, passed: report.passed,
         passRate: report.passRate };
     }));
+  }
+
+  // ---- kill switch (0002; deny-all RLS, service connection only) ----
+
+  async setKillSwitchFlag(record) {
+    return this.#guard(async () => {
+      await this.db.query(
+        "INSERT INTO ai_kill_switch_history " +
+          "(flag, value, actor_id, reason, created_at) VALUES ($1,$2,$3,$4,$5)",
+        [record.flag, Boolean(record.value), record.by,
+          record.reason ?? null, record.at]);
+      return { ...record };
+    });
+  }
+
+  async loadKillSwitchHistory() {
+    return this.#guard(async () => {
+      const { rows } = await this.db.query(
+        "SELECT flag, value, actor_id, reason, created_at " +
+          "FROM ai_kill_switch_history ORDER BY id");
+      return rows.map((r) => ({
+        flag: r.flag, value: r.value, by: r.actor_id,
+        reason: r.reason ?? null,
+        at: r.created_at instanceof Date
+          ? r.created_at.toISOString() : String(r.created_at),
+      }));
+    });
+  }
+
+  /** KillSwitch with persisted flags replayed (latest per flag wins). */
+  async hydrateKillSwitch() {
+    const killSwitch = new KillSwitch();
+    killSwitch.restoreHistory(await this.loadKillSwitchHistory());
+    return killSwitch;
   }
 
   // ---- snapshot / hydrate ----

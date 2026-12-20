@@ -1,5 +1,6 @@
 import { DomainError } from "./errors.ts";
 import { createMemoryStore, type CommunityStore } from "./store.ts";
+import { KillSwitch, type KillSwitchRecord } from "./kill-switch.ts";
 import type {
   Answer, Appeal, AuditEntry, Comment, Group, Invite, Membership,
   ModerationAction, Post, Question, Reaction, Report, Vote, Warning,
@@ -431,6 +432,36 @@ export class PostgresCommunityStore {
   appendAudit(entry: AuditEntry): Promise<AuditEntry> { return this.insertOnly(AUDIT, entry); }
 
   // ---- snapshot / hydrate ----
+
+  // ---- kill switch (0003; deny-all RLS, service connection only) ----
+
+  async setKillSwitchFlag(record: KillSwitchRecord): Promise<KillSwitchRecord> {
+    await this.guard(() => this.db.query(
+      "INSERT INTO community_kill_switch_history " +
+        "(flag, value, actor_id, reason, created_at) VALUES ($1,$2,$3,$4,$5)",
+      [record.flag, Boolean(record.value), record.by,
+        record.reason ?? null, record.at]));
+    return { ...record };
+  }
+
+  async loadKillSwitchHistory(): Promise<KillSwitchRecord[]> {
+    const { rows } = await this.guard(() => this.db.query(
+      "SELECT flag, value, actor_id, reason, created_at " +
+        "FROM community_kill_switch_history ORDER BY id"));
+    return rows.map((r: any) => ({
+      flag: r.flag, value: r.value, by: r.actor_id,
+      reason: r.reason ?? null,
+      at: r.created_at instanceof Date
+        ? r.created_at.toISOString() : String(r.created_at),
+    }));
+  }
+
+  /** KillSwitch with persisted flags replayed (latest per flag wins). */
+  async hydrateKillSwitch(): Promise<KillSwitch> {
+    const killSwitch = new KillSwitch();
+    killSwitch.restoreHistory(await this.loadKillSwitchHistory());
+    return killSwitch;
+  }
 
   async loadSnapshot(): Promise<CommunitySnapshot> {
     // One transaction so the snapshot is a single consistent read.

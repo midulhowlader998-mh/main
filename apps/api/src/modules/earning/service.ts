@@ -38,12 +38,49 @@ import {
 } from "./orders.ts";
 import { createReview, listReviews, replyToReview, setReviewVisibility, updateReview } from "./reviews.ts";
 import { defaultDeps, type Deps } from "./store.ts";
+import { KillSwitch, type KillSwitchFlag } from "./kill-switch.ts";
+
+/**
+ * Kill-switch gate per mutation (Wave 22). Reads (get/list/balance/
+ * hasEntitlement/affiliateStats) are deliberately absent and stay
+ * available while disabled. Money-unwinding paths ride `module`
+ * only (see kill-switch.ts) so a sub-flag can never strand funds.
+ */
+const KILL_SWITCH_GATES: Record<string, KillSwitchFlag> = {
+  createListing: "listings", updateListing: "listings",
+  submitForReview: "listings", reviewListing: "listings",
+  suspendListing: "listings", reinstateListing: "listings",
+  archiveListing: "listings", createCoupon: "listings",
+  setCouponActive: "listings", registerAffiliate: "listings",
+  createOrder: "orders", confirmPayment: "orders",
+  cancelOrder: "module", confirmReceipt: "module",
+  refundOrder: "module", expireStaleOrders: "module",
+  requestPayout: "payouts",
+  approvePayout: "module", rejectPayout: "module", markPayoutPaid: "module",
+  createReview: "reviews", updateReview: "reviews",
+  replyToReview: "reviews", setReviewVisibility: "reviews",
+};
 
 export class EarningService {
   readonly deps: Deps;
+  readonly killSwitch: KillSwitch;
 
-  constructor(overrides: Partial<Deps> = {}) {
+  constructor(overrides: Partial<Deps> & { killSwitch?: KillSwitch } = {}) {
     this.deps = defaultDeps(overrides);
+    this.killSwitch = overrides.killSwitch ?? new KillSwitch({
+      now: () => new Date(this.deps.now()).toISOString(),
+    });
+    const self = this as unknown as Record<string, (...args: unknown[]) => unknown>;
+    for (const [name, flag] of Object.entries(KILL_SWITCH_GATES)) {
+      const original = self[name];
+      if (typeof original !== "function") {
+        throw new Error(`earning kill-switch gate names unknown method: ${name}`);
+      }
+      self[name] = (...args: unknown[]) => {
+        this.killSwitch.assertEnabled(flag);
+        return original(...args);
+      };
+    }
   }
 
   // Listings
