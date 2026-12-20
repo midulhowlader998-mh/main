@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DICT } from "./src/i18n.js";
 import { renderApp } from "./src/app.js";
+import { MODULE_SLUGS } from "./src/modules.js";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const bn = Object.keys(DICT.bn).sort();
@@ -16,7 +17,17 @@ if (JSON.stringify(bn) !== JSON.stringify(en)) {
 const FAKE = [/(\d[\d,]*\+?\s*(users|customers|students|ব্যবহারকারী|শিক্ষার্থী))/i,
   /(testimonial|success stor|আয়ের প্রমাণ)/i, /(\$\s?\d|৳\s?\d|BDT\s?\d)/];
 for (const locale of ["bn", "en"]) {
-  for (const hash of ["#/", "#/dashboard"]) {
+  for (const hash of ["#/", "#/dashboard", "#/login", "#/register", "#/recovery", "#/reset",
+      "#/learning", "#/wallet", "#/shop", "#/community",
+      "#/tenants", "#/institution", "#/exam", "#/fees",
+      "#/creator", "#/freelance", "#/jobs", "#/booking", "#/portfolio", "#/chat",
+      "#/site-builder", "#/developer", "#/search", "#/reputation",
+      "#/support", "#/notifications",
+      "#/attendance", "#/admission", "#/books", "#/courses", "#/language",
+      "#/ai", "#/ads", "#/automation", "#/analytics", "#/domains",
+      "#/files", "#/audit", "#/miniapps", "#/sso", "#/billing",
+      "#/payments", "#/earning", "#/rbac",
+      "#/modules", ...MODULE_SLUGS.map((slug) => `#/modules/${slug}`)]) {
     const html = renderApp({ hash, locale });
     for (const pattern of FAKE) {
       if (pattern.test(html)) throw new Error(`fake-claim pattern ${pattern} in ${locale} ${hash}`);
@@ -30,4 +41,4 @@ await rm(join(root, "dist"), { recursive: true, force: true });
 await mkdir(join(root, "dist"), { recursive: true });
 await cp(join(root, "index.html"), join(root, "dist/index.html"));
 await cp(join(root, "src"), join(root, "dist/src"), { recursive: true });
-console.log(`build ok: dist/ (i18n keys=${bn.length} bn/en, landing+dashboard rendered, no fake claims)`);
+console.log(`build ok: dist/ (i18n keys=${bn.length} bn/en, landing+auth+dashboard+all 38 module pages+${MODULE_SLUGS.length} module pages rendered, no fake claims)`);

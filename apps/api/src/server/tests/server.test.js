@@ -30,24 +30,25 @@ test("GET /health is liveness only, with request id + envelope", async () => {
   assert.equal(res.headers.get("x-content-type-options"), "nosniff");
   const json = await res.json();
   assert.equal(json.data.status, "ok");
-  assert.equal(json.data.service, "main-api");
+  // SEC-19: public liveness carries nothing else (service/uptime are ops detail).
+  assert.deepEqual(Object.keys(json.data), ["status"]);
   assert.ok(json.requestId);
 });
 
-test("GET /health/ready is honestly 503: auth stub, load failures, nothing wired", async () => {
+test("GET /health/ready is honestly 503: auth stub, nothing wired", async () => {
   const res = await get("/health/ready");
   assert.equal(res.status, 503);
   const { data } = await res.json();
   assert.equal(data.ready, false);
-  assert.equal(data.checks.auth.configured, false);
+  // SEC-19: public readiness is ok-flags only — no configuration,
+  // permission list, module names or other deployment detail.
+  for (const check of Object.values(data.checks)) {
+    assert.deepEqual(Object.keys(check), ["ok"]);
+  }
   assert.equal(data.checks.auth.ok, false);
   assert.equal(data.checks.modulesWired.ok, false);
-  assert.deepEqual(data.checks.modulesWired.wired, []);
-  // identity/tenant .ts files import "./errors.js" specifiers Node
-  // cannot resolve — reported, not hidden.
-  assert.ok(data.checks.modulesLoaded.loadFailed.includes("identity"));
-  assert.ok(data.checks.modulesLoaded.loadFailed.includes("tenant"));
-  assert.equal(data.checks.modulesLoaded.ok, false);
+  assert.equal(data.checks.csrf.ok, true);
+  assert.equal(data.checks.rateLimit.ok, true);
 });
 
 test("GET /health/modules counts match the list; pagination is bounded", async () => {
@@ -58,25 +59,37 @@ test("GET /health/modules counts match the list; pagination is bounded", async (
   assert.equal(data.pagination.limit, 5);
   assert.ok(data.pagination.total >= 39);
   assert.equal(data.summary.discovered, data.pagination.total);
+  // SEC-19: public summary is counts, not wired/failed name lists.
+  // SEC-20: module code is not imported by default — discovered
+  // modules are honestly notLoaded, none loaded/failed.
+  assert.equal(data.summary.loaded, 0);
   assert.equal(
-    data.summary.loaded + data.summary.loadFailed.length + data.summary.noEntry.length,
+    data.summary.loaded + data.summary.notLoaded +
+      data.summary.loadFailed + data.summary.noEntry,
     data.summary.discovered,
   );
-  assert.deepEqual(data.summary.wired, []);
+  assert.equal(data.summary.wired, 0);
   const identity = (await (await get("/health/modules?limit=100")).json()).data.modules
     .find((m) => m.name === "identity");
-  assert.equal(identity.status, "load-failed");
   assert.equal(identity.wired, false);
-  assert.ok(identity.loadError.code);
+  // Status and loadError must agree, whichever state identity is in.
+  if (identity.status === "load-failed") assert.ok(identity.loadError.code);
+  else assert.equal(identity.loadError, null);
 });
 
-test("root + /api/v1 index state the honest wiring", async () => {
+test("root is a public signpost; /api/v1 route map is ops-only (SEC-19)", async () => {
   const root = await (await get("/")).json();
-  assert.equal(root.data.authConfigured, false);
-  assert.deepEqual(root.data.wiredModules, []);
-  const index = await (await get("/api/v1")).json();
-  assert.ok(index.data.routes.some((r) => r.method === "GET" && r.path === "/health"));
-  assert.ok(index.data.routes.every((r) => typeof r.permission === "string" && r.permission !== ""));
+  assert.deepEqual(Object.keys(root.data).sort(), ["api", "health", "service"]);
+  // Anonymous: no route/permission map (stub auth -> 401).
+  const anon = await get("/api/v1");
+  assert.equal(anon.status, 401);
+  assert.equal((await anon.json()).data, undefined);
+  // The map itself still exists for ops callers (proven with a real
+  // verifier + grant in security.test.js); here the router is the truth.
+  const routes = app.router.list();
+  assert.ok(routes.some((r) => r.method === "GET" && r.path === "/health"));
+  assert.ok(routes.every((r) => typeof r.permission === "string" && r.permission !== ""));
+  assert.equal(routes.find((r) => r.path === "/api/v1").permission, "platform.audit.read");
 });
 
 test("unknown route 404 envelope bn/en; wrong method 405 with Allow", async () => {
@@ -234,6 +247,9 @@ test("readiness CAN go green: verifier + all modules load + one wired", async ()
       modulesDir: dir,
       authVerifier: async (headers) =>
         headers.authorization === "Bearer good" ? { accountId: "acct-1" } : null,
+      // SEC-19: the builtin ops route index is a dotted-permission
+      // route, so readiness honestly requires an RBAC checker.
+      permissionChecker: async () => true,
     });
     green.registry.registerModule({
       name: "fake",

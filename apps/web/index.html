@@ -3,8 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="MAIN — ডিজিটাল-অনলি প্ল্যাটফর্মের প্রিভিউ শেল। Preview shell of a digital-only platform; no service is live yet.">
+<meta name="description" content="MAIN — ডিজিটাল-অনলি প্ল্যাটফর্ম। অ্যাকাউন্ট, লগইন ও ড্যাশবোর্ড API-র সঙ্গে যুক্ত। A digital-only platform; accounts, login and dashboard are wired to the API.">
 <meta name="theme-color" content="#0a5c36">
+<!-- SEC-32: CSP also as meta, so the shell is protected even when a
+     static host serves it without the preview server's headers.
+     (frame-ancestors cannot be set via meta; the server header
+     carries it.) Keep in sync with apps/web/server.mjs. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https:; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta name="referrer" content="no-referrer">
+<!-- API base: empty = same origin (dev server proxies /api to the API).
+     For a split-origin deploy set content to the API origin, e.g.
+     https://api.example.com — the API's CORS_ORIGINS must then allowlist
+     this web origin, or the browser will block credentialed requests. -->
+<meta name="main-api-base" content="">
 <title>MAIN</title>
 <link rel="stylesheet" href="./src/styles.css">
 </head>
