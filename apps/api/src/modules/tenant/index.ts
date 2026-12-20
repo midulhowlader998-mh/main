@@ -25,6 +25,7 @@ export type {
   PlatformActor,
   Tenant,
   TenantInvite,
+  TenantInviteCreatedEvent,
   TenantInviteStatus,
   TenantPlanLimits,
   TenantConfig,

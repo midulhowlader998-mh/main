@@ -523,7 +523,12 @@ export function createMobileApiClient({ base = "", dev = false, fetchImpl = null
      * addressed to the authenticated account only, across tenants,
      * no tenant context needed (the invitee is not a member yet);
      * accept/decline then work from that list by invite id.
-     * Invite targets here are accountIds. */
+     * Invite targets: an accountId (answer names the pending
+     * invite) or, Wave 27, an exact email/handle via
+     * POST /tenants/:id/members/invite, whose answer is UNIFORM
+     * ({ inviteSent: true }) for existing, already-member and
+     * nonexistent targets alike — no account/invite id returns,
+     * so it is not an existence oracle. */
     async tenantMembers(tenantId) {
       const data = await request("GET",
         `/api/v1/tenants/${encodeURIComponent(tenantId)}/members`);
@@ -541,6 +546,30 @@ export function createMobileApiClient({ base = "", dev = false, fetchImpl = null
       return expectInvite(await write("POST",
         `/api/v1/tenants/${encodeURIComponent(tenantId)}/members`,
         { accountId, role }));
+    },
+    /** Invite by exact email/handle (Wave 27, tenant service
+     * inviteByIdentifier). The ONLY honest success shape is
+     * { inviteSent: true }: an answer carrying an accountId,
+     * invite id or any existence signal is a bad_response, never
+     * rendered. Actor-side refusals (permission, rank, suspended,
+     * malformed identifier, kill switch, rate limit) surface
+     * verbatim as http errors — they depend on the caller, not on
+     * whether the target exists. */
+    async inviteTenantMemberByIdentifier(tenantId, { identifier, role }) {
+      const { values, errors } = validateTenantInviteByIdentifier(
+        { identifier, role });
+      if (errors.identifier) {
+        throw new ApiError({ kind: "config", code: "err.inviteIdentifier" });
+      }
+      if (errors.role) {
+        throw new ApiError({ kind: "config", code: "err.memberRole" });
+      }
+      const data = await write("POST",
+        `/api/v1/tenants/${encodeURIComponent(tenantId)}/members/invite`,
+        { identifier: values.identifier, role: values.role });
+      if (!data || data.inviteSent !== true
+          || Object.keys(data).length !== 1) badResponse();
+      return { inviteSent: true };
     },
     async tenantInvites(tenantId) {
       const data = await request("GET",
@@ -988,7 +1017,7 @@ export const FORM_FIELDS = Object.freeze([
   "email", "password", "newPassword", "displayName", "handle", "phone", "dateOfBirth", "token", "termsAccepted",
   "slug", "kind", "timezone", "code", "totpCode", "backupCode", "proof", "mfa",
   "destinationRef", "label", "last4", "verificationRef", "reason", "amountMinor", "walletId",
-  "termsVersion", "flag", "enabled", "accountId", "role", "inviteId",
+  "termsVersion", "flag", "enabled", "accountId", "role", "inviteId", "identifier",
 ]);
 export function serverFieldError(err) {
   const field = err instanceof ApiError ? err.details?.field : undefined;
@@ -1123,6 +1152,37 @@ export function validateTenantInvite(input = {}) {
   const role = typeof input.role === "string" ? input.role : "";
   if (!TENANT_ROLES.includes(role)) errors.role = "err.memberRole";
   return { values: { accountId, role }, errors };
+}
+
+/** Normalize an invite identifier exactly as the server does
+ * (tenant service inviteByIdentifier): trim, lowercase, and a
+ * leading "@" is dropped only when no second "@" follows (so
+ * "@handle" is a handle, "a@b" stays an email). */
+export function normalizeInviteIdentifier(raw) {
+  const trimmed = String(raw ?? "").trim().toLowerCase();
+  return trimmed.startsWith("@") && !trimmed.includes("@", 1)
+    ? trimmed.slice(1) : trimmed;
+}
+
+/** Invite-by-email/handle validation, mirroring the server's
+ * shape rule only: 1-254 chars, no whitespace/control. Whether
+ * the shape looks like a real email/handle is deliberately NOT
+ * judged locally beyond that — a well-shaped-but-unknown and a
+ * misshapen-but-accepted identifier both get the server's uniform
+ * answer, and no local rule may become an existence signal.
+ * `kind` is the server's own classification (contains "@" after
+ * normalization = email, else handle), for labelling only. */
+export function validateTenantInviteByIdentifier(input = {}) {
+  const errors = {};
+  const identifier = normalizeInviteIdentifier(input.identifier);
+  if (!identifier || identifier.length > 254
+      || /[\s\u0000-\u001f\u007f]/.test(identifier)) {
+    errors.identifier = "err.inviteIdentifier";
+  }
+  const role = typeof input.role === "string" ? input.role : "";
+  if (!TENANT_ROLES.includes(role)) errors.role = "err.memberRole";
+  return { values: { identifier, role,
+    kind: identifier.includes("@") ? "email" : "handle" }, errors };
 }
 
 export function validateTenantInviteId(input = {}) {

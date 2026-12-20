@@ -602,6 +602,21 @@ export function createApiClient({ base = "", fetchImpl = null, cookieReader = nu
       }
       return data;
     },
+    /** POST /tenants/:id/members/invite (Wave 26 server, Wave 27 UI)
+     * Invite by exact email/handle. The server answer is uniform
+     * 202 { inviteSent: true } whether the account exists, is
+     * already a member, or does not exist — no account/invite id is
+     * returned, so the client must not claim an invite was created.
+     * Anything else is bad_response, never rendered as sent. */
+    async tenantInviteByIdentifier(tenantId, { identifier, role }) {
+      const data = await write("POST",
+        `/api/v1/tenants/${encodeURIComponent(tenantId)}/members/invite`,
+        { identifier, role });
+      if (data?.inviteSent !== true) {
+        throw new ApiError({ kind: "bad_response", status: 202 });
+      }
+      return data;
+    },
     tenantInvites(tenantId) {
       return request("GET", `/api/v1/tenants/${encodeURIComponent(tenantId)}/invites`)
         .then((d) => expectField(d, "invites"));

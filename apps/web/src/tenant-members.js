@@ -9,6 +9,11 @@
  *  - POST   /tenants/:id/members            members:manage (owner/admin)
  *      body { accountId, role } -> 202 invite view; NO membership
  *      exists until the invited account accepts for itself.
+ *  - POST   /tenants/:id/members/invite     members:manage (Wave 27 UI)
+ *      body { identifier, role } — exact email or handle. Uniform
+ *      202 { inviteSent: true } for existing / already-member /
+ *      nonexistent targets alike; no id returned. The UI must not
+ *      claim the account exists or an invite was created.
  *  - GET    /tenants/:id/invites            members:manage
  *      -> { invites: [{ id, tenantId, accountId, role, status,
  *                       expiresAt, createdAt }] } (pending only)
@@ -55,6 +60,21 @@ export function validateMemberInvite(input = {}) {
   if (!accountId || accountId.length > 200) errors.accountId = "members.accountId";
   if (!TENANT_ROLES.includes(role)) errors.role = "members.roleLabel";
   return { values: { accountId, role }, errors };
+}
+/** Mirror of the server's identifier shape check (tenant service
+ * inviteByIdentifier): trimmed, 1..254, no whitespace/control. The
+ * server stays the judge — a well-shaped but unknown identifier
+ * still gets the same uniform 202, never an existence answer. */
+export function validateIdentifierInvite(input = {}) {
+  const identifier = String(input.identifier ?? "").trim();
+  const role = String(input.role ?? "");
+  const errors = {};
+  if (!identifier || identifier.length > 254
+      || /[\s\u0000-\u001f\u007f]/.test(identifier)) {
+    errors.identifier = "members.identifier";
+  }
+  if (!TENANT_ROLES.includes(role)) errors.role = "members.roleLabel";
+  return { values: { identifier, role }, errors };
 }
 export function validateMemberRole(input = {}) {
   const role = String(input.role ?? "");
@@ -168,7 +188,7 @@ export function renderTenantMembers(locale, state, auth) {
   const myInvites = fetched(loc, state, "myInvites", "members.myInvitesNone",
     (items) => `<ul class="page-list">${items.map((invite) =>
       myInviteRow(loc, state, invite)).join("")}</ul>`);
-  const respond = `<section class="page-section" aria-label="${escapeHtml(t(loc, "members.myInvitesTitle"))}">
+  const respond = `<section class="page-section" id="my-invites" aria-label="${escapeHtml(t(loc, "members.myInvitesTitle"))}">
   <h2>${escapeHtml(t(loc, "members.myInvitesTitle"))}</h2>
   <p class="muted">${escapeHtml(t(loc, "members.myInvitesLead"))}</p>
   ${myInvites}
@@ -197,7 +217,19 @@ export function renderTenantMembers(locale, state, auth) {
   const invites = fetched(loc, state, "invites", "members.invitesNone", (items) =>
     `<ul class="page-list">${items.map((invite) =>
       inviteRow(loc, state, invite, canManage)).join("")}</ul>`);
-  const inviteForm = canManage ? `<form class="page-form" data-page-form="tenant-member-invite">
+  const inviteForm = canManage ? `<h4>${escapeHtml(t(loc, "members.inviteByIdentifierTitle"))}</h4>
+  <form class="page-form" data-page-form="tenant-member-invite-identifier">
+    <div class="field"><label for="member-invite-identifier">${escapeHtml(t(loc, "members.identifier"))}</label>
+    <input id="member-invite-identifier" name="identifier" maxlength="254" required
+      autocomplete="off" autocapitalize="none" spellcheck="false"
+      aria-describedby="member-invite-identifier-hint">
+    <p class="hint" id="member-invite-identifier-hint">${escapeHtml(t(loc, "members.identifierHint"))}</p></div>
+    <div class="field"><label for="member-invite-identifier-role">${escapeHtml(t(loc, "members.roleLabel"))}</label>
+    <select id="member-invite-identifier-role" name="role">${roleOptions(loc, "member")}</select></div>
+    <button type="submit" class="btn btn-primary"${busyAttr(state, "member-invite-identifier")}>${escapeHtml(t(loc, "members.invite"))}</button>
+  </form>
+  <h4>${escapeHtml(t(loc, "members.inviteByAccountTitle"))}</h4>
+  <form class="page-form" data-page-form="tenant-member-invite">
     <div class="field"><label for="member-invite-account">${escapeHtml(t(loc, "members.accountId"))}</label>
     <input id="member-invite-account" name="accountId" maxlength="200" required autocomplete="off"
       aria-describedby="member-invite-hint">

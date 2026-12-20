@@ -10,6 +10,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { createWiredApp } from "../../api/src/server/wiring.js";
+import { InMemoryIdentityRepository }
+  from "../../api/src/modules/identity/memory-repository.ts";
 import { createMobileApiClient } from "../src/api-client.js";
 import {
   TENANT_UNKNOWN, createTenantCache, createTenantDraft, loadLearning,
@@ -34,11 +36,15 @@ import {
 } from "../src/terms.js";
 import {
   MEMBERS_UNKNOWN, acceptMyTenantInvite, changeTenantMemberRole,
-  declineMyTenantInvite, inviteTenantMember, loadMyTenantInvites,
+  declineMyTenantInvite, inviteTenantMember,
+  inviteTenantMemberByIdentifier, loadMyTenantInvites,
   loadTenantMembers,
   presentMyInvite, removeTenantMember, revokeTenantInvite,
 } from "../src/tenant-members.js";
 import { checkSession } from "../src/session.js";
+import {
+  notificationsScreen, screenForRoute,
+} from "../src/screens.js";
 
 /** Minimal platform-jar stand-in: stores Set-Cookie, sends Cookie. */
 function cookieJarFetch() {
@@ -111,13 +117,15 @@ test("real API: register->login->tenant create/switch->notifications/learning->r
     assert.equal(session.status, "signedIn");
     assert.equal(session.tenantId, null);
 
-    // Tenant-less: loaders refuse locally (no 403 round trip needed),
-    // and the raw endpoints honestly 403 if called anyway.
+    // Tenant-less: learning refuses locally (zero network);
+    // notifications load the Wave 27 own inbox (invite items
+    // only, server-filtered) — honestly empty here, no 403.
     const cache = createTenantCache();
-    assert.equal((await loadNotifications(api, cache, null)).status, "no-tenant");
+    const ownInbox = await loadNotifications(api, cache, null);
+    assert.equal(ownInbox.status, "ready");
+    assert.deepEqual(ownInbox.items, []);
+    assert.equal(ownInbox.unreadCount, 0);
     assert.equal((await loadLearning(api, cache, null)).status, "no-tenant");
-    await assert.rejects(api.notificationsInbox(),
-      (err) => err.status === 403 && err.code === "TENANT_CONTEXT_REQUIRED");
 
     // Picker: empty list, no current tenant.
     let tenantState = await loadTenants(api, TENANT_UNKNOWN, session.tenantId);
@@ -579,13 +587,22 @@ test("real API: ops verifies/rejects another's destination + identity kill-switc
 });
 
 test("real API: tenant members invite/accept/decline/revoke/role/remove/leave", async () => {
-  const app = await createWiredApp({ loadModuleCode: false, rateLimit: false });
+  // Identity repo fixture: invite-by-email resolves only for a
+  // verified account and by handle only for an active one
+  // (identity resolveAccountIdForInvite), so the invitee's
+  // verification is flipped directly — standing in for the
+  // mailed-token flow, exactly as the server's Wave 26 test
+  // does. The stranger below stays unverified on purpose.
+  const identityRepo = new InMemoryIdentityRepository();
+  const app = await createWiredApp({ loadModuleCode: false,
+    rateLimit: false, identityDeps: { repo: identityRepo } });
   const { port } = await app.start(0);
   const base = `http://127.0.0.1:${port}`;
   try {
     const mk = () => createMobileApiClient({
       base, dev: true, fetchImpl: cookieJarFetch() });
     const ownerApi = mk(); const inviteeApi = mk();
+    const strangerApi = mk();
     const declinerApi = mk(); const revokeeApi = mk();
     const logins = {};
     for (const [api, handle] of [
@@ -822,6 +839,172 @@ test("real API: tenant members invite/accept/decline/revoke/role/remove/leave", 
       JSON.stringify(lastOwner.error));
     assert.equal(lastOwner.left, false);
     assert.deepEqual(lastOwner.state.members, owner.members);
+  } finally {
+    await app.close();
+  }
+});
+
+test("real API: invite by email/handle uniform + notification->my-invites path", async () => {
+  // Identity repo fixture: invite-by-email resolves only for a
+  // verified account and by handle only for an active one
+  // (identity resolveAccountIdForInvite), so the invitee's
+  // verification is flipped directly — standing in for the
+  // mailed-token flow, exactly as the server's Wave 26 test
+  // does. The stranger below stays unverified on purpose.
+  const identityRepo = new InMemoryIdentityRepository();
+  const app = await createWiredApp({ loadModuleCode: false,
+    rateLimit: false, identityDeps: { repo: identityRepo } });
+  const { port } = await app.start(0);
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const mk = () => createMobileApiClient({
+      base, dev: true, fetchImpl: cookieJarFetch() });
+    const ownerApi = mk(); const inviteeApi = mk();
+    const strangerApi = mk();
+    const logins = {};
+    for (const [api, handle] of [
+      [ownerApi, "ident_owner"], [inviteeApi, "ident_invitee"],
+      [strangerApi, "ident_stranger"],
+    ]) {
+      const reg = await submitRegistration(api, TERMS_UNKNOWN, {
+        email: `${handle}@example.com`, displayName: handle, handle,
+        password: PASSWORD, dateOfBirth: "2000-01-15",
+        termsAccepted: true, locale: "bn",
+      });
+      assert.equal(reg.error, null, JSON.stringify(reg.error));
+      logins[handle] = await api.login(
+        { email: `${handle}@example.com`, password: PASSWORD });
+    }
+    const ownerId = logins.ident_owner.accountId;
+    const inviteeId = logins.ident_invitee.accountId;
+    const inviteeAccount = await identityRepo
+      .findAccountByEmail("ident_invitee@example.com");
+    inviteeAccount.emailVerified = true;
+    inviteeAccount.status = "active";
+    await identityRepo.updateAccount(inviteeAccount);
+
+    const ownerTenants = await loadTenants(ownerApi, TENANT_UNKNOWN, null);
+    const created = await createTenantDraft(ownerApi, ownerTenants, {
+      slug: `mobile-ident-${Date.now().toString(36)}`, kind: "school",
+      displayName: "Mobile Ident School", locale: "bn",
+    });
+    assert.equal(created.error, null, JSON.stringify(created.error));
+    const tenantId = created.tenant.id;
+    const ownerCache = createTenantCache();
+    assert.equal((await switchTenant(
+      ownerApi, created.state, ownerCache, tenantId)).confirmed, true);
+    const loadOwner = (state, refresh = false) => loadTenantMembers(
+      ownerApi, state, ownerCache,
+      { tenantId, currentTenantId: tenantId, myRole: "owner",
+        myAccountId: ownerId, refresh });
+    let owner = (await loadOwner(MEMBERS_UNKNOWN)).state;
+    assert.deepEqual(owner.invites, []);
+
+    // Uniform answer for every target kind: existing account by
+    // email, same account by @handle (supersedes), an existing
+    // member (the owner), and a nonexistent identifier. The
+    // model outcome is byte-identical; no existence is claimed.
+    const outcomes = [];
+    for (const identifier of [
+      "ident_invitee@example.com", "@ident_invitee",
+      "ident_owner@example.com", "nobody-here@example.com",
+      "@no_such_handle",
+      // Unverified/inactive account: same uniform answer, and
+      // (asserted below) no invite actually reaches it.
+      "ident_stranger@example.com", "@ident_stranger",
+    ]) {
+      const sent = await inviteTenantMemberByIdentifier(
+        ownerApi, owner, ownerCache, { identifier, role: "member" });
+      assert.equal(sent.error, null,
+        `${identifier}: ${JSON.stringify(sent.error)}`);
+      outcomes.push([sent.result, sent.invite, sent.member,
+        sent.state.notice]);
+      assert.deepEqual(sent.state.invites, []); // no row invented
+      assert.equal(sent.state.invitesStale, true);
+      assert.equal(sent.state.members.length, 1); // nobody joined
+      owner = sent.state;
+    }
+    assert.ok(outcomes.every((o) => JSON.stringify(o)
+      === JSON.stringify(outcomes[0])));
+    assert.deepEqual(outcomes[0][0], { inviteSent: true });
+
+    // Server truth on re-read: exactly one pending invite (the
+    // invitee, superseded once); the nonexistent and
+    // already-member targets created nothing.
+    owner = (await loadOwner(owner, true)).state;
+    assert.equal(owner.invitesStale, false);
+    assert.equal(owner.invites.length, 1);
+    assert.equal(owner.invites[0].accountId, inviteeId);
+    assert.equal(owner.invites[0].status, "pending");
+    assert.equal(owner.members.length, 1);
+
+    assert.deepEqual((await loadMyTenantInvites(
+      strangerApi, MEMBERS_UNKNOWN)).state.myInvites, []);
+
+    // Notification -> my-invites path as the invitee: no tenant
+    // context, yet the own inbox carries the tenant_invite item
+    // (in-app only) and tapping it routes to my-invites.
+    assert.equal((await inviteeApi.me()).tenantId, null);
+    const ownInbox = await loadNotifications(
+      inviteeApi, createTenantCache(), null);
+    assert.equal(ownInbox.status, "ready");
+    assert.equal(ownInbox.items.length, 1);
+    assert.equal(ownInbox.items[0].templateId, "tenant_invite");
+    assert.match(ownInbox.items[0].subject, /Mobile Ident School/);
+    assert.equal(ownInbox.unreadCount, 1);
+    // The unverified stranger got no notification either.
+    assert.deepEqual((await loadNotifications(
+      strangerApi, createTenantCache(), null)).items, []);
+    const inbox = notificationsScreen({ locale: "bn",
+      session: { status: "signedIn", accountId: inviteeId },
+      tenantId: null, result: ownInbox });
+    assert.equal(inbox.state, "ready");
+    assert.deepEqual(inbox.items[0].actionRoute,
+      { name: "my-invites", params: {} });
+    assert.deepEqual(inbox.myInvitesAction.route,
+      { name: "my-invites", params: {} });
+    const { screen, redirectedFrom } = screenForRoute(
+      inbox.myInvitesAction.route,
+      { locale: "bn",
+        session: { status: "signedIn", accountId: inviteeId },
+        membersState: MEMBERS_UNKNOWN });
+    assert.equal(redirectedFrom, null);
+    assert.equal(screen.focusSection, "my-invites");
+    assert.equal(screen.myInvite.emptyLabel, null); // not yet loaded
+
+    const myList = await loadMyTenantInvites(inviteeApi, MEMBERS_UNKNOWN);
+    assert.equal(myList.error, null, JSON.stringify(myList.error));
+    assert.equal(myList.state.myInvites.length, 1);
+    assert.equal(myList.state.myInvites[0].id, owner.invites[0].id);
+    assert.equal(myList.state.myInvites[0].tenantName,
+      "Mobile Ident School");
+    const accepted = await acceptMyTenantInvite(inviteeApi,
+      myList.state, myList.state.myInvites[0].id);
+    assert.equal(accepted.error, null, JSON.stringify(accepted.error));
+    assert.deepEqual(accepted.result,
+      { accountId: inviteeId, role: "member", tenantId });
+    assert.deepEqual(accepted.state.myInvites, []);
+    // Marking the invite notification read works tenant-less too.
+    const read = await inviteeApi.notificationsMarkRead(
+      ownInbox.items[0].notificationId);
+    assert.equal(read.unreadCount, 0);
+
+    // Actor-side refusal is NOT uniform-hidden: a plain member
+    // inviting by identifier gets the server's 403 verbatim.
+    const inviteeTenants = await loadTenants(
+      inviteeApi, TENANT_UNKNOWN, null);
+    const inviteeCache = createTenantCache();
+    assert.equal((await switchTenant(inviteeApi, inviteeTenants,
+      inviteeCache, tenantId)).confirmed, true);
+    const refused = await inviteTenantMemberByIdentifier(inviteeApi,
+      { ...MEMBERS_UNKNOWN, phase: "forbidden", tenantId,
+        myAccountId: inviteeId, myRole: "member" },
+      inviteeCache,
+      { identifier: "ident_owner@example.com", role: "viewer" });
+    assert.equal(refused.error?.status, 403,
+      JSON.stringify(refused.error));
+    assert.equal(refused.error?.code, "PERMISSION_DENIED");
+    assert.equal(refused.state.notice, null);
   } finally {
     await app.close();
   }

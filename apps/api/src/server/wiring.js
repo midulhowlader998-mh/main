@@ -563,6 +563,66 @@ export async function createWiredApp({
       : {}),
     ...identityDeps,
   });
+  // Wave 27: invite -> in-app notification. The notifications
+  // service is built later by registerCommsModules, so the hook
+  // closes over a holder filled before createWiredApp returns (no
+  // request is served before then). A caller-injected
+  // tenantDeps.onInviteCreated wins over this wiring, like
+  // resolveInviteTarget below.
+  const inviteNotifier = { notifications: null };
+  const INVITE_ROLE_LABELS = {
+    bn: { owner: "মালিক", admin: "অ্যাডমিন", manager: "ম্যানেজার",
+      member: "সদস্য", viewer: "দর্শক" },
+    en: { owner: "owner", admin: "admin", manager: "manager",
+      member: "member", viewer: "viewer" },
+  };
+  const notifyTenantInvite = async ({ invite, tenant: invitedTenant,
+    previousLiveInvite }) => {
+    const notifications = inviteNotifier.notifications;
+    if (!notifications) return;
+    // Duplicate invite (same live pending invite, same role):
+    // superseding it must not notify twice. A role change, or a
+    // re-invite after decline/revoke/expiry, notifies again.
+    if (previousLiveInvite && previousLiveInvite.role === invite.role) return;
+    try {
+      // in_app ONLY: no email/SMS/push is queued and none is
+      // claimed, even when a mail provider is configured. Stored
+      // under the inviting tenant (RLS/hydrate context); the
+      // invitee reads it through the own-invite inbox exception
+      // (notifications service listOwnInbox) before joining.
+      // senderId stays null (system enqueue). The dedupe key is
+      // per-invite: duplicate-invite suppression is the
+      // previousLiveInvite guard above, and a re-invite after
+      // decline/revoke/expiry (new invite id) must notify again
+      // even inside the dedupe window.
+      await notifications.enqueue({
+        tenantId: invitedTenant.id,
+        userId: invite.accountId,
+        templateId: "tenant_invite",
+        vars: {
+          tenantName: invitedTenant.displayName,
+          tenantSlug: invitedTenant.slug,
+          role: INVITE_ROLE_LABELS[invitedTenant.locale]?.[invite.role]
+            ?? invite.role,
+        },
+        channels: ["in_app"],
+        locale: invitedTenant.locale,
+        dedupeKey: `tenant-invite:${invite.id}`,
+      });
+      // One real processing step so in-app delivery (or an honest
+      // queued/suppressed state under quiet hours / opt-out) is
+      // settled before the invite request answers.
+      await notifications.processQueue({ limit: 100 });
+    } catch (err) {
+      // The invite record already exists and is discoverable via
+      // GET /tenants/my-invites; a notification failure must not
+      // fail the invite request or pretend the invite did not
+      // happen. Log loudly — never claim a notification was sent.
+      logger?.error?.(
+        `tenant invite notification failed (tenant ${invitedTenant.id}, ` +
+        `invite ${invite.id})`, err);
+    }
+  };
   const tenant = new TenantService({
     repo: new InMemoryTenantRepository(),
     // Wave 26: invite-by-email/handle resolution. Host-only; the
@@ -572,6 +632,7 @@ export async function createWiredApp({
     // the (possibly PG-backed) identity service exists.
     resolveInviteTarget: ({ kind, value }) =>
       identity.resolveAccountIdForInvite(kind, value),
+    onInviteCreated: notifyTenantInvite,
     ...(now ? { now } : {}),
     ...tenantDeps,
   });
@@ -992,6 +1053,10 @@ export async function createWiredApp({
   const comms = registerCommsModules(app, {
     tenant, rbac, now, communityDeps, chatDeps, supportDeps, notificationsDeps,
   });
+  // Wave 27: from here on, tenant invites notify in-app (see
+  // notifyTenantInvite above). In PG mode this is the hydrated
+  // write-through service, so the notification persists too.
+  inviteNotifier.notifications = comms.notifications;
   // Wave 19: notifications email channel from the same provider,
   // unless the caller already supplied one (deps or injected
   // service). Deliveries that landed in no_provider before a

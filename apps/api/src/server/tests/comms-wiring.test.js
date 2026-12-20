@@ -477,8 +477,12 @@ test("notifications: honest in-app delivery, preferences, opt-out, gates", async
     await addMember(owner, tenant, member, "member");
     await addMember(owner, tenant, viewer, "viewer");
 
-    assert.deepEqual((await member.client.get("/api/v1/notifications/inbox")).data,
-      { items: [], unreadCount: 0 });
+    // Wave 27: joining via invite left each member exactly one
+    // tenant_invite notification, unread in their inbox.
+    const memberInbox0 = (await member.client.get("/api/v1/notifications/inbox")).data;
+    assert.equal(memberInbox0.items.length, 1);
+    assert.equal(memberInbox0.items[0].templateId, "tenant_invite");
+    assert.equal(memberInbox0.unreadCount, 1);
     // Plain members cannot enqueue; manager+ (tenant.content.moderate) can.
     assert.equal((await member.client.post("/api/v1/notifications", {
       userId: member.accountId, templateId: "welcome", vars: { name: "Member" },
@@ -513,14 +517,16 @@ test("notifications: honest in-app delivery, preferences, opt-out, gates", async
     assert.equal(replay.data.duplicate, true);
 
     const inbox = await member.client.get("/api/v1/notifications/inbox");
-    assert.equal(inbox.data.unreadCount, 1);
+    assert.equal(inbox.data.unreadCount, 2, "welcome + tenant_invite");
     assert.equal(inbox.data.items[0].notificationId, notificationId);
-    assert.deepEqual((await viewer.client.get("/api/v1/notifications/inbox")).data,
-      { items: [], unreadCount: 0 }, "inbox is per-user");
+    const viewerInbox = (await viewer.client.get("/api/v1/notifications/inbox")).data;
+    assert.equal(viewerInbox.items.length, 1, "inbox is per-user");
+    assert.equal(viewerInbox.items[0].templateId, "tenant_invite");
+    assert.equal(viewerInbox.unreadCount, 1);
     const read = await member.client.post(
       `/api/v1/notifications/inbox/${notificationId}/read`, {});
     assert.equal(read.status, 200);
-    assert.equal(read.data.unreadCount, 0);
+    assert.equal(read.data.unreadCount, 1, "tenant_invite still unread");
     assert.equal((await viewer.client.post(
       `/api/v1/notifications/inbox/${notificationId}/read`, {})).status, 404);
 
@@ -540,7 +546,7 @@ test("notifications: honest in-app delivery, preferences, opt-out, gates", async
     assert.equal(suppressed.data.deliveries[0].status, "suppressed",
       "opt-out honoured; security claim in body changes nothing");
     assert.equal((await member.client.get("/api/v1/notifications/inbox"))
-      .data.unreadCount, 0);
+      .data.unreadCount, 1, "suppressed welcome adds nothing");
 
     // Future-scheduled stays honestly queued, then cancels.
     const scheduled = await owner.client.post("/api/v1/notifications", {
@@ -548,8 +554,10 @@ test("notifications: honest in-app delivery, preferences, opt-out, gates", async
       scheduledFor: new Date(Date.now() + 3600_000).toISOString(),
     });
     assert.equal(scheduled.data.deliveries[0].status, "queued");
-    assert.deepEqual((await viewer.client.get("/api/v1/notifications/inbox")).data,
-      { items: [], unreadCount: 0 });
+    const viewerInbox2 = (await viewer.client.get("/api/v1/notifications/inbox")).data;
+    assert.equal(viewerInbox2.items.length, 1,
+      "scheduled welcome not in inbox; only tenant_invite");
+    assert.equal(viewerInbox2.unreadCount, 1);
     assert.equal((await owner.client.post(
       `/api/v1/notifications/${scheduled.data.notification.id}/cancel`, {})).status, 200);
 

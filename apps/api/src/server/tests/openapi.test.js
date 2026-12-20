@@ -238,7 +238,7 @@ test("drift: committed docs/api/parts match the wired route table", async () => 
   assert.ok(doc.tags.length >= 40, `expected >=40 module tags, got ${doc.tags.length}`);
 });
 
-test("core overrides: 197 documented operations with real fields, rest envelope-only", async () => {
+test("core overrides: 269 documented operations with real fields, rest envelope-only", async () => {
   const app = await createWiredApp({ rateLimit: { enabled: false } });
   let doc;
   try {
@@ -251,13 +251,15 @@ test("core overrides: 197 documented operations with real fields, rest envelope-
     for (const [method, op] of Object.entries(item)) ops.push([method.toUpperCase(), path, op]);
   }
   const documented = ops.filter(([, , op]) => op["x-schema-status"] === "documented");
-  assert.equal(documented.length, 197,
+  assert.equal(documented.length, 269,
     "auth 9 + tenant 2 + wallet destinations 5 + wallet 10 + billing 6 + " +
     "payments 4 + institution 2 + exam 2 + fees 9 + community 12 + " +
     "chat 10 + support 10 + notifications 9 + learning 11 + courses 11 + " +
     "books 11 + shop 12 + freelance 12 + creator 13 + portfolio 12 + " +
-    "jobs 12 + booking 13");
-  assert.equal(Object.keys(CORE_SCHEMA_OVERRIDES).length, 197);
+    "jobs 12 + booking 13 + site-builder 16 + miniapps 14 + " +
+    "developer 15 + search 8 + reputation 14 + tenant invites 2 + " +
+    "terms versions 3");
+  assert.equal(Object.keys(CORE_SCHEMA_OVERRIDES).length, 269);
   for (const [, , op] of ops) {
     if (op["x-schema-status"] !== "documented") {
       assert.equal(op["x-schema-status"], "envelope-only");
@@ -651,6 +653,59 @@ test("core overrides: 197 documented operations with real fields, rest envelope-
   assert.match(cancelBooking.requestBody.description, /stays pending/,
     "cancelled refund is pending, never claimed paid");
 
+  // Wave 27 platform batch: honest defaults are in the schema.
+  const domainVerify =
+    doc.paths["/api/v1/site-builder/sites/{id}/domain/verify"].post;
+  assert.ok("503" in domainVerify.responses,
+    "unconfigured DNS checker is documented, not hidden");
+  assert.match(domainVerify.requestBody.description, /pending_dns/);
+  const siteCreate = doc.paths["/api/v1/site-builder/sites"].post;
+  assert.deepEqual(
+    siteCreate.requestBody.content["application/json"].schema.required,
+    ["slug", "name", "templateKind"]);
+  assert.match(
+    siteCreate.requestBody.content["application/json"].schema
+      .properties.locale.description, /stored exactly as sent/,
+    "site locale non-validation is documented, not hidden");
+  const miniCreate = doc.paths["/api/v1/miniapps/apps"].post;
+  assert.ok("filesystem" in
+    miniCreate.requestBody.content["application/json"].schema.properties,
+    "sandbox-banned manifest fields are documented as rejected");
+  const upgrade =
+    doc.paths["/api/v1/miniapps/installs/{slug}/upgrade"].post;
+  assert.ok("422" in upgrade.responses,
+    "scope-consent refusal is documented");
+  const apiKeyCreate = doc.paths["/api/v1/developer/api-keys"].post;
+  assert.match(apiKeyCreate.requestBody.description,
+    /NOT an auth path/,
+    "api keys not being an auth path is documented, not hidden");
+  const searchDocs = doc.paths["/api/v1/search/documents"].post;
+  assert.deepEqual(
+    searchDocs.requestBody.content["application/json"].schema.required,
+    ["id", "title", "type"]);
+  assert.match(searchDocs.requestBody.description,
+    /reputation derived/,
+    "server-derived search reputation is documented");
+  const credential = doc.paths["/api/v1/reputation/me/credential"].post;
+  assert.ok("503" in credential.responses && "422" in credential.responses,
+    "unconfigured credential secret + consent gate documented");
+  const invite =
+    doc.paths["/api/v1/tenants/{id}/members/invite"].post;
+  assert.ok("202" in invite.responses && !("201" in invite.responses),
+    "invite-by-identifier is the uniform 202");
+  assert.equal(
+    invite.responses["202"].content["application/json"].schema
+      .properties.data.properties.inviteSent.const, true);
+  const myInvites = doc.paths["/api/v1/tenants/my-invites"].get;
+  assert.equal(myInvites["x-schema-status"], "documented");
+  const termsCreate = doc.paths["/api/v1/identity/terms/versions"].post;
+  assert.deepEqual(
+    termsCreate.requestBody.content["application/json"].schema.required,
+    ["version", "contentRef", "contentHash"],
+    "terms admin registration is real-versions-only");
+  assert.ok("422" in termsCreate.responses &&
+    "409" in termsCreate.responses);
+
   assert.deepEqual(validateOpenApiDocument(doc), []);
 });
 
@@ -832,7 +887,7 @@ test("live wired openapi.json serves the same CORE overrides as docs/api", async
     const documented = Object.values(live.paths)
       .flatMap((item) => Object.values(item))
       .filter((op) => op["x-schema-status"] === "documented");
-    assert.equal(documented.length, 197);
+    assert.equal(documented.length, 269);
     const payout = live.paths["/api/v1/wallet/payouts"].post;
     assert.equal(payout["x-schema-status"], "documented");
     assert.deepEqual(

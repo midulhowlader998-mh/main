@@ -14,7 +14,7 @@
  */
 import { normalizeLocale, languageToggle, t } from "./i18n.js";
 import { MODULES, moduleBody, moduleBySlug, moduleState, moduleTitle } from "./modules.js";
-import { TABS, guardRoute } from "./navigation.js";
+import { TABS, guardRoute, routeForNotification } from "./navigation.js";
 import { errorText, TENANT_KINDS, TENANT_ROLES } from "./api-client.js";
 import {
   MEMBERS_UNKNOWN, TENANT_ROLE_RANK, canManageMembers,
@@ -256,13 +256,27 @@ export function notificationsScreen({ locale, session, result, tenantId }) {
     header: header(loc),
     tabs: tabBar(loc, "notifications", session?.status),
     title: t(loc, "notifications.title"),
+    // Wave 27 notification -> my-invites path: an invite arrives
+    // as a tenant_invite inbox item (readable tenant-less via
+    // the server's own-inbox) and tapping it routes to
+    // my-invites, where accept/decline run against the server
+    // list. This standing entry also stands in EVERY state
+    // below — tenant-less, empty, error — for invites whose
+    // notification was suppressed/queued or already read. It
+    // claims no invite exists; the list itself is the server's.
+    myInvitesLead: t(loc, "notifications.myInvitesLead"),
+    myInvitesAction: { label: t(loc, "notifications.myInvitesAction"),
+      route: { name: "my-invites", params: {} } },
   };
-  if (tenantId === null || result?.status === "no-tenant") {
+  if (result?.status === "no-tenant") {
     return { ...base, ...noTenantState(loc) };
   }
   if (result?.status === "ready" && Array.isArray(result.items)) {
     return { ...base, state: result.items.length === 0 ? "empty" : "ready",
-      items: result.items,
+      // Rows verbatim, plus the tap route navigation.js allows
+      // for that row's templateId (null = no destination claimed).
+      items: result.items.map((item) => (
+        { ...item, actionRoute: routeForNotification(item) })),
       emptyLabel: result.items.length === 0 ? t(loc, "notifications.empty") : null,
       error: null };
   }
@@ -355,6 +369,8 @@ export function screenForRoute(route, context) {
     "profile": profileScreen, "settings": settingsScreen, "not-found": notFoundScreen,
     "tenants": tenantPickerScreen, "tenant-create": tenantCreateScreen,
     "tenant-members": tenantMembersScreen,
+    "my-invites": (ctx) => tenantMembersScreen(
+      { ...ctx, focusSection: "my-invites" }),
     "learning": learningScreen, "security": securityScreen,
     "payout-destinations": payoutDestinationsScreen,
     "terms": termsScreen, "login-mfa": loginMfaScreen,
@@ -507,7 +523,7 @@ export function tenantCreateScreen({
  * work from each row, and a handed-in inviteId remains a fallback
  * about which nothing is claimed until accept/decline answers. */
 export function tenantMembersScreen({
-  locale, session, membersState, fieldErrors = {},
+  locale, session, membersState, fieldErrors = {}, focusSection = null,
 }) {
   const loc = normalizeLocale(locale);
   const state = membersState ?? MEMBERS_UNKNOWN;
@@ -604,7 +620,9 @@ export function tenantMembersScreen({
   return {
     name: "tenant-members",
     header: header(loc),
-    tabs: tabBar(loc, "profile", session?.status),
+    tabs: tabBar(loc, focusSection === "my-invites"
+      ? "notifications" : "profile", session?.status),
+    focusSection,
     title: t(loc, "member.title"),
     lead: t(loc, "member.lead"),
     state: state.phase,
@@ -633,6 +651,22 @@ export function tenantMembersScreen({
       && inviteItems.length === 0 ? t(loc, "member.invitesEmpty") : null,
     invitesError: state.invitesError
       ? errorText(loc, state.invitesError) : null,
+    invitesStaleHint: manage && state.invitesStale
+      ? t(loc, "member.invitesStaleHint") : null,
+    // Wave 27: email/handle invite. The lead states the uniform
+    // answer plainly — existence is never revealed here.
+    inviteByIdentifierForm: manage && state.members !== null ? {
+      title: t(loc, "member.inviteByIdentifierTitle"),
+      lead: t(loc, "member.inviteByIdentifierLead"),
+      fields: [
+        { name: "identifier", label: t(loc, "field.identifier"),
+          kind: "text", value: "", error: fieldError("identifier") },
+        { name: "role", label: t(loc, "field.memberRole"),
+          kind: "select", value: "", error: fieldError("role") },
+      ],
+      roleOptions: grantableRoles,
+      submit: { label: t(loc, "member.inviteByIdentifierSubmit"), busy },
+    } : null,
     inviteForm: manage && state.members !== null ? {
       title: t(loc, "member.inviteTitle"),
       lead: t(loc, "member.inviteLead"),

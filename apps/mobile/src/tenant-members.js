@@ -1,5 +1,6 @@
 /** Tenant member management state + flows (Wave 25 Dev5;
- * Wave 26 my-invites list).
+ * Wave 26 my-invites list; Wave 27 invite by email/handle +
+ * notification -> my-invites path).
  *
  * Honesty rules baked into the state machine:
  *  - Members/invites are only ever the server's rows, verbatim:
@@ -38,12 +39,36 @@
  *    until accept answers with them. Accepting does NOT switch
  *    tenant context — entering the tenant stays the separate
  *    me-confirmed switch flow.
+ *  - Invite by email/handle (Wave 27): the server answer is
+ *    uniform ({ inviteSent: true }) whether the identifier
+ *    matches an account, an existing member, or nobody, and no
+ *    id returns. This model therefore adds NO invite row and
+ *    claims NO existence: it shows the uniform notice only and
+ *    marks the loaded invite list stale (a real invite may now
+ *    exist that the list does not show; a refresh re-reads the
+ *    server's list, which is the manage role's own view).
+ *    Actor-side refusals (permission/rank/suspended/rate limit)
+ *    are verbatim. The identifier itself is never stored in
+ *    state — it leaves in the request body only.
+ *  - Notification -> my-invites (Wave 27): creating an invite
+ *    enqueues a tenant_invite in-app notification (server
+ *    wiring; in-app only, no mail/SMS/push claimed), readable
+ *    by the invitee tenant-less through the own-inbox.
+ *    tenant.loadNotifications therefore fetches tenant-less,
+ *    navigation.routeForNotification maps a tenant_invite item
+ *    to route "my-invites" (deep link main://my-invites,
+ *    auth-guarded), which opens this screen focused on the
+ *    my-invites section; the notifications screen also carries
+ *    a standing my-invites entry for suppressed/read notices.
+ *    The notification proves nothing by itself — accept/decline
+ *    still run against the server list.
  *  - Removing yourself is leaving: on the server's { removed }
  *    the model drops the tenant cache and clears the rows,
  *    because the server unbinds the session context too.
  */
 import {
-  ApiError, TENANT_ROLES, validateTenantInvite, validateTenantInviteId,
+  ApiError, TENANT_ROLES, validateTenantInvite,
+  validateTenantInviteByIdentifier, validateTenantInviteId,
 } from "./api-client.js";
 
 /** Role rank, mirroring tenant types.ts ROLE_RANK. Used only to
@@ -71,6 +96,7 @@ export const MEMBERS_UNKNOWN = Object.freeze({
   members: null, // server rows, null = not loaded (never a fake [])
   invites: null, // pending invites (manage roles), null = not loaded/none offered
   invitesError: null, // invite-list refusal; member list still stands
+  invitesStale: false, // an identifier invite may exist unlisted
   // My invites (account-scoped): null = not loaded (never a fake
   // []), rows are the server's MyTenantInviteView verbatim.
   myInvites: null,
@@ -112,6 +138,7 @@ export function membersReducer(state, event) {
     case "list-ok":
       return { ...state, phase: "ready", members: event.members,
         invites: event.invites ?? state.invites,
+        invitesStale: event.invites ? false : state.invitesStale,
         invitesError: event.invitesError ?? null, error: null };
     case "forbidden":
       // The server refused the list itself: no rows are claimed.
@@ -150,6 +177,15 @@ export function membersReducer(state, event) {
         invites: [...rest, event.invite],
         notice: "member.inviteSentNotice", error: null, fieldErrors: {} };
     }
+    case "invite-by-identifier-sent":
+      // Uniform answer: no row is added, no existence claimed,
+      // members untouched. The loaded invite list may now be
+      // missing a real row, so it is marked stale until re-read.
+      return { ...state,
+        phase: state.members !== null ? "ready" : state.phase,
+        invitesStale: state.invites !== null,
+        notice: "member.inviteByIdentifierNotice",
+        error: null, fieldErrors: {} };
     case "invite-removed":
       return { ...state,
         phase: state.members !== null ? "ready" : "unknown",
@@ -317,6 +353,25 @@ export function inviteTenantMember(api, state, cache, input) {
     () => api.inviteTenantMember(state.tenantId, values),
     (invite) => ({ type: "invite-upserted", invite }),
     (invite) => ({ invite, member: null, result: invite }));
+}
+
+/** Invite by exact email/handle (Wave 27). Success is the
+ * server's uniform { inviteSent: true } — identical for an
+ * existing account, an existing member and a nonexistent
+ * identifier — so the result carries no invite, no accountId
+ * and no existence claim, only the uniform notice. Invalid
+ * shape is a local field error with zero network calls; the
+ * identifier is sent normalized (trim/lowercase/@handle) and
+ * is never kept in state. */
+export function inviteTenantMemberByIdentifier(api, state, cache, input) {
+  const { values, errors } = validateTenantInviteByIdentifier(input);
+  if (Object.keys(errors).length) {
+    return Promise.resolve(localRefusal(state, errors));
+  }
+  return runWrite(api, state, cache,
+    () => api.inviteTenantMemberByIdentifier(state.tenantId, values),
+    () => ({ type: "invite-by-identifier-sent" }),
+    (result) => ({ invite: null, member: null, result }));
 }
 
 /** Revoke a pending invite (manage roles; server gates). */

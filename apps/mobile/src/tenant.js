@@ -171,11 +171,16 @@ export async function submitTenantReview(api, state, tenantId) {
   }
 }
 
-/* ---- Tenant-scoped loaders (notifications / learning) ----
- * No tenant context -> { status: "no-tenant" } with ZERO network
- * calls (the server would only 403; the screen points at the
- * picker instead). With context, real API data, cached per tenant
- * until a switch drops the cache. Errors are the server's own. */
+/* ---- Loaders (notifications / learning) ----
+ * Learning is tenant-scoped: no context -> { status:
+ * "no-tenant" } with ZERO network calls. Notifications changed
+ * in Wave 27: the server's own-inbox also carries tenant-invite
+ * notifications addressed to the caller, readable with no (or
+ * any) tenant context, so a tenant-less load fetches the real
+ * inbox — invite items only, server-filtered — and is NOT
+ * tenant-cached (it is account-scoped, like my-invites). With
+ * context, real API data cached per tenant until a switch
+ * drops the cache. Errors are the server's own. */
 
 async function loadScoped(cache, tenantId, key, fetchFn) {
   if (!tenantId) return { status: "no-tenant", items: [] };
@@ -193,7 +198,17 @@ async function loadScoped(cache, tenantId, key, fetchFn) {
   }
 }
 
-export function loadNotifications(api, cache, tenantId) {
+export async function loadNotifications(api, cache, tenantId) {
+  if (!tenantId) {
+    try {
+      const data = await api.notificationsInbox();
+      return { status: "ready", items: data.items,
+        ...(typeof data.unreadCount === "number"
+          ? { unreadCount: data.unreadCount } : {}) };
+    } catch (error) {
+      return { status: "error", items: [], error };
+    }
+  }
   return loadScoped(cache, tenantId, "notifications",
     () => api.notificationsInbox());
 }

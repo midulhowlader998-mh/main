@@ -1,4 +1,4 @@
-# MAIN Mobile (Wave 20 Dev2, Wave 22 Dev3, Wave 23 Dev5, Wave 24 Dev5, Wave 25 Dev5, Wave 26 Dev5) — code only, no APK
+# MAIN Mobile (Wave 20 Dev2, Wave 22 Dev3, Wave 23 Dev5, Wave 24 Dev5, Wave 25 Dev5, Wave 26 Dev5, Wave 27 Dev5) — code only, no APK
 
 Mobile app **code structure** for the MAIN platform. This folder contains
 **no APK, AAB or IPA**, no `android/`/`ios/` native projects, no signing
@@ -20,7 +20,7 @@ apps/mobile/
     navigation.js       5 tabs, routes, auth guard, deep-link allowlist
     session.js          session state reducer (+ server tenantId) + preference allowlist
     tenant.js           tenant picker state/flows, switch confirmation, scoped cache/loaders
-    tenant-members.js   tenant member/invite + my-invites state/flows (Wave 25/26)
+    tenant-members.js   tenant member/invite + my-invites state/flows (Wave 25/26/27)
     security.js         step-up/MFA state/flows (secret + backup codes shown once)
                         + MFA login challenge flow (SEC-35)
     payout.js           payout destination state/flows (SEC-03, step-up prompt)
@@ -62,7 +62,8 @@ Root `npm test` already covers this folder (`apps/**/*.test.js`).
   logout, recovery (+consume), `/health/modules` (paginated),
   notifications inbox/mark-read, learning courses/my-enrollments,
   tenants (list/create-draft/context-switch/submit-review),
-  tenant members (list/invite/pending-invites/my-invites/accept/
+  tenant members (list/invite by accountId + by email/handle/
+  pending-invites/my-invites/accept/
   decline/revoke/role-change/remove incl. self-leave),
   step-up/MFA (status/enroll/confirm/disable/backup-codes),
   payout destinations (list/register/verify/reject/disable) +
@@ -270,9 +271,8 @@ cd apps/mobile && npm test   # Node >= 22.18, no install needed
   and still offers decline (the server refuses accept there,
   decline works). A handed-in inviteId (notification/link/manual)
   remains a fallback. Accepting still does not switch tenant
-  context. Invite *sending* here is still by accountId; the
-  server's invite-by-identifier endpoint is not wired in mobile
-  yet.
+  context. Invite *sending* by accountId remained the only
+  mobile path until Wave 27 below.
 - Terms state now carries the server's `consentKind`,
   `acceptedConsentKind`, `acceptedPlaceholder`,
   `hasAcceptedCurrent` and `requiresReconsent` verbatim
@@ -295,3 +295,58 @@ cd apps/mobile && npm test   # Node >= 22.18, no install needed
   answers carry `placeholder-consent` + `requiresReconsent:false`
   after acceptance. That proves the client contract, not device
   behaviour.
+
+## Invite by email/handle + notification path (Wave 27)
+
+- `POST /api/v1/tenants/:id/members/invite` is wired end to
+  end (`api.inviteTenantMemberByIdentifier`,
+  `tenant-members.inviteTenantMemberByIdentifier`, identifier
+  form on the members screen next to the accountId form). The
+  server answer is **uniform** — `202 { inviteSent: true }`
+  for an existing account, an existing member, a nonexistent
+  identifier and an ineligible one alike, with no account or
+  invite id — and the client treats any other shape (including
+  an answer carrying an id or a found flag) as `bad_response`.
+  The model adds no invite row and claims no existence: it
+  shows the uniform notice ("if an eligible account exists…")
+  and marks the loaded invite list stale until re-read.
+  Normalization mirrors the server (trim, lowercase, `@handle`
+  drops the `@`); shape validation is the server's only (1–254
+  chars, no whitespace/control) so no local rule becomes an
+  existence signal. The identifier is never stored in state.
+  Actor-side refusals (permission, rank, suspended, rate
+  limit, kill switch) surface verbatim. Server eligibility,
+  stated plainly: email resolves only for a **verified**
+  account, handle only for an **active** one — an unverified
+  invitee silently receives nothing, which is exactly why the
+  notice says "eligible".
+- Notification → my-invites path: creating an invite enqueues
+  a `tenant_invite` **in-app** notification server-side (no
+  mail/SMS/push claimed), readable by the invitee tenant-less
+  through the own-inbox exception. `loadNotifications` therefore
+  fetches tenant-less (account-scoped, never tenant-cached;
+  learning stays a zero-network no-tenant state), tapping a
+  `tenant_invite` item routes via
+  `navigation.routeForNotification` to route `my-invites`
+  (auth-guarded, deep link `main://my-invites`), which opens
+  the members screen focused on the my-invites section under
+  the notifications tab. The notifications screen also carries
+  a standing "See my invites" entry in every state for invites
+  whose notification was suppressed/queued or already read.
+  The notification proves nothing alone — accept/decline run
+  against the server my-invites list.
+- `tests/real-api-e2e.test.js` proves it against the real
+  wired server: seven identifier targets (existing by email,
+  same by `@handle`, already-member, nonexistent email/handle,
+  unverified email/handle) answer byte-identically through the
+  model; server truth on re-read is exactly one pending invite;
+  the unverified stranger's my-invites is empty; the invitee
+  walks notifications (tenant-less) → my-invites route → list →
+  accept; a plain member's identifier invite is the server's
+  403 verbatim; the invitee's tenant-less own inbox carries
+  exactly one `tenant_invite` item routing to my-invites, the
+  stranger's is empty, and mark-read works tenant-less. The
+  invitee's email verification is flipped in
+  the identity repo fixture, standing in for the mailed-token
+  flow (as the server's own Wave 26 test does) — that proves
+  the client contract, not mail delivery or device behaviour.

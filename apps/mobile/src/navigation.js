@@ -35,6 +35,11 @@ export const ROUTES = Object.freeze({
   "tenants": Object.freeze({ authRequired: true, tab: "profile" }),
   "tenant-create": Object.freeze({ authRequired: true, tab: "profile" }),
   "tenant-members": Object.freeze({ authRequired: true, tab: "profile" }),
+  // Wave 27: notification -> my-invites path. Same screen as
+  // tenant-members, focused on the my-invites section; owned by
+  // the notifications tab because that is where the entry lives.
+  // Account-scoped: no tenant context is needed to open it.
+  "my-invites": Object.freeze({ authRequired: true, tab: "notifications" }),
   "learning": Object.freeze({ authRequired: true, tab: "systems" }),
   "security": Object.freeze({ authRequired: true, tab: "profile" }),
   "payout-destinations": Object.freeze({ authRequired: true, tab: "profile" }),
@@ -120,4 +125,22 @@ export function buildDeepLink(route) {
   const normalized = normalizeRoute(route);
   if (normalized.name === "module") return `${APP_SCHEME}://module/${normalized.params.slug}`;
   return `${APP_SCHEME}://${normalized.name}`;
+}
+
+/** Route for tapping one inbox item (Wave 27). Only an item
+ * whose server templateId names an invite maps anywhere — to
+ * the my-invites route, where accept/decline run against the
+ * server list (the notification itself carries no invite id
+ * and proves nothing). Every other item maps to null: no
+ * destination is invented for it. The server's Wave 27
+ * tenant_invite template is exactly such an item; the
+ * notifications screen's standing my-invites entry covers
+ * invites whose notification was suppressed or already read. */
+export function routeForNotification(item) {
+  const templateId = typeof item?.templateId === "string"
+    ? item.templateId : "";
+  if (/(^|_)invite(_|$)/.test(templateId)) {
+    return { name: "my-invites", params: {} };
+  }
+  return null;
 }

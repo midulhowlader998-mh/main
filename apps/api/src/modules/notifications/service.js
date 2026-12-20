@@ -410,6 +410,58 @@ export class NotificationService {
     return structuredClone(delivery);
   }
 
+  // ---- own inbox incl. tenant invites (Wave 27) -------------------------
+  // A tenant-invite notification is stored under the INVITING tenant
+  // (correct tenant context for RLS/hydrate), but the invitee is not
+  // a member of that tenant yet, so the tenant-bound inbox above can
+  // never show it before acceptance — exactly when it matters. The
+  // narrow exception: a delivered in_app notification addressed to
+  // the caller with templateId "tenant_invite" is readable by that
+  // caller from any (or no) tenant context. Nothing else crosses:
+  // other templates stay bound-tenant-only, and another user's
+  // invite notification is indistinguishable from missing. The
+  // template is system-only (HTTP enqueue refuses it), so a tenant
+  // manager cannot forge a cross-tenant invite notification.
+  #ownVisible(delivery, userId, tenantId) {
+    if (delivery.channel !== "in_app" || delivery.userId !== userId
+        || delivery.status !== "delivered") return false;
+    if (tenantId && delivery.tenantId === tenantId) return true;
+    return this.store.notifications.get(delivery.notificationId)
+      ?.templateId === "tenant_invite";
+  }
+  listOwnInbox(userId, { tenantId = null, unreadOnly = false, limit = 50 } = {}) {
+    if (!userId)
+      throw new NotificationError("INVALID_REQUEST", "userId is required");
+    // Newest first; insertion order breaks same-millisecond ties
+    // (delivery ids are random, so they must not decide order).
+    const insertion = new Map(
+      [...this.store.deliveries.keys()].map((id, i) => [id, i]));
+    return [...this.store.deliveries.values()]
+      .filter((d) => this.#ownVisible(d, userId, tenantId)
+        && (!unreadOnly || !d.readAt))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt)
+        || insertion.get(b.id) - insertion.get(a.id))
+      .slice(0, limit)
+      .map((d) => {
+        const n = this.store.notifications.get(d.notificationId);
+        return { deliveryId: d.id, notificationId: n.id, templateId: n.templateId,
+          category: n.category, subject: n.rendered.subject, body: n.rendered.body,
+          createdAt: d.createdAt, deliveredAt: d.deliveredAt, readAt: d.readAt };
+      });
+  }
+  unreadOwnCount(userId, { tenantId = null } = {}) {
+    return this.listOwnInbox(userId,
+      { tenantId, unreadOnly: true, limit: Infinity }).length;
+  }
+  markOwnRead(userId, notificationId, { tenantId = null } = {}) {
+    const delivery = this.store.deliveriesOf(notificationId)
+      .find((d) => this.#ownVisible(d, userId, tenantId));
+    if (!delivery)
+      throw new NotificationError("NOT_FOUND", "no delivered in-app notification for this user");
+    if (!delivery.readAt) delivery.readAt = this.clock().toISOString();
+    return structuredClone(delivery);
+  }
+
   stats() { return this.store.stats(); }
   isTerminal(status) { return TERMINAL.has(status); }
 }

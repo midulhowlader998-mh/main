@@ -146,6 +146,21 @@ export function createDefaultTemplates() {
             sms: "{{name}}, payment ok {{amount}} {{currency}}, receipt {{receiptId}}", pushTitle: "Payment successful", pushBody: "{{name}}, {{amount}} {{currency}} — receipt {{receiptId}}" },
     },
   });
+  // Wave 27: tenant invite. System-only template (the HTTP enqueue
+  // route refuses it): the host enqueues it in_app-only under the
+  // inviting tenant when TenantService creates an invite, so the
+  // invitee learns about the invite without any mail claim. The
+  // recipient is not a member of that tenant yet, which is why the
+  // inbox has a narrow own-invite read exception (service.js).
+  registry.register({
+    id: "tenant_invite", category: "transactional",
+    locales: {
+      bn: { subject: "{{tenantName}}-এ যোগ দেওয়ার আমন্ত্রণ", body: "আপনাকে {{tenantName}} ({{tenantSlug}})-এ {{role}} ভূমিকায় যোগ দেওয়ার আমন্ত্রণ জানানো হয়েছে। আমন্ত্রণটি দেখতে, গ্রহণ বা প্রত্যাখ্যান করতে 'আমার আমন্ত্রণ' অংশে যান।",
+            sms: "{{tenantName}} ({{tenantSlug}})-এ {{role}} ভূমিকায় আমন্ত্রণ। 'আমার আমন্ত্রণ' অংশে দেখুন।", pushTitle: "{{tenantName}}-এ আমন্ত্রণ", pushBody: "{{role}} ভূমিকায় যোগ দেওয়ার আমন্ত্রণ ({{tenantSlug}})।" },
+      en: { subject: "Invitation to join {{tenantName}}", body: "You have been invited to join {{tenantName}} ({{tenantSlug}}) as {{role}}. Open 'My invites' to view, accept or decline the invitation.",
+            sms: "Invitation to join {{tenantName}} ({{tenantSlug}}) as {{role}}. See 'My invites'.", pushTitle: "Invitation to {{tenantName}}", pushBody: "Invited to join as {{role}} ({{tenantSlug}})." },
+    },
+  });
   registry.register({
     id: "learning_reminder", category: "learning",
     locales: {

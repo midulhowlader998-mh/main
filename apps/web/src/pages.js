@@ -1547,6 +1547,16 @@ function supportPage(locale, state, auth) {
     tenantNote(locale, auth) + tickets + create + detailSection);
 }
 
+/** Wave 27: an invite notification is recognised only by the
+ * server-sent templateId (inbox items carry templateId/category/
+ * subject/body — notifications service listInbox). Subject/body
+ * text is never guessed at. The server has no invite template yet,
+ * so today this simply never fires; when one is sent, the row
+ * links to the my-invites section on #/tenants. */
+export function isInviteNotification(item) {
+  return /(^|[_-])invite([_-]|$)/i.test(String(item?.templateId ?? ""));
+}
+
 function notificationsPage(locale, state, auth) {
   if (auth?.status !== "authenticated") {
     return pageShell(locale, "notifications", state, auth, signInGate(locale));
@@ -1564,6 +1574,7 @@ function notificationsPage(locale, state, auth) {
         ${n.readAt
           ? `${escapeHtml(t(locale, "notifications.readAt"))}: ${escapeHtml(n.readAt)}`
           : escapeHtml(t(locale, "notifications.unreadLabel"))}</span>
+        ${isInviteNotification(n) ? `<p class="cta-row"><a class="btn btn-primary" href="#/tenants">${escapeHtml(t(locale, "notifications.viewInvites"))}</a></p>` : ""}
         ${n.readAt ? "" : `<button type="button" class="btn" data-action="mark-notification-read" data-id="${escapeHtml(n.notificationId)}"${busyAttr(state, `mark-read:${n.notificationId}`)}>${escapeHtml(t(locale, "notifications.markRead"))}</button>`}
       </li>`).join("")}</ul>`);
   const prefs = state?.data?.preferences ?? null;

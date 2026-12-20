@@ -219,6 +219,28 @@ export interface TenantPlanLimits {
   maxTenantsFor?(ownerAccountId: string): Promise<number> | number;
 }
 
+/**
+ * Invite-created event for the host's notification wiring (Wave 27).
+ * Fired AFTER the invite row is inserted (a notification must never
+ * reference a phantom invite), for both invite paths —
+ * inviteByIdentifier funnels through inviteMember. A fresh invite
+ * supersedes any pending invite for the same account;
+ * previousLiveInvite names that superseded invite when it was still
+ * live (pending + unexpired), so the host can avoid notifying twice
+ * for a duplicate invite while still notifying on a role change or
+ * a re-invite after decline/revoke/expiry.
+ */
+export interface TenantInviteCreatedEvent {
+  invite: TenantInvite;
+  tenant: {
+    id: string;
+    slug: string;
+    displayName: string;
+    locale: "bn" | "en";
+  };
+  previousLiveInvite: { id: string; role: TenantRole } | null;
+}
+
 export interface TenantDeps {
   repo: TenantRepository;
   config?: Partial<TenantConfig>;
@@ -242,6 +264,15 @@ export interface TenantDeps {
   resolveInviteTarget?: (
     identifier: { kind: "email" | "handle"; value: string },
   ) => Promise<string | undefined> | string | undefined;
+  /**
+   * Host notification hook (Wave 27): called after an invite is
+   * inserted. Throwing does NOT undo the invite — a host whose
+   * notification is secondary to the invite record should catch and
+   * log inside the hook rather than fail the invite request.
+   */
+  onInviteCreated?: (
+    event: TenantInviteCreatedEvent,
+  ) => Promise<void> | void;
   now?: () => Date;
   newId?: () => string;
   /** Kill switch (Wave 22); host may inject a persisted one. */

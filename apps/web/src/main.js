@@ -47,7 +47,8 @@ import {
 } from "./pages.js";
 import { t } from "./i18n.js";
 import {
-  validateInviteRespond, validateMemberInvite, validateMemberRole,
+  validateIdentifierInvite, validateInviteRespond, validateMemberInvite,
+  validateMemberRole,
 } from "./tenant-members.js";
 import { REMAINING_FORMS, validateRemainingForm } from "./remaining-pages.js";
 import {
@@ -851,10 +852,20 @@ async function submitPageForm(kind, formEl, submitter = null) {
   // Wave 25 tenant members: the tenant id comes only from the
   // session's bound context (auth.me.tenantId) into the route path;
   // it is never read from the form and never sent in a body.
-  if (kind === "tenant-member-invite" || kind === "tenant-member-role") {
+  if (kind === "tenant-member-invite" || kind === "tenant-member-role"
+      || kind === "tenant-member-invite-identifier") {
     const tenantId = auth.me?.tenantId;
     if (!tenantId) { invalid("tenants", "members.pickFirst"); return; }
-    if (kind === "tenant-member-invite") {
+    if (kind === "tenant-member-invite-identifier") {
+      // Wave 27: uniform 202 — the success note must not claim the
+      // account exists or an invite was created (members.
+      // invitedByIdentifier says exactly that).
+      const { values, errors } = validateIdentifierInvite(raw);
+      if (Object.keys(errors).length) { invalid("tenants", Object.values(errors)[0]); return; }
+      await pageAction("tenants", "member-invite-identifier",
+        () => api.tenantInviteByIdentifier(tenantId, values),
+        "members.invitedByIdentifier");
+    } else if (kind === "tenant-member-invite") {
       const { values, errors } = validateMemberInvite(raw);
       if (Object.keys(errors).length) { invalid("tenants", Object.values(errors)[0]); return; }
       await pageAction("tenants", "member-invite",

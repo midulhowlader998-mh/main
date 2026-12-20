@@ -88,6 +88,7 @@ export class TenantService {
   private readonly planLimits: TenantDeps["planLimits"];
   private readonly accountExists: TenantDeps["accountExists"];
   private readonly resolveInviteTarget: TenantDeps["resolveInviteTarget"];
+  private readonly onInviteCreated: TenantDeps["onInviteCreated"];
   private readonly now: () => Date;
   private readonly newId: () => string;
   readonly killSwitch: KillSwitch;
@@ -106,6 +107,7 @@ export class TenantService {
     this.planLimits = deps.planLimits;
     this.accountExists = deps.accountExists;
     this.resolveInviteTarget = deps.resolveInviteTarget;
+    this.onInviteCreated = deps.onInviteCreated;
     this.now = deps.now ?? (() => new Date());
     this.newId = deps.newId ?? (() => randomUUID());
     this.killSwitch = deps.killSwitch ?? new KillSwitch({
@@ -510,6 +512,12 @@ export class TenantService {
         maxMembers: tenant.maxMembers,
       });
     }
+    // The live pending invite this one supersedes, if any (Wave 27):
+    // reported to the host hook so a duplicate invite does not
+    // notify twice. Expired pendings do not count as live.
+    const previousLive = invites.find(
+      (i) => i.accountId === targetAccountId && i.status === "pending" &&
+        new Date(i.expiresAt) > now);
     for (const stale of invites) {
       if (stale.accountId === targetAccountId && stale.status === "pending") {
         stale.status = "revoked";
@@ -529,6 +537,21 @@ export class TenantService {
       respondedAt: undefined,
     };
     await this.repo.insertInvite(invite);
+    // Wave 27: notify after the invite exists, never before. The
+    // hook is the host's in-app notification wiring; see
+    // TenantDeps.onInviteCreated for the failure contract.
+    await this.onInviteCreated?.({
+      invite: structuredClone(invite),
+      tenant: {
+        id: tenant.id,
+        slug: tenant.slug,
+        displayName: tenant.settings.displayName,
+        locale: tenant.settings.locale,
+      },
+      previousLiveInvite: previousLive
+        ? { id: previousLive.id, role: previousLive.role }
+        : null,
+    });
     return this.inviteView(invite);
   }
 

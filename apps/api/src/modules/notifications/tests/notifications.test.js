@@ -30,8 +30,13 @@ const okEmail = (seen = []) => createEmailProvider({
 // ---- templates ----------------------------------------------------------
 test("templates render BN and EN, strict on missing vars", () => {
   const reg = createDefaultTemplates();
-  assert.equal(reg.list().length, 5);
+  assert.equal(reg.list().length, 6);
   assert.match(reg.render("welcome", "bn", { name: "মিদুল" }).subject, /স্বাগতম/);
+  // Wave 27 tenant invite template, both locales.
+  const inviteVars = { tenantName: "শিখর", tenantSlug: "shikhor", role: "সদস্য" };
+  assert.match(reg.render("tenant_invite", "bn", inviteVars).body, /শিখর/);
+  assert.match(reg.render("tenant_invite", "en",
+    { ...inviteVars, role: "member" }).subject, /Invitation/);
   assert.match(reg.render("welcome", "en", { name: "Midul" }).subject, /Welcome/);
   assert.throws(() => reg.render("welcome", "bn", {}),
     (e) => e.code === "MISSING_TEMPLATE_VAR");

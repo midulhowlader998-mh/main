@@ -39,7 +39,10 @@ in_app: queued -> delivered, only after the inbox write succeeds
 - `templates.js` — registry; BN **and** EN mandatory, placeholder parity
   across locales/channel variants, strict rendering (missing var = error,
   HTML-escaped email body). Built-ins: `welcome`, `otp_code`,
-  `password_reset`, `payment_receipt`, `learning_reminder`.
+  `password_reset`, `payment_receipt`, `learning_reminder`,
+  `tenant_invite` (Wave 27, system-only: the host enqueues it
+  in_app-only under the inviting tenant when a tenant invite is
+  created; HTTP enqueue refuses it).
   Categories: `security` (critical: bypasses opt-out + quiet hours, still
   honours kill-switch), `transactional`, `learning`, `social`, `marketing`.
 - `preferences.js` — per-user locale, channel/category opt-outs, quiet
@@ -58,7 +61,11 @@ in_app: queued -> delivered, only after the inbox write succeeds
   (priority order, synchronous claim, provider timeout; transport gets
   `idempotencyKey = deliveryId` so a timeout-retry cannot double-send at
   a provider that honours idempotency), `recordReceipt`, inbox
-  (`listInbox`/`unreadCount`/`markRead`), `cancel`, `stats`,
+  (`listInbox`/`unreadCount`/`markRead`, plus Wave 27
+  `listOwnInbox`/`unreadOwnCount`/`markOwnRead`: bound-tenant
+  items plus the caller's own `tenant_invite` notifications,
+  stored under the inviting tenant the invitee has not joined
+  yet — nothing else crosses tenant contexts), `cancel`, `stats`,
   `setKillSwitch` (holds the queue; work resumes, never fake-sent).
 - `store.js` — in-memory reference store; swap Maps for the tables in
   `migrations/0001_notifications.sql` (up/down included, tenant RLS)

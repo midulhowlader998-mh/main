@@ -34,7 +34,11 @@
  * admin-only SLA policy. Kill-switch stays host-only, unrouted.
  *
  * Notifications: self-service inbox/preferences are tenant-bound to
- * the session user (tenant+user from session, never body). Enqueue
+ * the session user (tenant+user from session, never body), with one
+ * Wave 27 exception: the inbox also shows the caller's own
+ * tenant_invite notifications (stored under the inviting tenant,
+ * which the invitee has not joined yet; system-only template, HTTP
+ * enqueue refuses it). Enqueue
  * over HTTP is tenant.content.moderate (manager+) into the bound
  * tenant, in_app channel ONLY — external destinations must come from
  * verified identity data, not a request body, so email/SMS/push stay
@@ -646,32 +650,49 @@ export function registerCommsModules(app, {
     return view;
   };
 
+  // Wave 27: the inbox also carries tenant-invite notifications
+  // addressed to the caller. Those are stored under the inviting
+  // tenant, which the invitee has not joined yet, so requiring a
+  // bound tenant context would hide them until after acceptance.
+  // Bound-tenant items still need current membership; invite items
+  // are the caller's own by construction (listOwnInbox). With no
+  // tenant context the inbox is invite-only, never other tenants'
+  // notifications.
+  const boundTenantId = async (ctx) => {
+    if (!ctx.tenantId) return null;
+    const role = await tenant.membershipRole(ctx.tenantId, ctx.accountId);
+    return role ? ctx.tenantId : null;
+  };
+
   app.registry.registerModule({
     name: "notifications",
     routes: [
       notificationRoute("GET /api/v1/notifications/inbox", async (ctx) => {
-        await requireTenantMember(ctx);
+        const tenantId = await boundTenantId(ctx);
         const limit = Math.min(100, Math.max(1,
           Math.floor(Number(ctx.query?.limit)) || 50));
         return {
           status: 200,
           body: {
-            items: notifications.listInbox(ctx.tenantId, ctx.accountId, {
+            items: notifications.listOwnInbox(ctx.accountId, {
+              tenantId,
               unreadOnly: ctx.query?.unreadOnly === "true", limit,
             }),
-            unreadCount: notifications.unreadCount(ctx.tenantId, ctx.accountId),
+            unreadCount: notifications.unreadOwnCount(ctx.accountId,
+              { tenantId }),
           },
         };
       }),
       notificationRoute("POST /api/v1/notifications/inbox/:notificationId/read", async (ctx) => {
-        await requireTenantMember(ctx);
-        const delivery = await notifications.markRead(
-          ctx.tenantId, ctx.accountId, ctx.params.notificationId);
+        const tenantId = await boundTenantId(ctx);
+        const delivery = await notifications.markOwnRead(
+          ctx.accountId, ctx.params.notificationId, { tenantId });
         return {
           status: 200,
           body: {
             delivery,
-            unreadCount: notifications.unreadCount(ctx.tenantId, ctx.accountId),
+            unreadCount: notifications.unreadOwnCount(ctx.accountId,
+              { tenantId }),
           },
         };
       }),
@@ -696,6 +717,15 @@ export function registerCommsModules(app, {
         await requireTenantMember(ctx);
         const input = pick(ctx.body, ["userId", "templateId", "vars", "locale",
           "idempotencyKey", "dedupeKey", "priority", "scheduledFor"]);
+        // Wave 27: tenant_invite is system-only. It is the one
+        // template readable across tenant contexts (own-invite
+        // inbox exception), so letting a tenant manager enqueue it
+        // with arbitrary vars would forge invite notifications.
+        if (input.templateId === "tenant_invite") {
+          throw new HttpError(400, "TEMPLATE_NOT_ENQUEUEABLE",
+            "the tenant_invite template is sent by the system when an invite is created",
+            "আমন্ত্রণের বিজ্ঞপ্তি সিস্টেম নিজে পাঠায়; হাতে পাঠানো যায় না");
+        }
         if (typeof input.userId !== "string" ||
             (await tenant.membershipRole(ctx.tenantId, input.userId)) === null) {
           throw new HttpError(422, "TARGET_NOT_TENANT_MEMBER",

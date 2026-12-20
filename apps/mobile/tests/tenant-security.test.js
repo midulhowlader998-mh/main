@@ -169,7 +169,7 @@ test("switch: server refusal keeps previous tenant; unconfirmed claims none", as
   assert.equal(r3.state.currentTenantId, null);
 });
 
-test("loaders: no tenant = zero network + no-tenant; with tenant real data, cached per tenant", async () => {
+test("loaders: learning tenant-less zero-network; notifications own-inbox tenant-less (Wave 27); cached per tenant", async () => {
   let calls = 0;
   const api = {
     notificationsInbox: async () => { calls++; return { items: [{ id: "n1" }], unreadCount: 1 }; },
@@ -177,20 +177,28 @@ test("loaders: no tenant = zero network + no-tenant; with tenant real data, cach
     learningMyEnrollments: async () => { calls++; return { items: [] }; },
   };
   const cache = createTenantCache();
-  assert.equal((await loadNotifications(api, cache, null)).status, "no-tenant");
+  // Wave 27: tenant-less notifications fetch the own inbox
+  // (server-filtered to invite items), uncached; learning
+  // stays a zero-network no-tenant state.
+  const own = await loadNotifications(api, cache, null);
+  assert.equal(own.status, "ready");
+  assert.equal(own.items[0].id, "n1");
+  assert.equal(calls, 1);
+  await loadNotifications(api, cache, null);
+  assert.equal(calls, 2); // account-scoped: never tenant-cached
   assert.equal((await loadLearning(api, cache, null)).status, "no-tenant");
-  assert.equal(calls, 0);
+  assert.equal(calls, 2);
   const inbox = await loadNotifications(api, cache, "t1");
   assert.equal(inbox.items[0].id, "n1");
   assert.equal(inbox.unreadCount, 1);
   await loadNotifications(api, cache, "t1");
-  assert.equal(calls, 1); // cache hit
+  assert.equal(calls, 3); // cache hit
   const learning = await loadLearning(api, cache, "t1");
   assert.equal(learning.courses.length, 1);
-  assert.equal(calls, 3);
+  assert.equal(calls, 5);
   cache.dropAll(); // what a switch does
   await loadNotifications(api, cache, "t2");
-  assert.equal(calls, 4); // refetched under the new tenant
+  assert.equal(calls, 6); // refetched under the new tenant
 });
 
 test("create draft + submit review: honest statuses from the server only", async () => {
@@ -272,13 +280,18 @@ test("notifications/learning screens: no-tenant points at picker; ready shows re
     assert.equal(l.state, "no-tenant");
     assert.equal(l.action.route.name, "tenants");
   }
-  // Through the router, a session tenantId:null stays tenant-less.
-  for (const name of ["learning", "notifications"]) {
-    const { screen } = screenForRoute({ name, params: {} },
-      { locale: "bn", session: signedIn });
-    assert.equal(screen.state, "no-tenant", name);
-    assert.equal(screen.action.route.name, "tenants", name);
-  }
+  // Through the router: learning stays tenant-less; notifications
+  // without a loaded result is honestly loading (Wave 27 own
+  // inbox loads tenant-less) with the my-invites entry standing.
+  const learningRoute = screenForRoute({ name: "learning", params: {} },
+    { locale: "bn", session: signedIn }).screen;
+  assert.equal(learningRoute.state, "no-tenant");
+  assert.equal(learningRoute.action.route.name, "tenants");
+  const notifRoute = screenForRoute(
+    { name: "notifications", params: {} },
+    { locale: "bn", session: signedIn }).screen;
+  assert.equal(notifRoute.state, "loading");
+  assert.equal(notifRoute.myInvitesAction.route.name, "my-invites");
   const ready = learningScreen({ locale: "en", session: signedIn, tenantId: "t1",
     result: { status: "ready", courses: [{ id: "c1", title: "Math" }], enrollments: [] } });
   assert.equal(ready.state, "ready");

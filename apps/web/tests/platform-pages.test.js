@@ -9,7 +9,8 @@ import { LOCALES, t } from "../src/i18n.js";
 import { escapeHtml, parseRoute, renderApp } from "../src/app.js";
 import { createApiClient } from "../src/api.js";
 import {
-  BUILT_MODULE_PAGES, buildNotificationPreferences, validateApiKeyCreate,
+  BUILT_MODULE_PAGES, buildNotificationPreferences, isInviteNotification,
+  validateApiKeyCreate,
   validateCsat, validateListingCreate, validateSearch, validateSiteCreate,
   validateSupportCreate,
 } from "../src/pages.js";
@@ -216,9 +217,15 @@ test("notifications: inbox unread/read, preferences reflect server, anon gate", 
     { deliveryId: "d2", notificationId: "n2", templateId: "receipt", category: "transactional",
       subject: "Receipt", body: "Done", createdAt: "2026-12-19",
       deliveredAt: "2026-12-19", readAt: "2026-12-19" },
+    // Wave 27: invite notification recognised by server templateId
+    // only; the row links to my-invites on #/tenants.
+    { deliveryId: "d3", notificationId: "n3", templateId: "tenant_invite",
+      category: "transactional", subject: "Invite <b>now</b>",
+      body: "You were invited", createdAt: "2026-12-20",
+      deliveredAt: "2026-12-20", readAt: null },
   ];
   const state = ready({
-    inbox: { items, unreadCount: 1 }, inboxItems: items,
+    inbox: { items, unreadCount: 2 }, inboxItems: items,
     preferences: { locale: "en",
       channels: { in_app: true, email: false, sms: true, push: true },
       categories: { security: true, transactional: true, learning: true,
@@ -232,6 +239,10 @@ test("notifications: inbox unread/read, preferences reflect server, anon gate", 
     assert.ok(html.includes('data-action="mark-notification-read" data-id="n1"'));
     assert.ok(!html.includes('data-action="mark-notification-read" data-id="n2"'),
       "already-read gets no button");
+    assert.equal((html.match(/<a class="btn btn-primary" href="#\/tenants">/g) ?? []).length, 1,
+      "exactly the invite row links to my-invites");
+    assert.ok(html.includes(escapeHtml(t(locale, "notifications.viewInvites"))));
+    assert.ok(html.includes("Invite &lt;b&gt;now&lt;/b&gt;"), "subject escaped");
     assert.ok(html.includes('name="channels:in_app" type="checkbox" value="on" checked'));
     assert.ok(!html.includes('name="channels:email" type="checkbox" value="on" checked'));
     assert.ok(html.includes('value="23:00"') && html.includes('value="06:00"'));
@@ -242,6 +253,14 @@ test("notifications: inbox unread/read, preferences reflect server, anon gate", 
     assert.ok(!anon.includes('data-page-form="notifications-preferences"'));
   }
   // Dashboard panel links to the real inbox instead of an empty state.
+  // Template-id recognition: invite token only, never body text.
+  assert.equal(isInviteNotification({ templateId: "tenant_invite" }), true);
+  assert.equal(isInviteNotification({ templateId: "invite" }), true);
+  assert.equal(isInviteNotification({ templateId: "member-invite-v2" }), true);
+  assert.equal(isInviteNotification({ templateId: "welcome" }), false);
+  assert.equal(isInviteNotification({ templateId: "invited_friends" }), false);
+  assert.equal(isInviteNotification({ subject: "invite", body: "invite" }), false);
+  assert.equal(isInviteNotification(null), false);
   const dash = renderApp({ hash: "#/dashboard", locale: "en", auth: AUTHED });
   assert.ok(dash.includes('href="#/notifications"'));
   assert.ok(dash.includes(t("en", "dash.openNotifications")));
