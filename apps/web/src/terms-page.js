@@ -14,13 +14,14 @@
  *  - POST /api/v1/identity/terms/accept { termsVersion } appends a
  *    real acceptance record; the accept form is offered only when
  *    the server says the current version is not yet accepted.
- * A failed fetch shows its own error and claims nothing: without a
- * server answer the page shows only the version this app sends at
- * registration, labelled as not server-confirmed. If the server's
- * current version differs from that client version, the mismatch
- * is warned about instead of hidden. */
+ * A failed fetch shows its own error and claims nothing: the app
+ * carries no terms-version literal (Wave 24 — registration reads the
+ * version from this same endpoint), so without a server answer no
+ * version is shown at all. If the server's current version is missing
+ * from its own accepted-versions list, that mismatch is warned about
+ * instead of hidden, because registration consent would be refused. */
 import { normalizeLocale, t } from "./i18n.js";
-import { TERMS_VERSION, escapeHtml } from "./register.js";
+import { escapeHtml } from "./register.js";
 
 function errorLine(locale, error) {
   if (!error?.message) return "";
@@ -32,9 +33,7 @@ function currentSection(locale, state) {
   const current = state?.current ?? null;
   if (state?.currentError) {
     return `${errorLine(locale, state.currentError)}
-    <p>${escapeHtml(t(locale, "terms.currentError"))}</p>
-    <p>${escapeHtml(t(locale, "terms.currentVersion"))}:
-      <code>${escapeHtml(TERMS_VERSION)}</code></p>`;
+    <p>${escapeHtml(t(locale, "terms.currentError"))}</p>`;
   }
   if (!current || typeof current.version !== "string") {
     return `<div class="empty-state" role="status" aria-busy="true"><p>${escapeHtml(t(locale, "page.checking"))}</p></div>`;
@@ -48,7 +47,8 @@ function currentSection(locale, state) {
   const contentRef = typeof current.contentRef === "string" && current.contentRef
     ? `<p class="muted">${escapeHtml(t(locale, "terms.contentRef"))}:
       <code>${escapeHtml(current.contentRef)}</code></p>` : "";
-  const mismatch = current.version !== TERMS_VERSION
+  const mismatch = Array.isArray(current.acceptedVersions)
+    && !current.acceptedVersions.includes(current.version)
     ? `<div class="alert alert-error" role="alert"><p>${escapeHtml(t(locale, "terms.clientMismatch"))}</p></div>` : "";
   return `<p>${escapeHtml(t(locale, "terms.currentVersion"))}:
       <code>${escapeHtml(current.version)}</code> ${placeholder}</p>

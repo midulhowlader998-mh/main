@@ -9,4 +9,5 @@ export * from "./tenant.js";
 export * from "./security.js";
 export * from "./payout.js";
 export * from "./terms.js";
+export * from "./kill-switch.js";
 export * from "./screens.js";

@@ -125,6 +125,14 @@ export function parseLoginResult(data) {
   throw new ApiError({ kind: "bad_response", status: 200 });
 }
 
+/** A terms version as the registry issues it: short, no whitespace
+ * or control characters. Anything else is a broken answer, never
+ * a version consent may be recorded against. */
+export function isTermsVersion(v) {
+  return typeof v === "string" && v.trim() === v
+    && v.length > 0 && v.length <= 64 && ![...v].some((c) => c.charCodeAt(0) <= 0x20 || c.charCodeAt(0) === 0x7f);
+}
+
 function assertRelativeApiPath(path) {
   if (typeof path !== "string"
       || !(path.startsWith("/api/") || path.startsWith("/health/"))
@@ -549,11 +557,11 @@ export function createMobileApiClient({ base = "", dev = false, fetchImpl = null
      * Acceptance state and the accept action are the server's word. */
     async currentTerms() {
       const data = await request("GET", "/api/v1/identity/terms");
-      if (!data || !isStr(data.version)
+      if (!data || !isTermsVersion(data.version)
           || typeof data.placeholder !== "boolean"
           || !(data.contentRef === null || typeof data.contentRef === "string")
           || !Array.isArray(data.acceptedVersions)
-          || !data.acceptedVersions.every((v) => isStr(v))) badResponse();
+          || !data.acceptedVersions.every((v) => isTermsVersion(v))) badResponse();
       return { version: data.version, placeholder: data.placeholder,
         contentRef: data.contentRef ?? null,
         acceptedVersions: [...data.acceptedVersions] };
@@ -588,7 +596,98 @@ export function createMobileApiClient({ base = "", dev = false, fetchImpl = null
           || !data.permissions.every((p) => typeof p === "string")) badResponse();
       return { permissions: [...data.permissions] };
     },
+    /* ---- Kill-switch (Wave 24, platform gate) ----
+     * GET snapshot needs platform.audit.read, POST toggle needs
+     * platform.kill_switch.toggle (server-enforced; the model also
+     * withholds controls without them). Only catalog systems are
+     * reachable — no caller-supplied path. Disabling without a
+     * reason is refused locally, zero network (server rule too).
+     * Snapshot: { flags: {flag: boolean}, history: [record] };
+     * toggle answers the appended record, re-read by the model. */
+    async killSwitchSnapshot(systemId) {
+      const system = killSwitchSystem(systemId);
+      if (!system) throw new ApiError({ kind: "config", code: "err.killSwitchFlag" });
+      return expectKillSwitchSnapshot(await request("GET", system.path));
+    },
+    async toggleKillSwitch(systemId, { flag, enabled, reason } = {}) {
+      const system = killSwitchSystem(systemId);
+      if (!system || typeof flag !== "string" || !FLAG_PATTERN.test(flag)
+          || typeof enabled !== "boolean") {
+        throw new ApiError({ kind: "config", code: "err.killSwitchFlag" });
+      }
+      const cleanReason = typeof reason === "string" ? reason.trim() : "";
+      if (!enabled && !cleanReason) {
+        throw new ApiError({ kind: "config", code: "err.killSwitchReason" });
+      }
+      if (cleanReason.length > 500) {
+        throw new ApiError({ kind: "config", code: "err.killSwitchReason" });
+      }
+      const body = { flag, [system.bodyField]: enabled };
+      if (cleanReason) body.reason = cleanReason;
+      const data = await write("POST", system.path, body);
+      const record = expectKillSwitchRecord(data);
+      if (record.flag !== flag || record.value !== enabled) badResponse();
+      return record;
+    },
   };
+}
+
+/** Kill-switch systems with a GET snapshot + POST toggle pair
+ * (Wave 24). bodyField is the server's own contract: the infra
+ * modules (files/audit/domains/language) take { flag, value },
+ * every other module takes { flag, enabled }. POST-only toggles
+ * without a snapshot (search/miniapps/reputation) are deliberately
+ * not catalogued — no state may be shown for them here. */
+export const KILL_SWITCH_SYSTEMS = Object.freeze([
+  ["identity", "/api/v1/identity/kill-switch", "enabled"],
+  ["tenant", "/api/v1/tenants/kill-switch", "enabled"],
+  ["sso", "/api/v1/sso/kill-switch", "enabled"],
+  ["ads", "/api/v1/ads/kill-switch", "enabled"],
+  ["automation", "/api/v1/automation/kill-switch", "enabled"],
+  ["analytics", "/api/v1/analytics/kill-switch", "enabled"],
+  ["ai", "/api/v1/ai/kill-switch", "enabled"],
+  ["community", "/api/v1/community/kill-switch", "enabled"],
+  ["developer", "/api/v1/developer/kill-switch", "enabled"],
+  ["earning", "/api/v1/earning/kill-switch", "enabled"],
+  ["site-builder", "/api/v1/site-builder/kill-switch", "enabled"],
+  ["files", "/api/v1/files/kill-switch", "value"],
+  ["audit", "/api/v1/audit/kill-switch", "value"],
+  ["domains", "/api/v1/domains/kill-switch", "value"],
+  ["language", "/api/v1/language/kill-switch", "value"],
+].map(([id, path, bodyField]) => Object.freeze({ id, path, bodyField })));
+
+export function killSwitchSystem(systemId) {
+  return KILL_SWITCH_SYSTEMS.find((s) => s.id === systemId) ?? null;
+}
+
+const FLAG_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+
+function expectKillSwitchRecord(data) {
+  if (!data || typeof data !== "object"
+      || typeof data.flag !== "string" || !FLAG_PATTERN.test(data.flag)
+      || typeof data.value !== "boolean"
+      || typeof data.by !== "string" || !data.by
+      || !(data.reason === null || data.reason === undefined
+        || typeof data.reason === "string")
+      || typeof data.at !== "string" || !data.at) {
+    throw new ApiError({ kind: "bad_response", status: 200 });
+  }
+  return { flag: data.flag, value: data.value, by: data.by,
+    reason: typeof data.reason === "string" ? data.reason : null, at: data.at };
+}
+
+function expectKillSwitchSnapshot(data) {
+  if (!data || typeof data !== "object"
+      || !data.flags || typeof data.flags !== "object"
+      || Array.isArray(data.flags)
+      || Object.keys(data.flags).length === 0
+      || !Object.entries(data.flags).every(([flag, value]) =>
+        FLAG_PATTERN.test(flag) && typeof value === "boolean")
+      || !Array.isArray(data.history)) {
+    throw new ApiError({ kind: "bad_response", status: 200 });
+  }
+  return { flags: { ...data.flags },
+    history: data.history.map(expectKillSwitchRecord) };
 }
 
 /* ---- Client-side validation, mirroring the web client / identity
@@ -623,8 +722,11 @@ export function validateLogin(input = {}) {
   return { values: { email, password, rememberMe: input.rememberMe === true }, errors };
 }
 
-export const TERMS_VERSION = "v1"; // mirrors apps/web/src/register.js
-
+/** Registration validation. termsVersion must be the version the
+ * server just issued via GET /identity/terms (terms.js
+ * submitRegistration fetches it fresh); there is deliberately no
+ * client-side literal fallback — without a server-issued version
+ * validation fails with err.termsVersion and nothing is sent. */
 export function validateRegister(input = {}, now = new Date()) {
   const errors = {};
   const email = checkEmail(input.email, errors);
@@ -655,9 +757,12 @@ export function validateRegister(input = {}, now = new Date()) {
     }
   }
   if (input.termsAccepted !== true) errors.termsAccepted = "err.terms";
+  const termsVersion = isTermsVersion(input.termsVersion)
+    ? input.termsVersion : null;
+  if (termsVersion === null) errors.termsVersion = "err.termsVersion";
   const values = { email, displayName, handle, password, dateOfBirth,
     locale: normalizeLocale(input.locale),
-    termsAccepted: input.termsAccepted === true, termsVersion: TERMS_VERSION };
+    termsAccepted: input.termsAccepted === true, termsVersion };
   if (phone !== undefined) values.phone = phone;
   return { values, errors };
 }
@@ -681,6 +786,7 @@ export const FORM_FIELDS = Object.freeze([
   "email", "password", "newPassword", "displayName", "handle", "phone", "dateOfBirth", "token", "termsAccepted",
   "slug", "kind", "timezone", "code", "totpCode", "backupCode", "proof", "mfa",
   "destinationRef", "label", "last4", "verificationRef", "reason", "amountMinor", "walletId",
+  "termsVersion", "flag", "enabled",
 ]);
 export function serverFieldError(err) {
   const field = err instanceof ApiError ? err.details?.field : undefined;

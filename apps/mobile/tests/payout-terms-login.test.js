@@ -14,7 +14,7 @@ import {
   verifyPayoutDestination,
 } from "../src/payout.js";
 import {
-  TERMS_CURRENT, TERMS_UNKNOWN, acceptCurrentTerms, acceptanceFromServer,
+  TERMS_UNKNOWN, acceptCurrentTerms, acceptanceFromServer,
   hasAcceptedCurrentTerms, loadTerms, markConsentSubmitted,
   termsConsentPayload, toggleTermsConsent,
 } from "../src/terms.js";
@@ -306,15 +306,22 @@ test("validators: masked ref only, raw account number refused, amount rules", ()
     "err.walletId");
 });
 
-test("terms: v1 placeholder, consent payload, acceptance never assumed", () => {
-  assert.deepEqual({ ...TERMS_CURRENT },
-    { version: "v1", placeholder: true, contentRef: null });
+test("terms: version only from server, consent payload, acceptance never assumed", () => {
+  // No literal fallback: current is unknown until the server answers.
+  assert.equal(TERMS_UNKNOWN.current, null);
   assert.equal(TERMS_UNKNOWN.acceptanceStatus, "unknown");
   assert.equal(hasAcceptedCurrentTerms(TERMS_UNKNOWN), false);
+  // Checked consent without a server version still yields no payload.
+  assert.deepEqual(termsConsentPayload(toggleTermsConsent(TERMS_UNKNOWN, true)),
+    { payload: null, errorKey: "err.termsVersion" });
+  const loaded = acceptanceFromServer(TERMS_UNKNOWN,
+    { version: "v1", placeholder: true, contentRef: null, acceptedVersions: ["v1"] });
+  assert.deepEqual(loaded.current,
+    { version: "v1", placeholder: true, contentRef: null });
   // Unchecked consent yields no payload.
-  assert.deepEqual(termsConsentPayload(TERMS_UNKNOWN),
+  assert.deepEqual(termsConsentPayload(loaded),
     { payload: null, errorKey: "err.terms" });
-  const checked = toggleTermsConsent(TERMS_UNKNOWN, true);
+  const checked = toggleTermsConsent(loaded, true);
   assert.deepEqual(termsConsentPayload(checked).payload,
     { termsAccepted: true, termsVersion: "v1" });
   // Submitted with registration is not server-confirmed acceptance.
@@ -350,8 +357,15 @@ test("terms: v1 placeholder, consent payload, acceptance never assumed", () => {
 });
 
 test("terms screen: placeholder stated, no legal text, consent checkbox, one toggle", () => {
+  const unknown = termsScreen({ locale: "bn", session: signedIn,
+    termsState: TERMS_UNKNOWN });
+  assert.equal(unknown.currentVersion, null); // never a guessed version
+  assert.match(unknown.currentVersionLabel, /জানা যায়নি/);
+  assert.equal(unknown.acceptSubmit.enabled, false);
   const bn = termsScreen({ locale: "bn", session: signedIn,
-    termsState: { ...TERMS_UNKNOWN, acceptanceStatus: "not-reported" } });
+    termsState: { ...acceptanceFromServer(TERMS_UNKNOWN,
+        { version: "v1", placeholder: true, contentRef: null }),
+      acceptanceStatus: "not-reported" } });
   assert.equal(bn.header.toggle.id, "language-toggle");
   assert.equal(bn.currentVersion, "v1");
   assert.equal(bn.placeholder, true);
@@ -361,8 +375,9 @@ test("terms screen: placeholder stated, no legal text, consent checkbox, one tog
   assert.equal(bn.consent.checked, false);
   const en = termsScreen({ locale: "en", session: signedIn,
     termsState: toggleTermsConsent(
-      { ...TERMS_UNKNOWN, acceptanceStatus: "accepted-current",
-        acceptedVersion: "v1" }, true) });
+      { ...acceptanceFromServer(TERMS_UNKNOWN,
+          { version: "v1", placeholder: true, contentRef: null }),
+        acceptanceStatus: "accepted-current", acceptedVersion: "v1" }, true) });
   assert.match(en.acceptanceLabel, /reported by the server/);
   assert.equal(en.consent.checked, true);
   assert.match(en.consent.label, /\(v1\)/);

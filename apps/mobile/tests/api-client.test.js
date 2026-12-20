@@ -197,11 +197,12 @@ test("validation mirrors web/identity rules incl. age 18-60 and terms", () => {
   const good = validateRegister({
     email: "a@b.example", displayName: "Midul", handle: "Midul_1",
     password: "correct horse 9", dateOfBirth: "2000-01-01",
-    termsAccepted: true, locale: "bn",
+    termsAccepted: true, termsVersion: "v9-server", locale: "bn",
   }, now);
   assert.deepEqual(good.errors, {});
   assert.equal(good.values.handle, "midul_1");
-  assert.equal(good.values.termsVersion, "v1");
+  // The version is whatever the server issued — never a literal.
+  assert.equal(good.values.termsVersion, "v9-server");
   assert.equal(good.values.locale, "bn");
 
   const young = validateRegister({
@@ -214,6 +215,9 @@ test("validation mirrors web/identity rules incl. age 18-60 and terms", () => {
     password: "password123", dateOfBirth: "2000-02-30", termsAccepted: false,
   }, now);
   assert.equal(noTerms.errors.termsAccepted, "err.terms");
+  // No server-issued version = validation failure, no fallback.
+  assert.equal(noTerms.errors.termsVersion, "err.termsVersion");
+  assert.equal(noTerms.values.termsVersion, null);
   assert.equal(noTerms.errors.password, "err.passwordWeak");
   assert.equal(noTerms.errors.dateOfBirth, "err.dob");
 

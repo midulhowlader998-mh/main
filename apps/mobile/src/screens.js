@@ -18,6 +18,10 @@ import { TABS, guardRoute } from "./navigation.js";
 import { errorText, TENANT_KINDS } from "./api-client.js";
 import { canOpsReviewDestination } from "./payout.js";
 import { TERMS_UNKNOWN } from "./terms.js";
+import {
+  KILL_SWITCH_UNKNOWN, canReadKillSwitch, canToggleKillSwitch,
+} from "./kill-switch.js";
+import { KILL_SWITCH_SYSTEMS } from "./api-client.js";
 
 function header(locale) {
   return { brand: t(locale, "brand"), toggle: languageToggle(locale) };
@@ -161,7 +165,7 @@ export function loginScreen({ locale, session, submitting = false, error = null,
   return screen;
 }
 
-export function registerScreen({ locale, session, submitting = false, error = null, fieldErrors = {} }) {
+export function registerScreen({ locale, session, submitting = false, error = null, fieldErrors = {}, termsState = null }) {
   const loc = normalizeLocale(locale);
   const screen = formScreen({
     locale: loc, session, name: "register",
@@ -179,6 +183,33 @@ export function registerScreen({ locale, session, submitting = false, error = nu
     links: [{ id: "login", labelKey: "auth.haveAccount", route: "login" }],
   });
   screen.submit.label = t(loc, submitting ? "auth.register.submitting" : "auth.register.submit");
+  // Consent version is the server's word (GET /identity/terms via
+  // terms.js). Until it loads — or if loading failed — the version
+  // is unknown, the error/retry shows, and submit stays disabled:
+  // there is no client-side fallback version to consent to.
+  const terms = termsState ?? TERMS_UNKNOWN;
+  const versionKnown = Boolean(terms.current?.version);
+  screen.terms = {
+    state: versionKnown ? "ready" : terms.error ? "error" : "unknown",
+    version: versionKnown ? terms.current.version : null,
+    versionLabel: versionKnown
+      ? `${t(loc, "terms.currentVersion")}: ${terms.current.version}`
+      : t(loc, "terms.versionUnknown"),
+    placeholder: terms.current?.placeholder === true,
+    placeholderNotice: terms.current?.placeholder === true
+      ? t(loc, "terms.placeholder") : null,
+    consentChecked: terms.consentChecked === true,
+    error: !versionKnown && terms.error ? errorText(loc, terms.error)
+      : fieldErrors?.termsVersion ? t(loc, fieldErrors.termsVersion) : null,
+    retryLabel: versionKnown ? null : t(loc, "terms.loadRetry"),
+  };
+  const consentField = screen.fields.find((f) => f.name === "termsAccepted");
+  consentField.checked = terms.consentChecked === true;
+  consentField.disabled = !versionKnown;
+  if (versionKnown) {
+    consentField.label = `${t(loc, "field.termsAccepted")} (${terms.current.version})`;
+  }
+  screen.submit.enabled = versionKnown && submitting !== true;
   return screen;
 }
 
@@ -223,7 +254,7 @@ export function notificationsScreen({ locale, session, result, tenantId }) {
     error: null, loadingLabel: t(loc, "common.loading") };
 }
 
-export function profileScreen({ locale, session, profile = null, error = null }) {
+export function profileScreen({ locale, session, profile = null, error = null, platformPermissions = null }) {
   const loc = normalizeLocale(locale);
   return {
     name: "profile",
@@ -244,6 +275,12 @@ export function profileScreen({ locale, session, profile = null, error = null })
       { id: "security", label: t(loc, "security.title"), route: { name: "security", params: {} } },
       { id: "payout-destinations", label: t(loc, "payout.title"), route: { name: "payout-destinations", params: {} } },
       { id: "terms", label: t(loc, "terms.title"), route: { name: "terms", params: {} } },
+      // Platform kill-switch is offered only to audit-permission
+      // holders; everyone else never sees the entry.
+      ...(canReadKillSwitch(platformPermissions)
+        ? [{ id: "kill-switch", label: t(loc, "killSwitch.title"),
+            route: { name: "kill-switch", params: {} } }]
+        : []),
     ] : [],
     logout: session?.status === "signedIn" ? { label: t(loc, "auth.logout") } : null,
   };
@@ -298,6 +335,7 @@ export function screenForRoute(route, context) {
     "learning": learningScreen, "security": securityScreen,
     "payout-destinations": payoutDestinationsScreen,
     "terms": termsScreen, "login-mfa": loginMfaScreen,
+    "kill-switch": killSwitchScreen,
   };
   return { screen: builders[guarded.name](ctx), redirectedFrom };
 }
@@ -715,13 +753,14 @@ export function termsScreen({ locale, session, termsState, fieldErrors = {} }) {
     tabs: tabBar(loc, "settings", session?.status),
     title: t(loc, "terms.title"),
     lead: t(loc, "terms.lead"),
-    currentVersion: state.current.version,
-    currentVersionLabel: t(loc, "terms.currentVersion"),
-    placeholder: state.current.placeholder === true,
-    placeholderNotice: state.current.placeholder === true
+    currentVersion: state.current?.version ?? null,
+    currentVersionLabel: state.current?.version
+      ? t(loc, "terms.currentVersion") : t(loc, "terms.versionUnknown"),
+    placeholder: state.current?.placeholder === true,
+    placeholderNotice: state.current?.placeholder === true
       ? t(loc, "terms.placeholder") : null,
-    contentRef: state.current.contentRef ?? null,
-    contentRefLabel: state.current.contentRef
+    contentRef: state.current?.contentRef ?? null,
+    contentRefLabel: state.current?.contentRef
       ? t(loc, "terms.contentRef") : null,
     legalText: null, // never invented; published text loads via contentRef later
     acceptanceStatus: state.acceptanceStatus,
@@ -733,7 +772,9 @@ export function termsScreen({ locale, session, termsState, fieldErrors = {} }) {
     acceptedAt: state.acceptedAt ?? null,
     consent: {
       name: "termsAccepted",
-      label: `${t(loc, "terms.accept")} (${state.current.version})`,
+      label: state.current?.version
+        ? `${t(loc, "terms.accept")} (${state.current.version})`
+        : t(loc, "terms.accept"),
       kind: "checkbox",
       checked: state.consentChecked === true,
       error: fieldErrors?.termsAccepted
@@ -742,7 +783,8 @@ export function termsScreen({ locale, session, termsState, fieldErrors = {} }) {
     acceptNote: t(loc, "terms.acceptNote"),
     acceptSubmit: session?.status === "signedIn" ? {
       label: t(loc, "terms.acceptSubmit"),
-      enabled: state.consentChecked === true
+      enabled: Boolean(state.current?.version)
+        && state.consentChecked === true
         && state.acceptanceStatus !== "accepted-current",
     } : null,
     error: state.error ? errorText(loc, state.error) : null,
@@ -798,6 +840,93 @@ export function loginMfaScreen({
     submit: { label: t(loc, "auth.mfaChallenge.submit"), busy: false },
     cancel: { label: t(loc, "auth.mfaChallenge.cancel"),
       route: { name: "login", params: {} } },
+    error: state.error ? errorText(loc, state.error) : null,
+  };
+}
+
+/* ---- Wave 24: platform kill-switch ---- */
+
+/** Kill-switch from kill-switch.js state. Without
+ * platform.audit.read no flag state renders at all (forbidden);
+ * with audit but no toggle permission it is read-only; toggle
+ * actions carry a reason field that disabling requires. Flag
+ * names are the server's identifiers; enabled/disabled wording
+ * is localized. History rows are the server's records. */
+export function killSwitchScreen({ locale, session, killSwitchState, fieldErrors = {} }) {
+  const loc = normalizeLocale(locale);
+  const state = killSwitchState ?? KILL_SWITCH_UNKNOWN;
+  const base = {
+    name: "kill-switch",
+    header: header(loc),
+    tabs: tabBar(loc, "profile", session?.status),
+    title: t(loc, "killSwitch.title"),
+    lead: t(loc, "killSwitch.lead"),
+    systems: KILL_SWITCH_SYSTEMS.map((system) => {
+      const mod = moduleBySlug(system.id);
+      return { id: system.id,
+        label: mod ? moduleTitle(loc, mod) : system.id,
+        selected: system.id === state.systemId };
+    }),
+    systemId: state.systemId ?? null,
+    phase: state.phase,
+    busy: state.phase === "busy" || state.phase === "loading",
+  };
+  if (state.phase === "forbidden"
+      || (state.platformPermissions !== null
+        && !canReadKillSwitch(state.platformPermissions))) {
+    return { ...base, state: "forbidden", flags: [], history: [],
+      emptyLabel: t(loc, "killSwitch.forbidden"), readOnly: true,
+      error: null };
+  }
+  const canToggle = canToggleKillSwitch(state.platformPermissions);
+  const flags = state.snapshot
+    ? Object.entries(state.snapshot.flags).map(([flag, enabled]) => ({
+        flag,
+        enabled,
+        statusLabel: t(loc, enabled
+          ? "killSwitch.enabled" : "killSwitch.disabled"),
+        toggleAction: canToggle ? {
+          label: t(loc, enabled
+            ? "killSwitch.disable" : "killSwitch.enable"),
+          flag,
+          nextEnabled: !enabled,
+          reasonRequired: enabled, // disabling requires a reason
+          reasonField: {
+            name: "reason", label: t(loc, "field.killSwitchReason"),
+            kind: "text", secure: false, autoComplete: "off", value: "",
+            error: fieldErrors?.reason ? t(loc, fieldErrors.reason) : null,
+          },
+          busy: base.busy,
+        } : null,
+      }))
+    : [];
+  const history = (state.snapshot?.history ?? []).slice(-20).reverse()
+    .map((record) => ({
+      flag: record.flag,
+      value: record.value,
+      statusLabel: t(loc, record.value
+        ? "killSwitch.enabled" : "killSwitch.disabled"),
+      byLabel: `${t(loc, "killSwitch.changedBy")}: ${record.by}`,
+      reason: record.reason ?? null,
+      at: record.at,
+    }));
+  return {
+    ...base,
+    state: state.phase === "error" ? "error"
+      : state.snapshot ? "ready" : "loading",
+    flags,
+    flagLabel: t(loc, "killSwitch.flag"),
+    systemLabel: t(loc, "killSwitch.system"),
+    readOnly: !canToggle,
+    readOnlyLabel: state.snapshot && !canToggle
+      ? t(loc, "killSwitch.readOnly") : null,
+    emptyLabel: state.snapshot ? null : t(loc, "killSwitch.unknown"),
+    loadingLabel: state.snapshot ? null : t(loc, "common.loading"),
+    history,
+    historyTitle: t(loc, "killSwitch.history"),
+    historyEmptyLabel: state.snapshot && history.length === 0
+      ? t(loc, "killSwitch.historyEmpty") : null,
+    notice: state.notice ? t(loc, state.notice) : null,
     error: state.error ? errorText(loc, state.error) : null,
   };
 }

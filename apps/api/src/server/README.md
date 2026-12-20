@@ -102,10 +102,17 @@ gates pass/deny by role → member add/role-change/remove syncing RBAC
   before hydration — counted log, failure aborts boot, module
   migrations stay an operator step; `DATABASE_RUNTIME_ROLES=on`
   probes `main_app` (NOBYPASSRLS) / `main_service` (BYPASSRLS) and
-  selects them per transaction (`SET LOCAL ROLE`): all wiring work
+  selects them per transaction (`SET LOCAL ROLE`): wiring work
   runs on the service path, the tenant app path is exposed as
-  `app.database.withAppTenant` (no module routes through it yet —
-  readiness says so). `DATABASE_SERVICE_URL` optionally splits the
+  `app.database.withAppTenant`, and Wave 24 routes the pilot
+  tenant modules (chat/exam/notifications — per-tenant hydrate
+  reads + write-through mutations) through `main_app` +
+  `app.tenant_id` via the tenant module adapter, their
+  kill-switch platform ops staying on `main_service`. The other
+  36 wired modules stay service-path for counted reasons
+  (`docs/db/APP-PATH-MODULES.md`); readiness
+  `databaseRoles.runtimeRoles` lists both sets, and roles off
+  routes nothing. `DATABASE_SERVICE_URL` optionally splits the
   service login. Both flags default off; `checks.databaseRoles`
   stays `ok: false` until the platform migration is tracked
   applied AND roles are on and probed. Fake-pool proven only —

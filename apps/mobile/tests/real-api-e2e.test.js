@@ -10,7 +10,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { createWiredApp } from "../../api/src/server/wiring.js";
-import { createMobileApiClient, validateRegister } from "../src/api-client.js";
+import { createMobileApiClient } from "../src/api-client.js";
 import {
   TENANT_UNKNOWN, createTenantCache, createTenantDraft, loadLearning,
   loadNotifications, loadTenants, submitTenantReview, switchTenant,
@@ -22,11 +22,15 @@ import {
 } from "../src/security.js";
 import {
   PAYOUT_UNKNOWN, disablePayoutDestination, loadPayoutDestinations,
-  registerPayoutDestination, requestPayout, submitPayoutStepUp,
+  registerPayoutDestination, rejectPayoutDestination, requestPayout,
+  submitPayoutStepUp, verifyPayoutDestination,
 } from "../src/payout.js";
 import {
+  KILL_SWITCH_UNKNOWN, loadKillSwitch, toggleKillSwitch,
+} from "../src/kill-switch.js";
+import {
   TERMS_UNKNOWN, acceptCurrentTerms, hasAcceptedCurrentTerms, loadTerms,
-  toggleTermsConsent,
+  submitRegistration, toggleTermsConsent,
 } from "../src/terms.js";
 import { checkSession } from "../src/session.js";
 
@@ -81,13 +85,16 @@ test("real API: register->login->tenant create/switch->notifications/learning->r
     });
 
     // Register (202 acceptance, no session) then login for real.
-    const reg = validateRegister({
+    // Consent version comes from GET /identity/terms at submit.
+    const reg = await submitRegistration(api, TERMS_UNKNOWN, {
       email: "mobile_e2e@example.com", displayName: "Mobile E2E",
       handle: "mobile_e2e", password: PASSWORD,
       dateOfBirth: "2000-01-15", termsAccepted: true, locale: "bn",
     });
-    assert.deepEqual(reg.errors, {});
-    const registered = await api.register(reg.values);
+    assert.equal(reg.error, null, JSON.stringify(reg.error));
+    assert.deepEqual(reg.fieldErrors, {});
+    assert.ok(reg.state.current.version);
+    const registered = reg.result;
     assert.equal(registered.accepted, true);
     assert.equal(registered.emailVerified, false); // honest, not verified
     const login = await api.login({ email: "mobile_e2e@example.com", password: PASSWORD });
@@ -209,14 +216,16 @@ test("real API: register->login->tenant->destination pending->payout refusal->te
 
     // Register with consent for the server-issued version, then login.
     terms = toggleTermsConsent(terms, true);
-    const reg = validateRegister({
+    const reg = await submitRegistration(api, terms, {
       email: "mobile_payout@example.com", displayName: "Mobile Payout",
       handle: "mobile_payout", password: PASSWORD,
       dateOfBirth: "2000-01-15", termsAccepted: true, locale: "bn",
     });
-    assert.deepEqual(reg.errors, {});
-    assert.equal(reg.values.termsVersion, terms.current.version);
-    assert.equal((await api.register(reg.values)).accepted, true);
+    assert.equal(reg.error, null, JSON.stringify(reg.error));
+    assert.deepEqual(reg.fieldErrors, {});
+    assert.equal(reg.state.current.version, terms.current.version);
+    assert.equal(reg.result.accepted, true);
+    terms = reg.state;
     const login = await submitLogin(api, LOGIN_UNKNOWN,
       { email: "mobile_payout@example.com", password: PASSWORD });
     assert.equal(login.error, null, JSON.stringify(login.error));
@@ -346,6 +355,230 @@ test("real API: register->login->tenant->destination pending->payout refusal->te
     assert.equal(completed.state.phase, "signed-in");
     assert.equal(completed.state.session.accountId, session.accountId);
     assert.equal((await checkSession(api)).status, "signedIn");
+  } finally {
+    await app.close();
+  }
+});
+
+/** Raw HTTP fixture client — setup only (tenant invite/accept,
+ * which the mobile core has no model for yet). Every asserted
+ * flow below goes through the mobile client/models. */
+function rawClient(base) {
+  const jar = new Map();
+  return {
+    async post(path, body = {}) {
+      const headers = { "content-type": "application/json" };
+      if (jar.size) {
+        headers.cookie = [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
+        const csrf = [...jar].find(([k]) => k.endsWith("csrf"))?.[1];
+        if (csrf) headers["x-csrf-token"] = csrf;
+      }
+      const res = await fetch(`${base}${path}`, {
+        method: "POST", headers, body: JSON.stringify(body),
+      });
+      for (const setCookie of res.headers.getSetCookie()) {
+        const [pair] = setCookie.split(";");
+        const eq = pair.indexOf("=");
+        const name = pair.slice(0, eq).trim();
+        const value = pair.slice(eq + 1).trim();
+        if (value === "" || /max-age=0/i.test(setCookie)) jar.delete(name);
+        else jar.set(name, value);
+      }
+      const json = await res.json().catch(() => null);
+      return { status: res.status, data: json?.data, error: json?.error };
+    },
+  };
+}
+
+test("real API: ops verifies/rejects another's destination + identity kill-switch", async () => {
+  const app = await createWiredApp({ loadModuleCode: false, rateLimit: false });
+  const { port } = await app.start(0);
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const opsApi = createMobileApiClient({
+      base, dev: true, fetchImpl: cookieJarFetch() });
+    const memberApi = createMobileApiClient({
+      base, dev: true, fetchImpl: cookieJarFetch() });
+
+    // Both accounts register through the mobile flow (terms version
+    // fetched from the server at submit) and log in for real.
+    for (const [api, handle] of [[opsApi, "mobile_ops"], [memberApi, "mobile_member"]]) {
+      const reg = await submitRegistration(api, TERMS_UNKNOWN, {
+        email: `${handle}@example.com`, displayName: handle, handle,
+        password: PASSWORD, dateOfBirth: "2000-01-15",
+        termsAccepted: true, locale: "bn",
+      });
+      assert.equal(reg.error, null, JSON.stringify(reg.error));
+      assert.equal(reg.result.accepted, true);
+    }
+    const opsLogin = await opsApi.login(
+      { email: "mobile_ops@example.com", password: PASSWORD });
+    const memberLogin = await memberApi.login(
+      { email: "mobile_member@example.com", password: PASSWORD });
+
+    // Host-bootstrap fixture: platform super-admin is granted by
+    // the host only, never over HTTP (rbac bootstrap is unrouted).
+    app.services.rbac.bootstrapPlatformSuperAdmin(opsLogin.accountId,
+      { by: "host", reason: "wave24 mobile ops e2e operator" });
+    const opsPermissions = await opsApi.platformPermissions();
+    assert.ok(opsPermissions.permissions.includes("platform.wallet.operate"));
+    assert.ok(opsPermissions.permissions.includes("platform.audit.read"));
+    assert.ok(opsPermissions.permissions.includes("platform.kill_switch.toggle"));
+    const memberPermissions = await memberApi.platformPermissions();
+    assert.ok(!memberPermissions.permissions.includes("platform.wallet.operate"));
+
+    // Ops creates the tenant (mobile) and binds context; the member
+    // is invited via the raw fixture, then binds context (mobile).
+    let opsTenants = await loadTenants(opsApi, TENANT_UNKNOWN, null);
+    const created = await createTenantDraft(opsApi, opsTenants, {
+      slug: `mobile-shop-${Date.now().toString(36)}`, kind: "shop",
+      displayName: "Mobile Ops Shop", locale: "bn",
+    });
+    assert.equal(created.error, null, JSON.stringify(created.error));
+    const tenantId = created.tenant.id;
+    const opsSwitched = await switchTenant(
+      opsApi, created.state, createTenantCache(), tenantId);
+    assert.equal(opsSwitched.confirmed, true,
+      JSON.stringify(opsSwitched.state.error));
+
+    const rawOps = rawClient(base);
+    assert.equal((await rawOps.post("/api/v1/auth/login",
+      { email: "mobile_ops@example.com", password: PASSWORD })).status, 200);
+    assert.equal((await rawOps.post("/api/v1/tenants/context",
+      { tenantId })).status, 200);
+    const invite = await rawOps.post(`/api/v1/tenants/${tenantId}/members`,
+      { accountId: memberLogin.accountId, role: "member" });
+    assert.ok([201, 202].includes(invite.status), JSON.stringify(invite));
+    if (invite.data?.status === "pending") {
+      const rawMember = rawClient(base);
+      assert.equal((await rawMember.post("/api/v1/auth/login",
+        { email: "mobile_member@example.com", password: PASSWORD })).status, 200);
+      const accepted = await rawMember.post(
+        `/api/v1/tenants/invites/${invite.data.id}/accept`, {});
+      assert.ok([200, 201].includes(accepted.status), JSON.stringify(accepted));
+    }
+    const memberTenants = await loadTenants(memberApi, TENANT_UNKNOWN, null);
+    assert.ok(memberTenants.tenants.some((t) => t.id === tenantId),
+      JSON.stringify(memberTenants.tenants));
+    const memberSwitched = await switchTenant(
+      memberApi, memberTenants, createTenantCache(), tenantId);
+    assert.equal(memberSwitched.confirmed, true,
+      JSON.stringify(memberSwitched.state.error));
+
+    // Member step-up + registers two destinations: both pending.
+    await memberApi.stepUp({ password: PASSWORD });
+    let memberPayout = (await loadPayoutDestinations(
+      memberApi, PAYOUT_UNKNOWN, tenantId)).state;
+    assert.equal(memberPayout.phase, "ready");
+    const destA = await registerPayoutDestination(memberApi, memberPayout,
+      { destinationRef: "bank:****1111", label: "A", last4: "1111" });
+    assert.equal(destA.error, null, JSON.stringify(destA.error));
+    assert.equal(destA.destination.status, "pending_verification");
+    const destB = await registerPayoutDestination(memberApi, destA.state,
+      { destinationRef: "bank:****2222", label: "B", last4: "2222" });
+    assert.equal(destB.error, null, JSON.stringify(destB.error));
+    assert.equal(destB.destination.status, "pending_verification");
+    memberPayout = destB.state;
+
+    // Member cannot verify their own: model refuses locally and
+    // the raw server gate refuses too (no platform permission).
+    const selfVerify = await verifyPayoutDestination(memberApi, memberPayout,
+      destA.destination, memberLogin.accountId, "self");
+    assert.equal(selfVerify.error.code, "err.cannotVerifyOwn");
+    await assert.rejects(
+      memberApi.verifyPayoutDestination(destA.destination.id, "self"),
+      (err) => err.status === 403);
+
+    // Ops list (mobile model) sees the member's pending destinations
+    // with the platform permission attached.
+    let opsPayout = (await loadPayoutDestinations(
+      opsApi, PAYOUT_UNKNOWN, tenantId)).state;
+    assert.equal(opsPayout.phase, "ready");
+    assert.ok(opsPayout.platformPermissions.includes("platform.wallet.operate"));
+    const pendingA = opsPayout.destinations
+      .find((d) => d.id === destA.destination.id);
+    const pendingB = opsPayout.destinations
+      .find((d) => d.id === destB.destination.id);
+    assert.equal(pendingA.ownerAccountId, memberLogin.accountId);
+    assert.equal(pendingA.status, "pending_verification");
+
+    // Ops verifies A and rejects B through the mobile model.
+    const verified = await verifyPayoutDestination(opsApi, opsPayout,
+      pendingA, opsLogin.accountId, "name-match-e2e");
+    assert.equal(verified.error, null, JSON.stringify(verified.error));
+    assert.equal(verified.destination.status, "verified");
+    assert.equal(verified.destination.verificationRef, "name-match-e2e");
+    opsPayout = verified.state;
+    const rejected = await rejectPayoutDestination(opsApi, opsPayout,
+      pendingB, opsLogin.accountId, "name mismatch e2e");
+    assert.equal(rejected.error, null, JSON.stringify(rejected.error));
+    assert.equal(rejected.destination.status, "rejected");
+    assert.equal(rejected.destination.rejectionReason, "name mismatch e2e");
+
+    // Member re-read agrees with the server record.
+    memberPayout = (await loadPayoutDestinations(
+      memberApi, memberPayout, tenantId)).state;
+    const byId = Object.fromEntries(
+      memberPayout.destinations.map((d) => [d.id, d.status]));
+    assert.equal(byId[destA.destination.id], "verified");
+    assert.equal(byId[destB.destination.id], "rejected");
+
+    // Kill-switch: member is forbidden (model withholds, server 403s),
+    // ops reads the identity snapshot through the model.
+    const memberKill = await loadKillSwitch(
+      memberApi, KILL_SWITCH_UNKNOWN, "identity");
+    assert.equal(memberKill.state.phase, "forbidden");
+    assert.equal(memberKill.state.snapshot, null);
+    await assert.rejects(memberApi.killSwitchSnapshot("identity"),
+      (err) => err.status === 403);
+
+    let kill = (await loadKillSwitch(opsApi, KILL_SWITCH_UNKNOWN, "identity")).state;
+    assert.equal(kill.phase, "ready", JSON.stringify(kill.error));
+    assert.equal(kill.snapshot.flags.registration, true);
+
+    // Disabling without a reason is refused locally (zero network
+    // is unit-proven); with a reason the server records it and the
+    // re-read snapshot proves registration is off.
+    const noReason = await toggleKillSwitch(opsApi, kill,
+      { flag: "registration", enabled: false });
+    assert.equal(noReason.error.code, "err.killSwitchReason");
+    const frozen = await toggleKillSwitch(opsApi, kill,
+      { flag: "registration", enabled: false, reason: "wave24 e2e incident" });
+    assert.equal(frozen.error, null, JSON.stringify(frozen.error));
+    assert.equal(frozen.state.snapshot.flags.registration, false);
+    assert.equal(frozen.record.by, opsLogin.accountId);
+    kill = frozen.state;
+
+    // Registration now honestly refuses 503 MODULE_DISABLED through
+    // the mobile flow; login still works (never gated).
+    const lateApi = createMobileApiClient({
+      base, dev: true, fetchImpl: cookieJarFetch() });
+    const lateReg = await submitRegistration(lateApi, TERMS_UNKNOWN, {
+      email: "mobile_late@example.com", displayName: "Late",
+      handle: "mobile_late", password: PASSWORD,
+      dateOfBirth: "2000-01-15", termsAccepted: true, locale: "bn",
+    });
+    assert.equal(lateReg.result, null);
+    assert.equal(lateReg.error?.status, 503, JSON.stringify(lateReg.error));
+    assert.equal(lateReg.error?.code, "MODULE_DISABLED");
+    const relogin = await memberApi.login(
+      { email: "mobile_member@example.com", password: PASSWORD });
+    assert.equal(relogin.accountId, memberLogin.accountId);
+
+    // Revive (no reason needed) and prove the same registration
+    // now succeeds — the freeze was real, not a client illusion.
+    const revived = await toggleKillSwitch(opsApi, kill,
+      { flag: "registration", enabled: true });
+    assert.equal(revived.error, null, JSON.stringify(revived.error));
+    assert.equal(revived.state.snapshot.flags.registration, true);
+    assert.ok(revived.state.snapshot.history.length >= 2);
+    const lateReg2 = await submitRegistration(lateApi, TERMS_UNKNOWN, {
+      email: "mobile_late@example.com", displayName: "Late",
+      handle: "mobile_late", password: PASSWORD,
+      dateOfBirth: "2000-01-15", termsAccepted: true, locale: "bn",
+    });
+    assert.equal(lateReg2.error, null, JSON.stringify(lateReg2.error));
+    assert.equal(lateReg2.result.accepted, true);
   } finally {
     await app.close();
   }

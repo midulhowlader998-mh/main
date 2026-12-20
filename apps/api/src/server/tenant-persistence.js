@@ -12,6 +12,14 @@
  * Caller config options (providers, gateways, directory, clock,
  * killSwitch, store, …) are honored in construction; a caller
  * killSwitch keeps its flags (toggles still write through).
+ *
+ * Wave 24: `dbForModule(module)` optionally supplies a per-module
+ * adapter (postgres-wiring passes the tenant module adapter for
+ * the app-path pilot — chat/exam/notifications — when runtime
+ * roles are on, so their per-tenant hydrate reads and
+ * write-through mutations run under main_app + app.tenant_id
+ * while kill-switch platform ops stay on main_service). Modules
+ * without an override get `db` exactly as before.
  */
 import { randomBytes, randomUUID } from "node:crypto";
 import { PostgresWalletStore } from "../modules/wallet/postgres-store.ts";
@@ -82,7 +90,9 @@ export async function listTenantIds(db) {
  * failure attribution); `deps` is the caller's *Deps map; `now` is
  * createWiredApp's clock (() => Date) or null.
  */
-export async function hydrateTenantModules(db, tenantIds, deps, hydrate, now) {
+export async function hydrateTenantModules(
+  db, tenantIds, deps, hydrate, now, { dbForModule = null } = {}) {
+  const dbFor = (module) => dbForModule?.(module) ?? db;
   const dateNow = now ?? undefined;
   const msNow = now ? () => now().getTime() : undefined;
   const isoNow = now ? () => now().toISOString() : undefined;
@@ -93,7 +103,7 @@ export async function hydrateTenantModules(db, tenantIds, deps, hydrate, now) {
 
   await hydrate("wallet", "walletDeps",
     deps.walletDeps?.service ?? deps.walletDeps?.store, async () => {
-      const pg = new PostgresWalletStore(db);
+      const pg = new PostgresWalletStore(dbFor("wallet"));
       const store = new InMemoryWalletStore();
       await eachTenant((t) => pg.hydrate(t, store));
       const config = omit(deps.walletDeps, ["service", "store", "actorContext"]);
@@ -105,7 +115,7 @@ export async function hydrateTenantModules(db, tenantIds, deps, hydrate, now) {
 
   await hydrate("billing", "billingDeps",
     deps.billingDeps?.service ?? deps.billingDeps?.store, async () => {
-      const pg = new PostgresBillingStore(db);
+      const pg = new PostgresBillingStore(dbFor("billing"));
       const store = new InMemoryBillingStore();
       await eachTenant((t) => pg.hydrate(t, store));
       // Webhook events are gateway-scoped, not per-tenant.
@@ -119,7 +129,7 @@ export async function hydrateTenantModules(db, tenantIds, deps, hydrate, now) {
 
   await hydrate("learning", "learningDeps",
     deps.learningDeps?.service ?? deps.learningDeps?.repo, async () => {
-      const pg = new PostgresLearningStore(db);
+      const pg = new PostgresLearningStore(dbFor("learning"));
       const repo = createInMemoryRepository();
       // pg.hydrate replaces repo.events/nextEventSeq per tenant;
       // merge them across tenants instead of keeping only the last.
@@ -139,7 +149,7 @@ export async function hydrateTenantModules(db, tenantIds, deps, hydrate, now) {
     });
 
   await hydrate("chat", "chatDeps", deps.chatDeps?.service, async () => {
-    const pg = new PostgresChatStore(db);
+    const pg = new PostgresChatStore(dbFor("chat"));
     const config = omit(deps.chatDeps, ["service"]);
     const store = config.store ?? new ChatStore();
     await eachTenant((t) => pg.hydrate(t, store));
@@ -153,7 +163,7 @@ export async function hydrateTenantModules(db, tenantIds, deps, hydrate, now) {
   });
 
   await hydrate("support", "supportDeps", deps.supportDeps?.service, async () => {
-    const pg = new PostgresSupportStore(db);
+    const pg = new PostgresSupportStore(dbFor("support"));
     const config = omit(deps.supportDeps, ["service"]);
     const store = config.store ?? new SupportStore();
     await eachTenant((t) => pg.hydrate(t, store));
@@ -171,7 +181,7 @@ export async function hydrateTenantModules(db, tenantIds, deps, hydrate, now) {
 
   await hydrate("notifications", "notificationsDeps",
     deps.notificationsDeps?.service, async () => {
-      const pg = new PostgresNotificationsStore(db);
+      const pg = new PostgresNotificationsStore(dbFor("notifications"));
       const config = omit(deps.notificationsDeps, ["service"]);
       const store = config.store ?? new NotificationStore();
       await eachTenant((t) => pg.hydrate(t, store));
@@ -186,7 +196,7 @@ export async function hydrateTenantModules(db, tenantIds, deps, hydrate, now) {
 
   await hydrate("institution", "institutionDeps",
     deps.institutionDeps?.service, async () => {
-      const pg = new PostgresInstitutionStore(db);
+      const pg = new PostgresInstitutionStore(dbFor("institution"));
       const config = omit(deps.institutionDeps, ["service"]);
       const service = new InstitutionService({
         ...(isoNow ? { now: isoNow } : {}),
@@ -217,7 +227,7 @@ export async function hydrateTenantModules(db, tenantIds, deps, hydrate, now) {
     });
 
   await hydrate("exam", "examDeps", deps.examDeps?.service, async () => {
-    const pg = new PostgresExamStore(db);
+    const pg = new PostgresExamStore(dbFor("exam"));
     const config = omit(deps.examDeps, ["service"]);
     const store = config.store ?? new ExamStore({
       idgen: (prefix) => `${prefix}_${randomUUID()}`,
@@ -233,7 +243,7 @@ export async function hydrateTenantModules(db, tenantIds, deps, hydrate, now) {
   });
 
   await hydrate("files", "filesDeps", deps.filesDeps?.service, async () => {
-    const pg = new PostgresFilesStore(db);
+    const pg = new PostgresFilesStore(dbFor("files"));
     const config = omit(deps.filesDeps, [
       "service", "confirmUploadReceived", "verifyScannerSignature",
       "deliverBytes", "deleteBytes",
@@ -262,7 +272,7 @@ export async function hydrateTenantModules(db, tenantIds, deps, hydrate, now) {
   });
 
   await hydrate("audit", "auditDeps", deps.auditDeps?.service, async () => {
-    const pg = new PostgresAuditStore(db);
+    const pg = new PostgresAuditStore(dbFor("audit"));
     // tenantId/onError in auditDeps are the login-chain binding,
     // not AuditService options.
     const config = omit(deps.auditDeps, ["service", "tenantId", "onError"]);
@@ -279,7 +289,7 @@ export async function hydrateTenantModules(db, tenantIds, deps, hydrate, now) {
 
   await hydrate("language", "languageDeps",
     deps.languageDeps?.service, async () => {
-      const pg = new PostgresLanguageStore(db);
+      const pg = new PostgresLanguageStore(dbFor("language"));
       const config = omit(deps.languageDeps, ["service"]);
       const store = config.store ?? new LanguageStore();
       const service = new LanguageService({

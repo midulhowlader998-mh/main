@@ -48,6 +48,26 @@
  *            gates, tenant context, step-up stamp, no response
  *            field stripping beyond the institution route's own).
  *
+ * Wave 24 Dev2 batch (41 more operations, same rule):
+ *   community routes.ts body picks/String() coercions, groups.ts /
+ *            posts.ts / qa.ts bounds + returns, types.ts shapes
+ *            (epoch-ms integer timestamps, not date-time),
+ *            errors.ts status map, store.ts rate limits,
+ *            service.ts kill-switch gates.
+ *   chat     comms-wiring.js route picks + error status mapping,
+ *            service.js views/bounds/defaults (body 4000, group
+ *            name 120, 500 members, 6 default reactions),
+ *            directory.js requireId (<=200), kill-switch/rate-limit.
+ *   support  routes.js picks, service.js ticketView/stats + state
+ *            machine, validation.js bounds, states.js vocabularies,
+ *            sla.js leg states, errors.js status defaults.
+ *   notifications comms-wiring.js picks/clamps/in_app-only enqueue,
+ *            service.js enqueue/inbox/delivery shapes, preferences.js
+ *            merge validation, templates.js locales/categories,
+ *            store.js stats.
+ *   wiring   server/comms-wiring.js (tenant-member gate, actor/role
+ *            derivation, body allowlists, spoof-key stripping).
+ *
  * Honesty rules, same as openapi.js: where the server coerces instead
  * of rejecting (locale, rememberMe, deviceLabel) or answers a
  * malformed credential with the generic AUTH_INVALID (login), the
@@ -1130,6 +1150,511 @@ const feesIdemHeaderParam = {
     "the two is required; non-blank, <= 128 chars.",
   schema: { type: "string", maxLength: 128 },
 };
+
+// ---- community (Wave 24) --------------------------------------------------
+// Timestamps in this module are epoch-millisecond integers (types.ts),
+// never ISO strings — the schemas say integer, not date-time.
+
+const bool = (extra = {}) => ({ type: "boolean", ...extra });
+const epochMs = (extra = {}) => int({ minimum: 0, description: "Epoch milliseconds.", ...extra });
+const nullableEpochMs = () => ({ type: ["integer", "null"], minimum: 0, description: "Epoch milliseconds or null." });
+const countMap = (description) => ({
+  type: "object", additionalProperties: { type: "integer", minimum: 0 },
+  ...(description ? { description } : {}),
+});
+const pageOf = (item) => obj(["items", "total", "page", "pageSize"], {
+  items: { type: "array", items: item },
+  total: int({ minimum: 0 }),
+  page: int({ minimum: 1 }),
+  pageSize: int({ minimum: 1, maximum: 100 }),
+});
+const pageParams = [
+  queryParam("page", { type: "string" },
+    "Page number, read with Number(); a non-integer or <1 value is coerced to page 1, never an error."),
+  queryParam("pageSize", { type: "string" },
+    "Page size, read with Number(); default 20, integers are clamped to 1-100, non-integers fall back to 20."),
+];
+
+const communityGroup = obj(
+  ["id", "slug", "name", "description", "kind", "visibility", "joinPolicy",
+   "commentsEnabled", "ownerId", "memberCount", "createdAt", "updatedAt", "archivedAt"],
+  {
+    id: str(), slug: str(), name: str(), description: str(),
+    kind: { type: "string", enum: ["group", "channel"] },
+    visibility: { type: "string", enum: ["public", "private"] },
+    joinPolicy: { type: "string", enum: ["open", "approval", "invite_only"] },
+    commentsEnabled: {
+      description:
+        "Boolean in normal use. Create stores the sent value " +
+        "uncoerced, so a non-boolean sent at creation is echoed " +
+        "here until a PATCH coerces it to boolean.",
+    },
+    ownerId: str(),
+    memberCount: int({ minimum: 0, description: "Active members only." }),
+    createdAt: epochMs(), updatedAt: epochMs(), archivedAt: nullableEpochMs(),
+  },
+);
+
+const communityMembership = obj(
+  ["groupId", "userId", "role", "status", "joinedAt", "decidedBy", "banReason"],
+  {
+    groupId: str(), userId: str(),
+    role: { type: "string", enum: ["owner", "admin", "member"] },
+    status: { type: "string", enum: ["active", "pending", "banned"] },
+    joinedAt: epochMs(), decidedBy: nullableStr(), banReason: str(),
+  },
+);
+
+const communityPost = obj(
+  ["id", "groupId", "authorId", "body", "pinned", "editCount", "commentCount",
+   "reactionCounts", "createdAt", "updatedAt", "removedAt", "removedBy", "removalReason"],
+  {
+    id: str(), groupId: str(), authorId: str(),
+    body: str({ description: "Blanked to \"\" on removal; the tombstone row remains." }),
+    pinned: bool(), editCount: int({ minimum: 0 }), commentCount: int({ minimum: 0 }),
+    reactionCounts: countMap("Reaction type to count; only types present appear."),
+    createdAt: epochMs(), updatedAt: epochMs(),
+    removedAt: nullableEpochMs(), removedBy: nullableStr(), removalReason: str(),
+  },
+);
+
+const communityComment = obj(
+  ["id", "postId", "groupId", "authorId", "parentCommentId", "body", "editCount",
+   "reactionCounts", "createdAt", "updatedAt", "removedAt", "removedBy", "removalReason"],
+  {
+    id: str(), postId: str(), groupId: str(), authorId: str(),
+    parentCommentId: nullableStr({ description: "One reply level only." }),
+    body: str({ description: "Blanked to \"\" on removal." }),
+    editCount: int({ minimum: 0 }),
+    reactionCounts: countMap("Reaction type to count; only types present appear."),
+    createdAt: epochMs(), updatedAt: epochMs(),
+    removedAt: nullableEpochMs(), removedBy: nullableStr(), removalReason: str(),
+  },
+);
+
+const communityReaction = obj(
+  ["targetType", "targetId", "userId", "type", "createdAt"],
+  {
+    targetType: { type: "string", enum: ["post", "comment"] },
+    targetId: str(), userId: str(),
+    type: { type: "string", enum: ["like", "love", "insightful", "celebrate", "support"] },
+    createdAt: epochMs(),
+  },
+);
+
+const communityQuestion = obj(
+  ["id", "groupId", "authorId", "title", "body", "tags", "acceptedAnswerId",
+   "answerCount", "score", "createdAt", "updatedAt", "removedAt", "removedBy"],
+  {
+    id: str(), groupId: str(), authorId: str(), title: str(), body: str(),
+    tags: { type: "array", items: str(), maxItems: 5 },
+    acceptedAnswerId: nullableStr(),
+    answerCount: int({ minimum: 0 }),
+    score: int({ description: "Upvotes minus downvotes; may be negative." }),
+    createdAt: epochMs(), updatedAt: epochMs(),
+    removedAt: nullableEpochMs(), removedBy: nullableStr(),
+  },
+);
+
+const communityAnswer = obj(
+  ["id", "questionId", "groupId", "authorId", "body", "score",
+   "createdAt", "updatedAt", "removedAt", "removedBy"],
+  {
+    id: str(), questionId: str(), groupId: str(), authorId: str(), body: str(),
+    score: int({ description: "Upvotes minus downvotes; may be negative." }),
+    createdAt: epochMs(), updatedAt: epochMs(),
+    removedAt: nullableEpochMs(), removedBy: nullableStr(),
+  },
+);
+
+// Body text the handler coerces with String(body ?? "") before the
+// service trims and bounds it: a JSON number/object is stringified,
+// only missing/null/blank/over-long is a validation error.
+const coercedBodyField = (maxLength) => str({
+  minLength: 1, maxLength,
+  description:
+    `Trimmed, 1-${maxLength} chars after trimming. The handler ` +
+    "coerces with String(value ?? \"\"), so a non-string JSON value " +
+    "is stringified rather than rejected for its type.",
+});
+
+// ---- chat (Wave 24) -------------------------------------------------------
+
+const chatIdField = (description) => str({
+  minLength: 1, maxLength: 200,
+  description: description ?? "Non-blank id string, <= 200 chars (requireId).",
+});
+
+const chatParticipant = obj(["userId", "role", "joinedAt", "muted"], {
+  userId: str(),
+  role: { type: "string", enum: ["owner", "admin", "member"] },
+  joinedAt: dateTime(), muted: bool(),
+});
+
+const chatConversationProps = {
+  id: str(), tenantId: str(),
+  kind: { type: "string", enum: ["direct", "group"] },
+  name: nullableStr({ description: "Group name; null for direct conversations." }),
+  sharedGroupId: nullableStr({
+    description: "Community group that authorised a direct chat; null for group chats.",
+  }),
+  createdBy: str(), createdAt: dateTime(), archivedAt: nullableDateTime(),
+  lastSeq: int({ minimum: 0 }),
+  lastMessageAt: nullableDateTime(),
+  participantIds: { type: "array", items: str(), description: "Active participants, sorted." },
+  participants: { type: "array", items: chatParticipant },
+  unreadCount: int({ minimum: 0, description: "For the caller; blocked authors' messages excluded." }),
+  muted: bool({ description: "For the caller." }),
+};
+const chatConversationRequired = Object.keys(chatConversationProps);
+const chatConversation = obj(chatConversationRequired, chatConversationProps);
+const chatConversationListItem = obj(
+  [...chatConversationRequired, "lastMessage"],
+  {
+    ...chatConversationProps,
+    lastMessage: {
+      type: ["object", "null"],
+      required: ["id", "authorId", "body", "at"],
+      properties: {
+        id: str(), authorId: str(), body: str(), at: dateTime(),
+      },
+      additionalProperties: false,
+      description:
+        "Latest visible message the caller may see (never held, " +
+        "deleted or blocked-author content); null when none.",
+    },
+  },
+);
+
+const chatMessage = obj(
+  ["id", "conversationId", "tenantId", "seq", "authorId", "status", "body",
+   "replyToId", "clientMessageId", "createdAt", "visibleAt", "editedAt",
+   "editCount", "deletedAt", "deletedBy", "reactions", "myReactions", "readBy"],
+  {
+    id: str(), conversationId: str(), tenantId: str(),
+    seq: int({ minimum: 1, description: "Per-conversation sequence, from 1." }),
+    authorId: str(),
+    status: { type: "string", enum: ["visible", "held", "rejected", "deleted"] },
+    body: nullableStr({
+      description:
+        "Null tombstone for deleted/rejected messages (moderators " +
+        "still see the retained body in moderation views).",
+    }),
+    replyToId: nullableStr(), clientMessageId: nullableStr(),
+    createdAt: dateTime(), visibleAt: nullableDateTime(),
+    editedAt: nullableDateTime(), editCount: int({ minimum: 0 }),
+    deletedAt: nullableDateTime(), deletedBy: nullableStr(),
+    reactions: countMap("Emoji to count; only emoji present appear."),
+    myReactions: { type: "array", items: str(), description: "Emoji the caller reacted with." },
+    readBy: {
+      type: "array",
+      items: obj(["userId", "readAt"], { userId: str(), readAt: dateTime() }),
+      description: "Only participants who actually marked read past this message.",
+    },
+    holdReason: str({
+      description:
+        "Present only while status is \"held\": \"under_review\" for " +
+        "the author, the real trigger for moderators.",
+    }),
+    editHistory: {
+      type: "array",
+      items: obj(["body", "at"], { body: str(), at: dateTime() }),
+      description: "Present only in moderator views, never for participants.",
+    },
+  },
+);
+
+const chatBodyField = str({
+  minLength: 1, maxLength: 4000,
+  description:
+    "Trimmed, 1-4000 chars after trimming (default maxBodyLength). " +
+    "A non-string value is 400 INVALID_BODY, never coerced.",
+});
+
+// ---- support (Wave 24) ----------------------------------------------------
+
+const supportIdField = (description) => str({
+  minLength: 1, maxLength: 128, pattern: "^\\S+$",
+  description: description ??
+    "Id string, 1-128 chars, no whitespace/control characters.",
+});
+const supportPriorities = ["low", "normal", "high", "urgent"];
+const supportStates = ["new", "open", "pending_customer", "on_hold", "resolved", "closed"];
+const supportTagsField = {
+  type: "array", maxItems: 20,
+  items: str({ pattern: "^[a-z0-9][a-z0-9_-]{0,39}$" }),
+  description:
+    "At most 20 lowercase slug tags (<= 40 chars each); duplicates " +
+    "are deduplicated. Absent or null means no tags.",
+};
+const supportAttachment = {
+  type: "object",
+  required: ["name", "sizeBytes", "contentType"],
+  properties: {
+    name: str({ minLength: 1, maxLength: 255, description: "Trimmed, 1-255 chars." }),
+    sizeBytes: int({ minimum: 0, maximum: 26214400, description: "0 to 25 MiB." }),
+    contentType: str({
+      minLength: 3, maxLength: 127, pattern: "^[\\w.+-]+/[\\w.+-]+$",
+      description: "MIME shape type/subtype.",
+    }),
+    storageKey: supportIdField("Optional host storage reference."),
+  },
+  description:
+    "Attachment reference only: this module does not upload, store, " +
+    "scan or serve files. Unknown fields inside an attachment are ignored.",
+};
+const supportAttachmentsField = {
+  type: ["array", "null"], maxItems: 10, items: supportAttachment,
+  description: "At most 10 references; absent or null means none.",
+};
+const supportExpectedVersion = {
+  type: ["integer", "null"],
+  description:
+    "Optimistic-concurrency guard: absent or null skips the check; " +
+    "a value different from the ticket's current version is " +
+    "409 VERSION_CONFLICT.",
+};
+const supportReasonField = (description) => ({
+  type: ["string", "null"], minLength: 3, maxLength: 500,
+  description: description ?? "Trimmed, 3-500 chars when given; null/absent means none.",
+});
+
+const supportMessage = obj(
+  ["id", "authorId", "authorRole", "visibility", "body", "attachments",
+   "viaMacroId", "createdAt"],
+  {
+    id: str(), authorId: str(),
+    authorRole: { type: "string", enum: ["requester", "agent", "admin"] },
+    visibility: { type: "string", enum: ["public", "internal"] },
+    body: str(),
+    attachments: { type: "array", items: supportAttachment },
+    viaMacroId: nullableStr(),
+    createdAt: dateTime(),
+  },
+);
+
+const supportCsat = {
+  type: ["object", "null"],
+  required: ["rating", "comment", "submittedBy", "resolutionCycle", "submittedAt"],
+  properties: {
+    rating: int({ minimum: 1, maximum: 5 }),
+    comment: nullableStr({ maxLength: 1000 }),
+    submittedBy: str(),
+    resolutionCycle: int({ minimum: 1 }),
+    submittedAt: dateTime(),
+  },
+  additionalProperties: false,
+};
+
+const supportSlaLeg = obj(
+  ["targetMinutes", "state", "dueAt", "remainingMs", "elapsedMs"],
+  {
+    targetMinutes: int({ minimum: 1 }),
+    state: {
+      type: "string",
+      enum: ["met", "breached", "pending", "paused", "not_applicable"],
+    },
+    dueAt: nullableDateTime(),
+    remainingMs: {
+      type: ["integer", "null"],
+      description: "Negative once breached; null when not_applicable.",
+    },
+    elapsedMs: { type: ["integer", "null"], description: "Excludes paused time." },
+  },
+);
+
+const supportSlaPolicyEntry = obj(["firstResponseMinutes", "resolutionMinutes"], {
+  firstResponseMinutes: int({ minimum: 1 }),
+  resolutionMinutes: int({ minimum: 1 }),
+});
+
+// Requester view hides internal notes, events, csatHistory and the SLA
+// policy snapshot; staff view adds the last three (optional below).
+const supportTicket = obj(
+  ["id", "tenantId", "requesterId", "subject", "category", "channel",
+   "priority", "status", "assigneeId", "team", "tags", "createdAt",
+   "updatedAt", "firstResponseAt", "resolvedAt", "closedAt", "reopenCount",
+   "resolutionCycle", "escalationLevel", "version", "csat", "sla", "messages"],
+  {
+    id: str(), tenantId: str(), requesterId: str(), subject: str(),
+    category: {
+      type: "string",
+      enum: ["general", "technical", "billing", "account", "abuse_report", "other"],
+    },
+    channel: { type: "string", enum: ["web", "email", "chat", "api", "phone"] },
+    priority: { type: "string", enum: supportPriorities },
+    status: { type: "string", enum: supportStates },
+    assigneeId: nullableStr(), team: nullableStr(),
+    tags: { type: "array", items: str() },
+    createdAt: dateTime(), updatedAt: dateTime(),
+    firstResponseAt: nullableDateTime(),
+    resolvedAt: nullableDateTime(), closedAt: nullableDateTime(),
+    reopenCount: int({ minimum: 0 }),
+    resolutionCycle: int({ minimum: 1 }),
+    escalationLevel: int({ minimum: 0 }),
+    version: int({ minimum: 1 }),
+    csat: supportCsat,
+    sla: obj(["priority", "clockPaused", "pausedMs", "breached", "firstResponse", "resolution"], {
+      priority: { type: "string", enum: supportPriorities },
+      clockPaused: bool({ description: "True in pending_customer / on_hold." }),
+      pausedMs: int({ minimum: 0 }),
+      breached: bool(),
+      firstResponse: supportSlaLeg,
+      resolution: supportSlaLeg,
+    }),
+    messages: {
+      type: "array", items: supportMessage,
+      description: "Internal notes are present only in the staff view.",
+    },
+    csatHistory: {
+      type: "array", items: supportCsat,
+      description: "Staff view only: ratings archived by reopens.",
+    },
+    events: {
+      type: "array",
+      items: obj(["type", "at", "actorId", "details"], {
+        type: str(), at: dateTime(), actorId: str(),
+        details: { type: "object", additionalProperties: true },
+      }),
+      description: "Staff view only.",
+    },
+    slaPolicySnapshot: obj(supportPriorities, {
+      low: supportSlaPolicyEntry, normal: supportSlaPolicyEntry,
+      high: supportSlaPolicyEntry, urgent: supportSlaPolicyEntry,
+    }),
+  },
+);
+
+const supportCsatStats = obj(
+  ["tenantId", "ratedCount", "eligibleCount", "average", "responseRate", "distribution"],
+  {
+    tenantId: str(),
+    ratedCount: int({ minimum: 0 }),
+    eligibleCount: int({ minimum: 0, description: "Tickets currently resolved/closed." }),
+    average: {
+      type: ["number", "null"],
+      description: "Null (not 0) when nothing is rated yet.",
+    },
+    responseRate: {
+      type: ["number", "null"],
+      description: "rated/eligible, 0-1; null when none are eligible.",
+    },
+    distribution: obj(["1", "2", "3", "4", "5"], {
+      "1": int({ minimum: 0 }), "2": int({ minimum: 0 }),
+      "3": int({ minimum: 0 }), "4": int({ minimum: 0 }),
+      "5": int({ minimum: 0 }),
+    }),
+  },
+);
+
+// ---- notifications (Wave 24) ----------------------------------------------
+
+const notificationCategories = ["security", "transactional", "learning", "social", "marketing"];
+const notificationChannels = ["in_app", "email", "sms", "push"];
+
+const notificationPreferences = obj(
+  ["locale", "channels", "categories", "quietHours"],
+  {
+    locale: { type: "string", enum: ["bn", "en"] },
+    channels: obj(notificationChannels, {
+      in_app: bool(), email: bool(), sms: bool(), push: bool(),
+    }),
+    categories: obj(notificationCategories, {
+      security: bool(), transactional: bool(), learning: bool(),
+      social: bool(), marketing: bool(),
+    }),
+    quietHours: obj(["enabled", "start", "end", "utcOffsetMinutes"], {
+      enabled: bool(),
+      start: str({ pattern: "^([01]\\d|2[0-3]):[0-5]\\d$", description: "HH:MM 24h local." }),
+      end: str({ pattern: "^([01]\\d|2[0-3]):[0-5]\\d$", description: "HH:MM 24h local; must differ from start." }),
+      utcOffsetMinutes: int({ maximum: 840, description: "Integer in [-720, 840]." }),
+    }),
+  },
+);
+
+const notificationInboxItem = obj(
+  ["deliveryId", "notificationId", "templateId", "category", "subject",
+   "body", "createdAt", "deliveredAt", "readAt"],
+  {
+    deliveryId: str(), notificationId: str(), templateId: str(),
+    category: { type: "string", enum: notificationCategories },
+    subject: str(), body: str(),
+    createdAt: dateTime(), deliveredAt: dateTime(),
+    readAt: nullableDateTime(),
+  },
+);
+
+const notificationDelivery = obj(
+  ["id", "notificationId", "tenantId", "userId", "channel", "status",
+   "reason", "destination", "attempts", "nextAttemptAt", "provider",
+   "providerMessageId", "sentAt", "deliveredAt", "readAt", "lastError",
+   "createdAt", "updatedAt"],
+  {
+    id: str(), notificationId: str(), tenantId: str(), userId: str(),
+    channel: { type: "string", enum: notificationChannels },
+    status: {
+      type: "string",
+      enum: ["queued", "sending", "sent", "delivered", "bounced",
+        "suppressed", "no_provider", "failed", "cancelled"],
+      description:
+        "External \"delivered\" is set only by a matching provider " +
+        "receipt; provider acceptance is \"sent\", nothing more. " +
+        "in_app \"delivered\" means the inbox write happened.",
+    },
+    reason: nullableStr({
+      description:
+        "e.g. channel_opt_out, category_opt_out, quiet_hours, " +
+        "missing_destination, no_provider_configured, " +
+        "retry_scheduled, cancelled_by_caller.",
+    }),
+    destination: nullableStr({
+      description: "Recipient userId for in_app; the external address for host enqueues.",
+    }),
+    attempts: int({ minimum: 0 }),
+    nextAttemptAt: dateTime(),
+    provider: nullableStr(), providerMessageId: nullableStr(),
+    sentAt: nullableDateTime(), deliveredAt: nullableDateTime(),
+    readAt: nullableDateTime(), lastError: nullableStr(),
+    createdAt: dateTime(), updatedAt: dateTime(),
+  },
+);
+
+const notificationRecord = obj(
+  ["id", "tenantId", "userId", "senderId", "templateId", "category",
+   "locale", "vars", "rendered", "idempotencyKey", "dedupeKey",
+   "priority", "createdAt"],
+  {
+    id: str(), tenantId: str(), userId: str(),
+    senderId: nullableStr({ description: "Session account, forced server-side on HTTP enqueue." }),
+    templateId: str(),
+    category: { type: "string", enum: notificationCategories },
+    locale: { type: "string", enum: ["bn", "en"] },
+    vars: {
+      type: "object",
+      additionalProperties: { type: ["string", "number", "boolean"] },
+    },
+    rendered: obj(
+      ["templateId", "category", "locale", "subject", "body", "bodyHtml",
+       "sms", "pushTitle", "pushBody"],
+      {
+        templateId: str(),
+        category: { type: "string", enum: notificationCategories },
+        locale: { type: "string", enum: ["bn", "en"] },
+        subject: str(), body: str(), bodyHtml: str(),
+        sms: str(), pushTitle: str(), pushBody: str(),
+      },
+    ),
+    idempotencyKey: nullableStr(),
+    dedupeKey: nullableStr(),
+    priority: int({ description: "Higher is processed first." }),
+    createdAt: dateTime(),
+  },
+);
+
+const notificationView = obj(["notification", "deliveries"], {
+  notification: notificationRecord,
+  deliveries: { type: "array", items: notificationDelivery },
+});
 
 export const CORE_SCHEMA_OVERRIDES = Object.freeze({
   "POST /api/v1/auth/register": registerOverride,
@@ -2338,4 +2863,1098 @@ export const CORE_SCHEMA_OVERRIDES = Object.freeze({
     },
   },
 
+  // ---- community core (Wave 24) -------------------------------------------
+  "GET /api/v1/community/groups": {
+    summary: "List public, non-archived groups/channels (anonymous discovery)",
+    parameters: [
+      queryParam("kind", { type: "string" },
+        "Exact-match filter. Any value other than \"group\"/\"channel\" simply matches nothing; it is not validated."),
+      queryParam("search", { type: "string" },
+        "Case-insensitive substring match on name or description."),
+      ...pageParams,
+    ],
+    responses: {
+      "200": ok("Page of groups, most members first.", pageOf(communityGroup)),
+    },
+  },
+
+  "GET /api/v1/community/groups/by-slug/:slug": {
+    summary: "Get one group by slug (private groups hide from non-members)",
+    responses: {
+      "200": ok("The group. A signed-in active member may read their private group; anonymous callers only public ones.", communityGroup),
+      "404": err("404 NOT_FOUND — unknown slug, or a private group the caller is not an active member of (indistinguishable)."),
+    },
+  },
+
+  "POST /api/v1/community/groups": {
+    summary: "Create a group or channel (caller becomes owner)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["name"],
+      properties: {
+        name: str({ minLength: 1, maxLength: 100, description: "Trimmed, 1-100 chars; the slug is derived from it (deduplicated with -2, -3, ...)." }),
+        description: {
+          type: ["string", "null"], maxLength: 2000,
+          description: "Optional, trimmed, <= 2000 chars; absent/null becomes \"\". A non-string value is 400 VALIDATION.",
+        },
+        kind: {
+          type: ["string", "null"], enum: ["group", "channel", null],
+          description: "Default \"group\" when absent or null; any other value is 400 VALIDATION. Channels: only owner/admins post, no Q&A.",
+        },
+        visibility: {
+          type: ["string", "null"], enum: ["public", "private", null],
+          description: "Default \"public\" when absent or null; any other value is 400 VALIDATION.",
+        },
+        joinPolicy: {
+          type: ["string", "null"], enum: ["open", "approval", "invite_only", null],
+          description: "Default \"open\" for public, \"approval\" for private (absent or null); any other value is 400 VALIDATION.",
+        },
+        commentsEnabled: {
+          description:
+            "Default true when absent or null. The value is stored " +
+            "as sent (not coerced to boolean); only a falsy value " +
+            "turns comments off. Send a boolean.",
+        },
+      },
+    }, "Only name/description/kind/visibility/joinPolicy/commentsEnabled " +
+       "are read (handler allowlist); actor/role/tenant claims in the " +
+       "body are stripped and ignored."),
+    responses: {
+      "201": ok("Created group with memberCount 1 (the owner).", communityGroup),
+      "400": err("400 VALIDATION — name/description bounds or kind/visibility/joinPolicy outside their enums."),
+      "403": err("403 SUSPENDED — the caller's community access is suspended."),
+      "503": err("503 MODULE_DISABLED — community groupCreation/module kill-switch is off."),
+    },
+  },
+
+  "PATCH /api/v1/community/groups/:id": {
+    summary: "Update group settings (owner/admin only)",
+    requestBody: jsonBody({
+      type: "object",
+      properties: {
+        name: str({ minLength: 1, maxLength: 100, description: "Trimmed, 1-100 chars when present; the slug does not change." }),
+        description: {
+          type: ["string", "null"], maxLength: 2000,
+          description: "Trimmed, <= 2000 chars when present; null becomes \"\".",
+        },
+        joinPolicy: { type: "string", enum: ["open", "approval", "invite_only"] },
+        commentsEnabled: bool({
+          description: "Coerced: only literal true enables; any other present value disables.",
+        }),
+      },
+    }, "Partial update: only name/description/joinPolicy/commentsEnabled " +
+       "are read; kind and visibility cannot be changed here and are " +
+       "ignored if sent. An empty object changes nothing but updatedAt."),
+    responses: {
+      "200": ok("Updated group.", communityGroup),
+      "400": err("400 VALIDATION — name/description bounds or joinPolicy outside its enum."),
+      "403": err("403 NOT_MEMBER (caller is not an active member), BANNED, or FORBIDDEN (member but not owner/admin)."),
+      "404": err("404 NOT_FOUND — unknown group id."),
+      "503": err("503 MODULE_DISABLED — community module kill-switch is off."),
+    },
+  },
+
+  "POST /api/v1/community/groups/:id/join": {
+    summary: "Join a group (open, approval-pending, or by invite code)",
+    requestBody: jsonBody({
+      type: "object",
+      properties: {
+        inviteCode: str({
+          description:
+            "Optional. Absent or \"\" joins by the group's policy " +
+            "(open: active, approval: pending, invite_only: refused). " +
+            "A non-empty code is hash-checked against live invites " +
+            "and consumed on success. Send a string; the value is " +
+            "not type-validated before hashing.",
+        }),
+      },
+    }, "No other body fields are read."),
+    responses: {
+      "201": ok(
+        "The caller's membership: status \"active\" (open/invite) or " +
+        "\"pending\" (approval). Re-joining while pending returns the " +
+        "same pending membership, still 201.",
+        communityMembership),
+      "403": err("403 BANNED (banned from this group) or SUSPENDED (community access suspended)."),
+      "404": err("404 NOT_FOUND — unknown group id."),
+      "409": err("409 ALREADY_MEMBER — already an active member; INVALID_STATE — group is archived (read-only)."),
+      "422": err("422 INVITE_INVALID — invite-only group without a code, or the code is invalid/expired/fully used/revoked."),
+      "429": err("429 RATE_LIMITED — global limit, or the per-account invite-guessing bucket (default 20/hour) when a code is sent."),
+      "503": err("503 MODULE_DISABLED — community module kill-switch is off."),
+    },
+  },
+
+  "POST /api/v1/community/groups/:id/leave": {
+    summary: "Leave a group (owner must transfer ownership first)",
+    requestBody: jsonBody({ type: "object", properties: {} },
+      "No body fields are read."),
+    responses: {
+      "200": ok("Left; the membership row is deleted.", obj(["left"], { left: { const: true } })),
+      "403": err("403 NOT_MEMBER — not a member, or banned (a ban is not a membership to leave)."),
+      "404": err("404 NOT_FOUND — unknown group id."),
+      "409": err("409 INVALID_STATE — the owner must transfer ownership before leaving."),
+      "503": err("503 MODULE_DISABLED — community module kill-switch is off."),
+    },
+  },
+
+  "GET /api/v1/community/groups/:id/posts": {
+    summary: "List a group's posts (pinned first, then newest)",
+    parameters: pageParams,
+    responses: {
+      "200": ok(
+        "Page of posts, including removed tombstones (body \"\"). " +
+        "Private groups are readable only by signed-in active members.",
+        pageOf(communityPost)),
+      "404": err("404 NOT_FOUND — unknown group, or a private group the caller is not an active member of."),
+    },
+  },
+
+  "POST /api/v1/community/groups/:id/posts": {
+    summary: "Create a post in a group (channel: owner/admins only)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["body"],
+      properties: { body: coercedBodyField(10000) },
+    }, "Only body is read; author/group come from the session and path."),
+    responses: {
+      "201": ok("Created post.", communityPost),
+      "400": err("400 VALIDATION — body missing, blank or over 10000 chars after trimming."),
+      "403": err("403 NOT_MEMBER, BANNED, SUSPENDED, or FORBIDDEN (plain member posting in a channel)."),
+      "404": err("404 NOT_FOUND — unknown group id."),
+      "409": err("409 INVALID_STATE — group is archived (read-only)."),
+      "429": err("429 RATE_LIMITED — global limit or the per-account post bucket (default 10/minute)."),
+      "503": err("503 MODULE_DISABLED — community posting/module kill-switch is off."),
+    },
+  },
+
+  "POST /api/v1/community/posts/:id/comments": {
+    summary: "Comment on a post (one reply level)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["body"],
+      properties: {
+        body: coercedBodyField(5000),
+        parentCommentId: {
+          type: ["string", "null"],
+          description:
+            "Optional parent comment on the same post; absent, null " +
+            "or \"\" means a top-level comment. A reply to a reply " +
+            "is 400 VALIDATION.",
+        },
+      },
+    }, "Only body/parentCommentId are read."),
+    responses: {
+      "201": ok("Created comment; the post's commentCount rises.", communityComment),
+      "400": err("400 VALIDATION — body bounds, or parentCommentId names a reply (nesting is one level)."),
+      "403": err("403 NOT_MEMBER, BANNED, SUSPENDED, or BLOCKED (the post/parent author blocked the caller)."),
+      "404": err("404 NOT_FOUND — unknown post, or parent comment not on this post."),
+      "409": err("409 INVALID_STATE — archived group, comments turned off, or the post/parent comment is removed."),
+      "429": err("429 RATE_LIMITED — global limit or the per-account comment bucket (default 30/minute)."),
+      "503": err("503 MODULE_DISABLED — community posting/module kill-switch is off."),
+    },
+  },
+
+  "POST /api/v1/community/reactions": {
+    summary: "Toggle/replace the caller's reaction on a post or comment",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["targetType", "targetId", "type"],
+      properties: {
+        targetType: {
+          type: "string", enum: ["post", "comment"],
+          description:
+            "Any value other than \"post\" is treated as \"comment\" " +
+            "by the service (not validated) — send exactly one of the two.",
+        },
+        targetId: str({
+          description: "Coerced with String(value ?? \"\"); an unknown id is 404 NOT_FOUND.",
+        }),
+        type: {
+          type: "string",
+          enum: ["like", "love", "insightful", "celebrate", "support"],
+          description: "Coerced with String(value ?? \"\") before the enum check.",
+        },
+      },
+    }, "One reaction per user per target: the same type again toggles " +
+       "it off, a different type replaces it."),
+    responses: {
+      "200": ok(
+        "The caller's current reaction (null after toggling off) and " +
+        "the target's full reaction counts.",
+        obj(["reaction", "counts"], {
+          reaction: {
+            ...communityReaction, type: ["object", "null"],
+            description: "Null when the reaction was toggled off.",
+          },
+          counts: countMap(),
+        })),
+      "400": err("400 VALIDATION — type outside the five reaction types."),
+      "403": err("403 NOT_MEMBER, BANNED, SUSPENDED, or BLOCKED (the author blocked the caller)."),
+      "404": err("404 NOT_FOUND — unknown post/comment id (or its group is gone)."),
+      "409": err("409 INVALID_STATE — the target is removed."),
+      "503": err("503 MODULE_DISABLED — community posting/module kill-switch is off."),
+    },
+  },
+
+  "POST /api/v1/community/groups/:id/questions": {
+    summary: "Ask a Q&A question in a group (not in channels)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["title"],
+      properties: {
+        title: str({ minLength: 1, maxLength: 200, description: "Trimmed, 1-200 chars. A non-string value is 400 VALIDATION (not coerced)." }),
+        body: {
+          type: ["string", "null"], maxLength: 10000,
+          description: "Optional detail, trimmed, <= 10000 chars; absent/null becomes \"\". A non-string value is 400 VALIDATION.",
+        },
+        tags: {
+          type: ["array", "null"], maxItems: 5, uniqueItems: true,
+          items: str({ minLength: 1, maxLength: 40 }),
+          description:
+            "At most 5 tags, each trimmed, <= 40 chars, lowercased " +
+            "server-side; duplicates after lowercasing are 400. " +
+            "Absent or null means no tags; send an array.",
+        },
+      },
+    }, "Only title/body/tags are read (handler allowlist)."),
+    responses: {
+      "201": ok("Created question with score 0 and no accepted answer.", communityQuestion),
+      "400": err("400 VALIDATION — title/body/tag bounds, over 5 tags, or duplicate tags."),
+      "403": err("403 NOT_MEMBER, BANNED, or SUSPENDED."),
+      "404": err("404 NOT_FOUND — unknown group id."),
+      "409": err("409 INVALID_STATE — archived group, or Q&A attempted in a channel."),
+      "429": err("429 RATE_LIMITED — global limit or the per-account question bucket (default 5/minute)."),
+      "503": err("503 MODULE_DISABLED — community qa/module kill-switch is off."),
+    },
+  },
+
+  "POST /api/v1/community/questions/:id/answers": {
+    summary: "Answer a question",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["body"],
+      properties: { body: coercedBodyField(10000) },
+    }, "Only body is read."),
+    responses: {
+      "201": ok("Created answer; the question's answerCount rises.", communityAnswer),
+      "400": err("400 VALIDATION — body missing, blank or over 10000 chars after trimming."),
+      "403": err("403 NOT_MEMBER, BANNED, SUSPENDED, or BLOCKED (the asker blocked the caller)."),
+      "404": err("404 NOT_FOUND — unknown question id (or its group is gone)."),
+      "409": err("409 INVALID_STATE — archived group, or the question is removed."),
+      "429": err("429 RATE_LIMITED — global limit or the per-account answer bucket (default 20/minute)."),
+      "503": err("503 MODULE_DISABLED — community qa/module kill-switch is off."),
+    },
+  },
+
+  // ---- chat core (Wave 24) ------------------------------------------------
+  // Every chat route needs a session-bound tenant the caller currently
+  // belongs to: no tenant context is 403 TENANT_CONTEXT_REQUIRED, a
+  // non-member is 403 PERMISSION_DENIED, before the domain runs.
+  "GET /api/v1/chat/conversations": {
+    summary: "List the caller's conversations in the bound tenant",
+    responses: {
+      "200": ok(
+        "Conversations the caller actively participates in, most " +
+        "recent activity first, each with a lastMessage preview. " +
+        "No realtime transport exists; clients poll.",
+        obj(["conversations"], {
+          conversations: { type: "array", items: chatConversationListItem },
+        })),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED (tenant gate), or NOT_TENANT_MEMBER."),
+    },
+  },
+
+  "POST /api/v1/chat/conversations/direct": {
+    summary: "Open (or return) the 1:1 conversation with a tenant member",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["otherUserId"],
+      properties: {
+        otherUserId: chatIdField(
+          "The other participant. Both users must belong to the bound " +
+          "tenant and share a community group (no stranger contact)."),
+      },
+    }, "Only otherUserId is read; tenant/actor come from the session."),
+    responses: {
+      "201": ok("New direct conversation.", obj(["conversation", "created"], {
+        conversation: chatConversation, created: { const: true },
+      })),
+      "200": ok("The existing direct conversation with this user (created: false); never duplicated.", obj(["conversation", "created"], {
+        conversation: chatConversation, created: { const: false },
+      })),
+      "400": err("400 INVALID_ID (otherUserId missing/blank/over 200 chars) or INVALID_PEER (direct chat with yourself)."),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED (tenant gate), NOT_TENANT_MEMBER (either user), BLOCKED (a block exists either way), or NO_SHARED_GROUP (no shared community group)."),
+      "429": err("429 RATE_LIMITED — global limit or the create-conversation bucket (default 20/hour); returning an existing conversation is not charged."),
+      "503": err("503 MODULE_DISABLED — chat directMessages/module kill-switch is off."),
+    },
+  },
+
+  "POST /api/v1/chat/conversations/group": {
+    summary: "Create a group conversation from tenant members",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["name"],
+      properties: {
+        name: str({ minLength: 1, maxLength: 120, description: "Trimmed, 1-120 chars; a non-string value is 400 INVALID_NAME." }),
+        memberIds: {
+          type: "array", items: chatIdField(),
+          description:
+            "Optional initial members (default none). Duplicates are " +
+            "deduplicated and the caller is filtered out; every other " +
+            "id must be a current tenant member. Caller plus members " +
+            "must fit the group cap (default 500). Null is 400 " +
+            "INVALID_MEMBERS, not a default.",
+        },
+      },
+    }, "Only name/memberIds are read."),
+    responses: {
+      "201": ok("Created group conversation; the caller is its owner.", obj(["conversation", "created"], {
+        conversation: chatConversation, created: { const: true },
+      })),
+      "400": err("400 INVALID_NAME, INVALID_MEMBERS (memberIds not an array), INVALID_ID (a member id), or GROUP_TOO_LARGE (over the member cap)."),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED (tenant gate) or NOT_TENANT_MEMBER (caller or a named member)."),
+      "429": err("429 RATE_LIMITED — global limit or the create-conversation bucket (default 20/hour)."),
+      "503": err("503 MODULE_DISABLED — chat groups/module kill-switch is off."),
+    },
+  },
+
+  "GET /api/v1/chat/conversations/:id": {
+    summary: "Get one conversation (participant, or tenant moderator)",
+    responses: {
+      "200": ok("The conversation view with active participants and the caller's unreadCount/muted.", chatConversation),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate."),
+      "404": err("404 CONVERSATION_NOT_FOUND — unknown id, another tenant's, or the caller is not a participant/moderator (indistinguishable)."),
+    },
+  },
+
+  "GET /api/v1/chat/conversations/:id/messages": {
+    summary: "List messages (newest page, ascending seq; poll for updates)",
+    parameters: [
+      queryParam("beforeSeq", { type: "string" },
+        "Cursor: only messages with seq below this, read with Number(). Absent means the latest page; a non-numeric value becomes NaN and matches nothing (empty page), never an error."),
+      queryParam("limit", { type: "string" },
+        "Page size, read with Number(): default 50, floored and clamped to 1-100; a non-numeric value falls back to 50."),
+    ],
+    responses: {
+      "200": ok(
+        "The latest page visible to the caller: held/rejected " +
+        "messages appear only to their author and moderators, " +
+        "blocked authors' group messages are hidden, and history " +
+        "from before the caller joined is excluded.",
+        obj(["messages", "hasMore", "nextBeforeSeq"], {
+          messages: { type: "array", items: chatMessage },
+          hasMore: bool(),
+          nextBeforeSeq: {
+            type: ["integer", "null"], minimum: 1,
+            description: "Pass as beforeSeq for the previous page; null on an empty page.",
+          },
+        })),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate."),
+      "404": err("404 CONVERSATION_NOT_FOUND — unknown, other-tenant, or not a participant/moderator."),
+    },
+  },
+
+  "POST /api/v1/chat/conversations/:id/messages": {
+    summary: "Send a message (idempotent on clientMessageId)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["body"],
+      properties: {
+        body: chatBodyField,
+        clientMessageId: {
+          type: ["string", "null"], minLength: 1, maxLength: 200,
+          description:
+            "Optional retry key, scoped to caller + conversation. " +
+            "Absent/null means no idempotency. Same key + same body " +
+            "replays the original message with 200; same key + " +
+            "different body is 409 IDEMPOTENCY_CONFLICT.",
+        },
+        replyToId: {
+          type: ["string", "null"],
+          description:
+            "Optional visible message in this conversation to reply " +
+            "to; absent/null means no reply. Anything else is " +
+            "400 INVALID_REPLY_TARGET.",
+        },
+      },
+    }, "Only body/clientMessageId/replyToId are read. A screened " +
+       "message is stored as status \"held\" (author + moderators " +
+       "only) and the response says so; nothing claims delivery."),
+    responses: {
+      "201": ok("Stored message (visible, or held for review).", obj(["message", "created"], {
+        message: chatMessage, created: { const: true },
+      })),
+      "200": ok("Idempotent replay of the original message (created: false).", obj(["message", "created"], {
+        message: chatMessage, created: { const: false },
+      })),
+      "400": err("400 INVALID_BODY (non-string/blank), BODY_TOO_LONG (over 4000 chars), INVALID_ID (clientMessageId shape), or INVALID_REPLY_TARGET."),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED (tenant gate) or BLOCKED (direct chat blocked either way)."),
+      "404": err("404 CONVERSATION_NOT_FOUND — unknown, other-tenant, or the caller is not an active participant."),
+      "409": err("409 CONVERSATION_ARCHIVED (read-only) or IDEMPOTENCY_CONFLICT (clientMessageId reused with a different body)."),
+      "429": err("429 RATE_LIMITED — global limit or the send bucket (default 30/minute); an idempotent replay is not charged."),
+      "503": err("503 MODULE_DISABLED — chat sending/module kill-switch is off."),
+    },
+  },
+
+  "POST /api/v1/chat/conversations/:id/read": {
+    summary: "Mark messages read up to a seq (monotonic)",
+    requestBody: jsonBody({
+      type: "object",
+      properties: {
+        upToSeq: {
+          type: "number",
+          description:
+            "Optional; absent marks everything read. Read with " +
+            "Number(): floored, clamped to 0..lastSeq, and a " +
+            "non-numeric value becomes 0 (marks nothing). Marking " +
+            "an older seq never un-reads.",
+        },
+      },
+    }, "Only upToSeq is read. Receipts are recorded per message " +
+       "actually crossed; nothing is inferred."),
+    responses: {
+      "200": ok("The caller's read position after the mark.", obj(
+        ["conversationId", "lastReadSeq", "unreadCount"], {
+          conversationId: str(),
+          lastReadSeq: int({ minimum: 0 }),
+          unreadCount: int({ minimum: 0 }),
+        })),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate."),
+      "404": err("404 CONVERSATION_NOT_FOUND — unknown, other-tenant, or not an active participant."),
+      "503": err("503 MODULE_DISABLED — chat module kill-switch is off."),
+    },
+  },
+
+  "PATCH /api/v1/chat/messages/:id": {
+    summary: "Edit the caller's message (default 15-minute window)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["body"],
+      properties: { body: chatBodyField },
+    }, "Only body is read. An edit that trips screening moves a " +
+       "visible message to \"held\"; the response status says so."),
+    responses: {
+      "200": ok("Updated message view.", chatMessage),
+      "400": err("400 INVALID_BODY or BODY_TOO_LONG."),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED (tenant gate) or NOT_AUTHOR (only the author edits)."),
+      "404": err("404 MESSAGE_NOT_FOUND (unknown id) or CONVERSATION_NOT_FOUND (caller no longer participates)."),
+      "409": err("409 MESSAGE_NOT_EDITABLE (deleted/rejected), CONVERSATION_ARCHIVED, or EDIT_WINDOW_CLOSED (past the edit window)."),
+      "429": err("429 RATE_LIMITED — global limit or the edit bucket (default 30/minute)."),
+      "503": err("503 MODULE_DISABLED — chat sending/module kill-switch is off."),
+    },
+  },
+
+  "DELETE /api/v1/chat/messages/:id": {
+    summary: "Delete a message (author, or tenant moderator; tombstone stays)",
+    requestBody: jsonBody({ type: "object", properties: {} },
+      "No body fields are read."),
+    responses: {
+      "200": ok(
+        "The tombstoned message (body null for participants). " +
+        "Deleting an already-deleted message returns it again.",
+        chatMessage),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate."),
+      "404": err("404 MESSAGE_NOT_FOUND — unknown id, or the caller is neither author nor moderator (indistinguishable)."),
+      "503": err("503 MODULE_DISABLED — chat sending/module kill-switch is off."),
+    },
+  },
+
+  "POST /api/v1/chat/messages/:id/reactions": {
+    summary: "Toggle the caller's emoji reaction on a visible message",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["emoji"],
+      properties: {
+        emoji: {
+          type: "string",
+          enum: ["👍", "❤️", "😂", "😮", "😢", "🙏"],
+          description: "Default allowed set; a host may configure a different list.",
+        },
+      },
+    }, "Only emoji is read. The same emoji again removes it; " +
+       "different emoji stack."),
+    responses: {
+      "200": ok("Updated message view with reaction counts and myReactions.", chatMessage),
+      "400": err("400 REACTION_NOT_ALLOWED — emoji outside the allowed set."),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate."),
+      "404": err("404 MESSAGE_NOT_FOUND (unknown id) or CONVERSATION_NOT_FOUND (caller does not participate)."),
+      "409": err("409 MESSAGE_NOT_VISIBLE (held/rejected/deleted) or CONVERSATION_ARCHIVED."),
+      "429": err("429 RATE_LIMITED — global limit or the reaction bucket (default 60/minute)."),
+      "503": err("503 MODULE_DISABLED — chat reactions/module kill-switch is off."),
+    },
+  },
+
+  // ---- support core (Wave 24) ---------------------------------------------
+  // Tenant-bound: no tenant context is 403 TENANT_CONTEXT_REQUIRED, a
+  // non-member 403 PERMISSION_DENIED. Tenant owner/admin derive
+  // support "admin", manager (or platform.support.reply) "agent",
+  // everyone else "requester"; staff-only rules below use that role.
+  "POST /api/v1/support/tickets": {
+    summary: "Open a support ticket (idempotent on idempotencyKey)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["subject", "body"],
+      properties: {
+        subject: str({ minLength: 3, maxLength: 200, description: "Trimmed, 3-200 chars." }),
+        body: str({ minLength: 1, maxLength: 10000, description: "Trimmed, 1-10000 chars; stored as the first public message." }),
+        category: {
+          type: ["string", "null"],
+          enum: ["general", "technical", "billing", "account", "abuse_report", "other", null],
+          description: "Default \"general\" when absent or null; any other value is 400 INVALID_CATEGORY.",
+        },
+        channel: {
+          type: ["string", "null"], enum: ["web", "email", "chat", "api", "phone", null],
+          description: "Default \"web\" when absent or null; any other value is 400 INVALID_CHANNEL.",
+        },
+        priority: {
+          type: ["string", "null"], enum: [...supportPriorities, null],
+          description: "Default \"normal\" when absent or null; any other value is 400 INVALID_PRIORITY.",
+        },
+        tags: supportTagsField,
+        attachments: supportAttachmentsField,
+        idempotencyKey: {
+          type: ["string", "null"], minLength: 8, maxLength: 128,
+          pattern: "^\\S+$",
+          description:
+            "Optional, 8-128 chars, no whitespace/control. Scoped to " +
+            "requester: a replay returns the original ticket with " +
+            "200 and deduplicated: true (even while creation is " +
+            "kill-switched off).",
+        },
+        requesterId: {
+          ...supportIdField(
+          "Optional; defaults to the caller. Staff may open a ticket " +
+          "for someone else; a requester naming anyone else is 403. " +
+          "Null means the caller."),
+          type: ["string", "null"],
+        },
+        assigneeId: {
+          ...supportIdField(
+          "Optional initial assignee; staff only (a requester sending " +
+          "it is 403). Null/absent means unassigned."),
+          type: ["string", "null"],
+        },
+        team: {
+          ...supportIdField("Optional team id; null/absent means none."),
+          type: ["string", "null"],
+        },
+      },
+    }, "Only the fields shown are read; tenant/actor/role in the body " +
+       "are ignored — they come from the session."),
+    responses: {
+      "201": ok("Created ticket in status \"new\" with its SLA snapshot.", obj(
+        ["ticket", "deduplicated"], {
+          ticket: supportTicket, deduplicated: { const: false },
+        })),
+      "200": ok("Idempotent replay of the original ticket (deduplicated: true).", obj(
+        ["ticket", "deduplicated"], {
+          ticket: supportTicket, deduplicated: { const: true },
+        })),
+      "400": err("400 VALIDATION (subject/body/tags/attachments/idempotencyKey bounds), INVALID_CATEGORY, INVALID_CHANNEL, INVALID_PRIORITY, or INVALID_ID (requesterId/assigneeId/team shape)."),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED (tenant gate or requester creating/assigning for someone else)."),
+      "503": err("503 MODULE_DISABLED — support ticketCreate/module kill-switch is off (an idempotent replay still answers 200)."),
+    },
+  },
+
+  "GET /api/v1/support/tickets": {
+    summary: "List tickets (staff: the tenant's; requester: only their own)",
+    parameters: [
+      queryParam("status", { type: "string", enum: supportStates },
+        "Exact-match filter; any other value is 400 INVALID_STATUS."),
+      queryParam("priority", { type: "string", enum: supportPriorities },
+        "Exact-match filter; any other value is 400 INVALID_PRIORITY."),
+      queryParam("assigneeId", { type: "string" },
+        "Exact-match filter; the literal \"unassigned\" matches tickets with no assignee. Other values must be id-shaped (400 INVALID_ID)."),
+      queryParam("requesterId", { type: "string" },
+        "Staff-only filter; ignored for requesters, who always see only their own. Id-shaped or 400 INVALID_ID."),
+      queryParam("team", { type: "string" }, "Exact-match filter, not validated."),
+      queryParam("tag", { type: "string" }, "Exact-match tag filter, not validated."),
+      queryParam("q", { type: "string", maxLength: 200 },
+        "Case-insensitive substring match on subject; over 200 chars is 400 VALIDATION."),
+      queryParam("breachedOnly", { type: "string", enum: ["true", "false"] },
+        "Only the literal \"true\" filters to active tickets breaching SLA; every other value is off."),
+      queryParam("limit", { type: "string" },
+        "Read with Number(): integer 1-200, default 50. A non-numeric or out-of-range value is 400 VALIDATION, never clamped."),
+      queryParam("offset", { type: "string" },
+        "Read with Number(): non-negative integer, default 0; otherwise 400 VALIDATION."),
+    ],
+    responses: {
+      "200": ok("Newest first, with the unpaginated total.", obj(
+        ["total", "limit", "offset", "tickets"], {
+          total: int({ minimum: 0 }),
+          limit: int({ minimum: 1, maximum: 200 }),
+          offset: int({ minimum: 0 }),
+          tickets: { type: "array", items: supportTicket },
+        })),
+      "400": err("400 INVALID_STATUS, INVALID_PRIORITY, INVALID_ID, or VALIDATION (q/limit/offset bounds)."),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate."),
+    },
+  },
+
+  "GET /api/v1/support/tickets/:id": {
+    summary: "Get one ticket (requester view hides internal notes)",
+    responses: {
+      "200": ok("The ticket; staff also get csatHistory, events and slaPolicySnapshot.", supportTicket),
+      "400": err("400 INVALID_ID — ticket id is not id-shaped (1-128 chars, no whitespace)."),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate."),
+      "404": err("404 NOT_FOUND — unknown, other-tenant, or another requester's ticket (indistinguishable)."),
+    },
+  },
+
+  "POST /api/v1/support/tickets/:id/replies": {
+    summary: "Public reply (may reopen / start the ticket; see description)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["body"],
+      properties: {
+        body: str({ minLength: 1, maxLength: 10000, description: "Trimmed, 1-10000 chars." }),
+        attachments: supportAttachmentsField,
+        expectedVersion: supportExpectedVersion,
+      },
+    }, "Side effects are explicit: the first public staff reply " +
+       "stamps firstResponseAt and moves new to open; a requester " +
+       "reply in pending_customer moves back to open; replying to a " +
+       "resolved ticket reopens it; a requester reply to a closed " +
+       "ticket reopens within 14 days (staff must reopen first)."),
+    responses: {
+      "200": ok("Updated ticket view.", supportTicket),
+      "400": err("400 VALIDATION (body/attachments bounds) or INVALID_ID."),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate."),
+      "404": err("404 NOT_FOUND — unknown, other-tenant, or another requester's ticket."),
+      "409": err("409 VERSION_CONFLICT, TICKET_CLOSED (staff replying to a closed ticket), or REOPEN_WINDOW_EXPIRED (closed over 14 days ago)."),
+      "503": err("503 MODULE_DISABLED — support module kill-switch is off."),
+    },
+  },
+
+  "POST /api/v1/support/tickets/:id/notes": {
+    summary: "Internal note (staff only; never shown to the requester)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["body"],
+      properties: {
+        body: str({ minLength: 1, maxLength: 10000, description: "Trimmed, 1-10000 chars." }),
+        attachments: supportAttachmentsField,
+      },
+    }, "A note is not an SLA first response and changes no status."),
+    responses: {
+      "200": ok("Updated ticket view (staff view, note included).", supportTicket),
+      "400": err("400 VALIDATION (body/attachments bounds) or INVALID_ID."),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate, or the caller is not staff."),
+      "404": err("404 NOT_FOUND — unknown or other-tenant ticket."),
+      "503": err("503 MODULE_DISABLED — support module kill-switch is off."),
+    },
+  },
+
+  "POST /api/v1/support/tickets/:id/status": {
+    summary: "Move a ticket through its state machine",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["status"],
+      properties: {
+        status: {
+          type: "string", enum: supportStates,
+          description:
+            "Target state. No self-transitions and no skipping the " +
+            "machine (new/open/pending_customer/on_hold/resolved/" +
+            "closed transitions are enforced). Requesters may only " +
+            "close (confirm/withdraw) or reopen to open.",
+        },
+        reason: supportReasonField(
+          "Trimmed, 3-500 chars when given. Required when closing a " +
+          "ticket that was never resolved (400 REASON_REQUIRED)."),
+        expectedVersion: supportExpectedVersion,
+      },
+    }, "Reopening archives any CSAT rating and starts a new " +
+       "resolution cycle; the SLA clock resumes, it does not reset."),
+    responses: {
+      "200": ok("Updated ticket view.", supportTicket),
+      "400": err("400 INVALID_STATUS (status outside the enum), VALIDATION (reason bounds), REASON_REQUIRED, or INVALID_ID."),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate, or a requester attempting a staff-only transition."),
+      "404": err("404 NOT_FOUND — unknown, other-tenant, or another requester's ticket."),
+      "409": err("409 INVALID_TRANSITION (same state or not allowed from here), REOPEN_WINDOW_EXPIRED (closed over 14 days), or VERSION_CONFLICT."),
+      "503": err("503 MODULE_DISABLED — support module kill-switch is off."),
+    },
+  },
+
+  "POST /api/v1/support/tickets/:id/assign": {
+    summary: "Assign/unassign a ticket (staff only)",
+    requestBody: jsonBody({
+      type: "object",
+      properties: {
+        assigneeId: {
+          type: ["string", "null"], minLength: 1, maxLength: 128,
+          pattern: "^\\S+$",
+          description: "Absent leaves the assignee unchanged; null unassigns; a string assigns (id-shaped).",
+        },
+        team: {
+          type: ["string", "null"], minLength: 1, maxLength: 128,
+          pattern: "^\\S+$",
+          description: "Absent leaves the team unchanged; null clears it; a string sets it (id-shaped).",
+        },
+        expectedVersion: supportExpectedVersion,
+      },
+    }, "At least one of assigneeId/team must be present (null counts); " +
+       "sending neither is 400 VALIDATION. Assigning a \"new\" ticket " +
+       "moves it to \"open\"."),
+    responses: {
+      "200": ok("Updated ticket view.", supportTicket),
+      "400": err("400 VALIDATION (neither assigneeId nor team sent) or INVALID_ID."),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate, or the caller is not staff."),
+      "404": err("404 NOT_FOUND — unknown or other-tenant ticket."),
+      "409": err("409 TICKET_CLOSED (cannot assign a closed ticket) or VERSION_CONFLICT."),
+      "503": err("503 MODULE_DISABLED — support module kill-switch is off."),
+    },
+  },
+
+  "POST /api/v1/support/tickets/:id/priority": {
+    summary: "Change ticket priority (staff only; lowering needs a reason)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["priority"],
+      properties: {
+        priority: { type: "string", enum: supportPriorities },
+        reason: supportReasonField(
+          "Trimmed, 3-500 chars when given. Required when lowering " +
+          "priority, because that loosens the SLA " +
+          "(400 REASON_REQUIRED)."),
+        expectedVersion: supportExpectedVersion,
+      },
+    }, "The SLA re-targets from the creation snapshot at the new " +
+       "priority, so raising priority can breach immediately — the " +
+       "response sla says so."),
+    responses: {
+      "200": ok("Updated ticket view.", supportTicket),
+      "400": err("400 INVALID_PRIORITY, VALIDATION (reason bounds), REASON_REQUIRED, or INVALID_ID."),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate, or the caller is not staff."),
+      "404": err("404 NOT_FOUND — unknown or other-tenant ticket."),
+      "409": err("409 VALIDATION (already at this priority), TICKET_CLOSED, or VERSION_CONFLICT."),
+      "503": err("503 MODULE_DISABLED — support module kill-switch is off."),
+    },
+  },
+
+  "POST /api/v1/support/tickets/:id/csat": {
+    summary: "Rate the resolution 1-5 (the ticket's requester, once per cycle)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["rating"],
+      properties: {
+        rating: int({ minimum: 1, maximum: 5, description: "Integer 1-5; anything else is 400 INVALID_RATING." }),
+        comment: {
+          type: ["string", "null"], maxLength: 1000,
+          description:
+            "Optional, trimmed, <= 1000 chars; absent, null or blank " +
+            "becomes null. A non-string value is 400 VALIDATION.",
+        },
+      },
+    }, "Only while resolved/closed, only by the requester, and " +
+       "immutable within the resolution cycle."),
+    responses: {
+      "200": ok("Updated ticket view with csat set.", supportTicket),
+      "400": err("400 INVALID_RATING, VALIDATION (comment), or INVALID_ID."),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate, or staff/someone other than the requester rating."),
+      "404": err("404 NOT_FOUND — unknown, other-tenant, or another requester's ticket."),
+      "409": err("409 CSAT_NOT_AVAILABLE (ticket not resolved/closed yet) or CSAT_ALREADY_SUBMITTED (this cycle already rated)."),
+      "503": err("503 MODULE_DISABLED — support csat/module kill-switch is off."),
+    },
+  },
+
+  "GET /api/v1/support/stats": {
+    summary: "Support statistics for the bound tenant (staff only)",
+    responses: {
+      "200": ok(
+        "Counts by status/priority, breach and unassigned totals, " +
+        "average first-response/resolution minutes (null when no " +
+        "data, never a fabricated 0), and the CSAT aggregate.",
+        obj(["tenantId", "total", "byStatus", "byPriorityActive",
+          "unassignedActive", "breachedActive", "avgFirstResponseMinutes",
+          "avgResolutionMinutes", "csat"], {
+          tenantId: str(),
+          total: int({ minimum: 0 }),
+          byStatus: obj(supportStates, {
+            new: int({ minimum: 0 }), open: int({ minimum: 0 }),
+            pending_customer: int({ minimum: 0 }), on_hold: int({ minimum: 0 }),
+            resolved: int({ minimum: 0 }), closed: int({ minimum: 0 }),
+          }),
+          byPriorityActive: obj(supportPriorities, {
+            low: int({ minimum: 0 }), normal: int({ minimum: 0 }),
+            high: int({ minimum: 0 }), urgent: int({ minimum: 0 }),
+          }),
+          unassignedActive: int({ minimum: 0 }),
+          breachedActive: int({ minimum: 0 }),
+          avgFirstResponseMinutes: { type: ["number", "null"] },
+          avgResolutionMinutes: { type: ["number", "null"] },
+          csat: supportCsatStats,
+        })),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate, or the caller is not staff."),
+    },
+  },
+
+  // ---- notifications core (Wave 24) ---------------------------------------
+  // Self-service routes are tenant-bound to the session user; enqueue
+  // is in_app only over HTTP (external destinations never come from a
+  // request body) and category is never body-supplied.
+  "GET /api/v1/notifications/inbox": {
+    summary: "The caller's delivered in-app inbox in the bound tenant",
+    parameters: [
+      queryParam("unreadOnly", { type: "string", enum: ["true", "false"] },
+        "Only the literal \"true\" filters to unread; every other value is off."),
+      queryParam("limit", { type: "string" },
+        "Read with Number(), floored, default 50, clamped to 1-100; a non-numeric value falls back to 50. Never an error."),
+    ],
+    responses: {
+      "200": ok("Newest first, with the caller's total unread count.", obj(
+        ["items", "unreadCount"], {
+          items: { type: "array", items: notificationInboxItem },
+          unreadCount: int({ minimum: 0 }),
+        })),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate."),
+    },
+  },
+
+  "POST /api/v1/notifications/inbox/:notificationId/read": {
+    summary: "Mark one of the caller's inbox notifications read",
+    requestBody: jsonBody({ type: "object", properties: {} },
+      "No body fields are read; tenant and user come from the session."),
+    responses: {
+      "200": ok("The delivery with readAt set (re-marking keeps the first readAt), plus the new unread count.", obj(
+        ["delivery", "unreadCount"], {
+          delivery: notificationDelivery,
+          unreadCount: int({ minimum: 0 }),
+        })),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate."),
+      "404": err("404 NOT_FOUND — no delivered in-app notification with this id for the caller (unknown, other tenant/user, or not delivered)."),
+    },
+  },
+
+  "GET /api/v1/notifications/preferences": {
+    summary: "The caller's notification preferences (defaults if never set)",
+    responses: {
+      "200": ok("Effective preferences in the bound tenant.", obj(["preferences"], {
+        preferences: notificationPreferences,
+      })),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate."),
+    },
+  },
+
+  "PUT /api/v1/notifications/preferences": {
+    summary: "Merge-update the caller's notification preferences",
+    requestBody: jsonBody({
+      type: "object",
+      properties: {
+        locale: { type: "string", enum: ["bn", "en"] },
+        channels: {
+          type: "object",
+          properties: {
+            in_app: bool(), email: bool(), sms: bool(), push: bool(),
+          },
+          additionalProperties: false,
+          description: "Partial: only the named channels change. Unknown keys or non-boolean values are 400 INVALID_PREFERENCES.",
+        },
+        categories: {
+          type: "object",
+          properties: {
+            security: bool(), transactional: bool(), learning: bool(),
+            social: bool(), marketing: bool(),
+          },
+          additionalProperties: false,
+          description:
+            "Partial: only the named categories change. Unknown keys " +
+            "or non-boolean values are 400. Note: \"security\" is " +
+            "critical and bypasses opt-out/quiet hours at send time " +
+            "regardless of this flag.",
+        },
+        quietHours: {
+          type: "object",
+          properties: {
+            enabled: bool(),
+            start: str({ pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }),
+            end: str({ pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }),
+            utcOffsetMinutes: int({ maximum: 840, description: "Integer in [-720, 840]." }),
+          },
+          description:
+            "Partial merge over the current quiet hours; the merged " +
+            "start/end must differ (use enabled: false for none). " +
+            "Send an object with only the fields shown: unknown " +
+            "keys are merged and stored as sent, not rejected.",
+        },
+      },
+    }, "Only locale/channels/categories/quietHours are read; absent " +
+       "fields keep their current values, so an empty object is a no-op."),
+    responses: {
+      "200": ok("The full effective preferences after the merge.", obj(["preferences"], {
+        preferences: notificationPreferences,
+      })),
+      "400": err("400 INVALID_PREFERENCES — locale outside bn/en, unknown channel/category key, non-boolean flag, quiet-hours time not HH:MM, start equal to end, or utcOffsetMinutes outside [-720, 840]."),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate."),
+    },
+  },
+
+  "POST /api/v1/notifications": {
+    summary: "Enqueue an in-app notification to a tenant member (moderator+)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["userId", "templateId"],
+      properties: {
+        userId: str({
+          description:
+            "Recipient; must be a current member of the bound tenant " +
+            "or 422 TARGET_NOT_TENANT_MEMBER. A non-string value " +
+            "answers the same 422.",
+        }),
+        templateId: str({
+          description:
+            "Registered template id (defaults include welcome, " +
+            "otp_code, password_reset, payment_receipt, " +
+            "learning_reminder). Unknown is 404 TEMPLATE_NOT_FOUND; " +
+            "missing/empty is 400 INVALID_REQUEST.",
+        }),
+        vars: {
+          type: "object",
+          additionalProperties: { type: ["string", "number", "boolean"] },
+          description:
+            "Template variables; every placeholder the template " +
+            "needs must be present or 400 MISSING_TEMPLATE_VAR. " +
+            "Absent means {}. A non-object, array, or non-scalar " +
+            "value is 400 INVALID_REQUEST.",
+        },
+        locale: {
+          type: ["string", "null"], enum: ["bn", "en", null],
+          description:
+            "Absent or null uses the recipient's preference locale; " +
+            "any other value outside bn/en is 400 INVALID_LOCALE.",
+        },
+        idempotencyKey: {
+          type: ["string", "null"],
+          description:
+            "Optional; absent, null or \"\" means none. Scoped to " +
+            "tenant + sender: same key + same payload replays the " +
+            "original with 200, same key + different payload is " +
+            "409 IDEMPOTENCY_CONFLICT.",
+        },
+        dedupeKey: {
+          type: ["string", "null"],
+          description:
+            "Optional; absent, null or \"\" means none. Same key " +
+            "from the same sender inside the dedupe window " +
+            "(default 10 minutes) returns the original with 200 " +
+            "instead of sending again.",
+        },
+        priority: int({
+          description:
+            "Optional queue priority, higher first; default 0 when " +
+            "absent. A non-integer (including null) is 400 INVALID_REQUEST.",
+        }),
+        scheduledFor: {
+          type: ["string", "null"], format: "date-time",
+          description:
+            "Optional earliest delivery time; absent/null means now. " +
+            "Parsed with Date(): an unparseable value is 400 " +
+            "INVALID_REQUEST. Quiet hours may defer further.",
+        },
+      },
+    }, "Only the fields shown are read. Channel is forced to in_app " +
+       "and category comes from the template — body channels/" +
+       "destinations/category/tenant/sender claims are ignored. One " +
+       "queue-processing step runs before answering, so the delivery " +
+       "state returned is real: delivered only after the inbox " +
+       "write, otherwise queued/suppressed with its reason."),
+    responses: {
+      "201": ok("Enqueued (and processed once) notification with its delivery.", obj(
+        ["notification", "deliveries", "duplicate", "deduped"], {
+          notification: notificationRecord,
+          deliveries: { type: "array", items: notificationDelivery },
+          duplicate: { const: false }, deduped: { const: false },
+        })),
+      "200": ok(
+        "Replay: duplicate: true (idempotency) or deduped: true " +
+        "(dedupe window) — only the flag that fired is present. " +
+        "The original notification/deliveries are returned; nothing " +
+        "new was sent.",
+        obj(["notification", "deliveries"], {
+          notification: notificationRecord,
+          deliveries: { type: "array", items: notificationDelivery },
+          duplicate: bool(), deduped: bool(),
+        })),
+      "400": err("400 INVALID_REQUEST (missing templateId, vars shape, non-integer priority, unparseable scheduledFor), INVALID_LOCALE, or MISSING_TEMPLATE_VAR."),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate (the tenant.content.moderate grant is checked by the router)."),
+      "404": err("404 TEMPLATE_NOT_FOUND — unknown templateId."),
+      "409": err("409 IDEMPOTENCY_CONFLICT — idempotencyKey already used with a different payload."),
+      "422": err("422 TARGET_NOT_TENANT_MEMBER — userId is not a current member of the bound tenant."),
+    },
+  },
+
+  "GET /api/v1/notifications/stats": {
+    summary: "Platform-wide notification/delivery counts (ops)",
+    responses: {
+      "200": ok("Store totals; byStatus counts deliveries per status (only statuses present appear).", obj(["stats"], {
+        stats: obj(["notifications", "deliveries", "attempts", "byStatus"], {
+          notifications: int({ minimum: 0 }),
+          deliveries: int({ minimum: 0 }),
+          attempts: int({ minimum: 0 }),
+          byStatus: countMap(),
+        }),
+      })),
+    },
+  },
+
+  "POST /api/v1/notifications/process-queue": {
+    summary: "Process due queued deliveries once (ops)",
+    requestBody: jsonBody({
+      type: "object",
+      properties: {
+        limit: {
+          type: "number",
+          description:
+            "Optional batch cap, read with Number(), floored, " +
+            "default 100, clamped to 1-1000; a non-numeric value " +
+            "falls back to 100. Never an error.",
+        },
+      },
+    }, "Only limit is read. Kill-switched channels are skipped and " +
+       "counted, quiet-hours deliveries deferred and counted; " +
+       "nothing is fake-sent."),
+    responses: {
+      "200": ok("What this run actually did.", obj(["summary"], {
+        summary: obj(
+          ["considered", "sent", "delivered", "failed", "retried",
+           "noProvider", "skippedKillSwitch", "deferredQuietHours"],
+          {
+            considered: int({ minimum: 0 }),
+            sent: int({ minimum: 0, description: "Accepted by an external provider; not delivered." }),
+            delivered: int({ minimum: 0, description: "In-app inbox writes completed." }),
+            failed: int({ minimum: 0 }),
+            retried: int({ minimum: 0 }),
+            noProvider: int({ minimum: 0, description: "External channel with no provider configured; NOT sent." }),
+            skippedKillSwitch: int({ minimum: 0 }),
+            deferredQuietHours: int({ minimum: 0 }),
+          }),
+      })),
+    },
+  },
+
+  "GET /api/v1/notifications/:id": {
+    summary: "Get one notification with its deliveries (moderator+, own tenant)",
+    responses: {
+      "200": ok("The notification record and every delivery row.", notificationView),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate."),
+      "404": err("404 NOT_FOUND — unknown id, or a notification from another tenant (indistinguishable)."),
+    },
+  },
+
+  "POST /api/v1/notifications/:id/cancel": {
+    summary: "Cancel queued deliveries of a notification (moderator+, own tenant)",
+    requestBody: jsonBody({ type: "object", properties: {} },
+      "No body fields are read."),
+    responses: {
+      "200": ok("The view after cancelling, with how many deliveries were cancelled.", obj(
+        ["notification", "deliveries", "cancelled"], {
+          notification: notificationRecord,
+          deliveries: { type: "array", items: notificationDelivery },
+          cancelled: int({ minimum: 1 }),
+        })),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate."),
+      "404": err("404 NOT_FOUND — unknown id, or another tenant's notification."),
+      "409": err("409 NOT_CANCELLABLE — no queued/no_provider delivery remains (already delivered/suppressed/failed/cancelled)."),
+    },
+  },
 });

@@ -16,7 +16,8 @@ Routes (hash-based, works on any static host): `#/` landing, `#/login`,
 `#/attendance`, `#/admission`, `#/books`, `#/courses`, `#/language`,
 `#/ai`, `#/ads`, `#/automation`, `#/analytics`, `#/domains`, `#/files`,
 `#/audit`, `#/miniapps`, `#/sso`, `#/billing`, `#/payments`, `#/earning`,
-`#/rbac` (Wave 18 Dev4 — the remaining pages),
+`#/rbac` (Wave 18 Dev4 — the remaining pages), `#/terms`,
+`#/settings/security`, `#/ops/kill-switch` (platform admin, Wave 24),
 anything else an honest not-found page.
 
 **Wired to the API** (`src/api.js`, contract read from `apps/api`):
@@ -113,6 +114,28 @@ billing price, earning listing+submit, RBAC check+custom role) and
 honest refusals (AI tutor 503, payments 503, own-course enrol) —
 108/108 checks.
 
+**Terms consent + kill-switch admin (Wave 24 Dev4):** registration
+carries **no terms-version literal** — the consent box reads the
+current version from `GET /api/v1/identity/terms`, shows exactly that
+version (placeholder state included), and submit re-reads it: a
+changed version unchecks consent and asks again, a failed read sends
+nothing and shows the server error with retry, and a current version
+missing from the server's accepted list keeps the mismatch warning
+and blocks consent. `#/ops/kill-switch` (linked from the signed-in
+dashboard) is the platform-ops admin page for identity, tenant,
+community, earning, ai and developer: the gate is the server's
+effective platform permissions — no `platform.audit.read` means
+snapshots are not even fetched and no state/control is shown,
+audit-read alone is view-only, and `platform.kill_switch.toggle`
+offers one reason-mandatory form per flag the server reported
+(reason required for every change; server refusals verbatim, flag
+never flipped locally, state re-read after a 2xx). Proven in
+`tests/real-api-e2e.test.js` against the real wired API: member
+refused 403 with no control, super-admin reads all six snapshots,
+reason-less disable refused, freezing identity `registration` makes
+a real registration fail 503 `MODULE_DISABLED`, community toggles
+the same way, restore re-opens registration.
+
 **All-modules navigation (Wave 14 Dev3):** the dashboard (signed in),
 header/bottom nav and `#/modules` link **every** API module
 (`src/modules.js`, grouped account/education/money/market/community/
@@ -149,7 +172,8 @@ npm start       # build, then preview dist/ only on HOST:PORT
 Structure: `src/i18n.js` dictionary (bn/en parity enforced), `src/api.js`
 API client + validation (injectable fetch, unit-tested), `src/modules.js`
 module catalog + live-state mapping, `src/pages.js` learning/wallet/shop/community/
-tenants/institution/exam/fees renderers, `src/app.js` pure render functions
+tenants/institution/exam/fees renderers, `src/terms-page.js` / `src/kill-switch-page.js` standalone page renderers,
+`src/app.js` pure render functions
 (unit-tested without a DOM), `src/main.js` browser wiring (hash routing,
 persisted locale/theme, session/form/module state), `src/styles.css`,
 `index.html`, `build.mjs` (also renders every module page in both

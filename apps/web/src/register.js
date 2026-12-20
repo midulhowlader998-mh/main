@@ -16,14 +16,22 @@
  *    resend is POST /api/v1/auth/verify-email/resend. Until the server
  *    wires these, the real server/transport error is shown — never a
  *    fake success.
- *  - Terms consent is required and sent as termsAccepted + termsVersion. */
+ *  - Terms consent is required and sent as termsAccepted + termsVersion.
+ *    The version is NEVER a client literal (Wave 24): main.js reads it
+ *    from GET /api/v1/identity/terms, shows exactly that version beside
+ *    the checkbox, and re-reads it at submit time. If the endpoint
+ *    fails, or the version changed since consent was given, no
+ *    registration is sent — an honest error / fresh consent instead of
+ *    a stale or invented version the registry would refuse (or worse,
+ *    record consent for text the user never saw). */
 import { normalizeLocale, t } from "./i18n.js";
 import { validateRegister, ApiError } from "./api.js";
 
-/** Version of the terms the checkbox refers to; sent with every
- * registration so the server records exactly what was accepted. Bump
- * this when the terms text changes. */
-export const TERMS_VERSION = "v1";
+/** A terms version counts only as a non-empty string the server
+ * actually reported; anything else is "unknown", never defaulted. */
+export function isTermsVersion(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
 
 export const DELIVERY_STATES = Object.freeze(["queued", "accepted", "not_configured", "failed"]);
 
@@ -36,11 +44,15 @@ export function escapeHtml(value) {
 /** Full registration validation: api.js field rules plus terms consent
  * and the password-must-not-contain-email/handle rule (§2.2). Returns
  * { values, errors }; values is the exact API payload, including
- * termsAccepted/termsVersion. */
-export function validateRegistration(input = {}, now = new Date()) {
+ * termsAccepted/termsVersion. `termsVersion` must be the version the
+ * server reported (GET /identity/terms) and the user consented to;
+ * without one the payload carries termsVersion: null and a
+ * termsVersion error, so no caller can send an assumed version. */
+export function validateRegistration(input = {}, now = new Date(), termsVersion = null) {
   const { values, errors } = validateRegister(input, now);
   const accepted = input.termsAccepted === true || input.termsAccepted === "on" || input.termsAccepted === "true";
   if (!accepted) errors.termsAccepted = "err.terms";
+  if (!isTermsVersion(termsVersion)) errors.termsVersion = "err.termsVersionUnknown";
   if (!errors.password && typeof values.password === "string") {
     const pw = values.password.toLowerCase();
     const emailLocal = String(values.email ?? "").split("@")[0];
@@ -48,7 +60,8 @@ export function validateRegistration(input = {}, now = new Date()) {
       errors.password = "err.passwordContains";
     }
   }
-  return { values: { ...values, termsAccepted: accepted, termsVersion: TERMS_VERSION }, errors };
+  return { values: { ...values, termsAccepted: accepted,
+    termsVersion: isTermsVersion(termsVersion) ? termsVersion : null }, errors };
 }
 
 /** Honest i18n key for a delivery state; anything unrecognized is
@@ -77,7 +90,10 @@ export function mapRegisterError(err) {
   const fieldKeys = {
     email: "err.email", password: "err.password", displayName: "err.displayName",
     handle: "err.handle", phone: "err.phone", dateOfBirth: "err.dob",
-    termsAccepted: "err.terms", avatarUrl: null,
+    termsAccepted: "err.terms",
+    // Server refused the version itself: its own message is shown
+    // verbatim (null key), never replaced by a client guess.
+    termsVersion: null, avatarUrl: null,
   };
   if (typeof field === "string" && field in fieldKeys) {
     return { field, messageKey: fieldKeys[field] };
@@ -114,25 +130,63 @@ function field(locale, form, { name, labelKey, type = "text", autocomplete = "",
 </div>`;
 }
 
-function termsField(locale, form) {
+/** Consent box bound to the server-reported version (Wave 24).
+ * termsState (owned by main.js): { status: "checking"|"ready"|"error",
+ * version, placeholder, acceptedVersions, error } from
+ * GET /api/v1/identity/terms. Until the server answers — and if it
+ * fails — the checkbox and submit stay disabled and NO version is
+ * shown or assumed; the failure is stated with a retry. A current
+ * version missing from the server's own accepted list keeps the
+ * mismatch warning and also blocks consent. */
+function termsField(locale, form, termsState) {
   const errorKey = form?.fieldErrors?.termsAccepted;
+  const versionErrorKey = form?.fieldErrors?.termsVersion;
   const checked = form?.values?.termsAccepted === true || form?.values?.termsAccepted === "on";
+  const ready = termsState?.status === "ready" && isTermsVersion(termsState.version);
+  const mismatch = ready && Array.isArray(termsState.acceptedVersions)
+    && !termsState.acceptedVersions.includes(termsState.version);
+  const usable = ready && !mismatch;
+  const versionLabel = ready ? ` (${escapeHtml(termsState.version)})` : "";
+  const placeholder = ready && termsState.placeholder === true
+    ? `<p class="hint">${escapeHtml(t(locale, "terms.placeholderBadge"))}</p>` : "";
+  const stateNote = termsState?.status === "error"
+    ? `<div class="alert alert-error" role="alert">
+    <p>${escapeHtml(t(locale, "terms.versionLoadFailed"))}</p>
+    ${termsState.error?.message ? `<p>${escapeHtml(termsState.error.message)}${termsState.error.code ? ` (<code>${escapeHtml(termsState.error.code)}</code>)` : ""}</p>` : ""}
+    <p><button type="button" class="btn" data-action="retry-register-terms">${escapeHtml(t(locale, "page.retry"))}</button></p>
+  </div>`
+    : !ready
+      ? `<p class="hint" role="status" aria-busy="true">${escapeHtml(t(locale, "terms.loadingVersion"))}</p>`
+      : mismatch
+        ? `<div class="alert alert-error" role="alert"><p>${escapeHtml(t(locale, "terms.clientMismatch"))}</p></div>`
+        : "";
   return `<div class="field">
   <label class="check-field" for="field-termsAccepted">
     <input id="field-termsAccepted" name="termsAccepted" type="checkbox" value="on"
-      ${checked ? "checked" : ""}${errorKey ? ' aria-invalid="true" aria-describedby="err-termsAccepted"' : ""}>
-    <span>${escapeHtml(t(locale, "field.terms"))} (${escapeHtml(TERMS_VERSION)})</span>
+      ${checked && usable ? "checked" : ""}${usable ? "" : " disabled"}${errorKey ? ' aria-invalid="true" aria-describedby="err-termsAccepted"' : ""}>
+    <span>${escapeHtml(t(locale, "field.terms"))}${versionLabel}</span>
   </label>
+  ${placeholder}${stateNote}
   <p class="form-links"><a href="#/terms">${escapeHtml(t(locale, "terms.readLink"))}</a></p>
   ${errorKey ? `<p class="field-error" id="err-termsAccepted" role="alert">${escapeHtml(t(locale, errorKey))}</p>` : ""}
+  ${versionErrorKey ? `<p class="field-error" role="alert">${escapeHtml(t(locale, versionErrorKey))}</p>` : ""}
 </div>`;
+}
+
+/** Registration may be submitted only with a server-reported,
+ * server-accepted terms version on screen. */
+export function registerTermsUsable(termsState) {
+  return termsState?.status === "ready" && isTermsVersion(termsState.version)
+    && !(Array.isArray(termsState.acceptedVersions)
+      && !termsState.acceptedVersions.includes(termsState.version));
 }
 
 /** Registration screen. `errorBoxHtml`/`noticeHtml` are rendered by
  * app.js so every auth screen shares one honest error/notice style. */
-export function renderRegisterScreen(locale, form, { errorBoxHtml = "", noticeHtml = "" } = {}) {
+export function renderRegisterScreen(locale, form, { errorBoxHtml = "", noticeHtml = "", termsState = null } = {}) {
   const loc = normalizeLocale(locale);
   const submitting = form?.submitting === true;
+  const termsUsable = registerTermsUsable(termsState);
   return `<section class="section auth-section">
   <h1>${escapeHtml(t(loc, "auth.register.title"))}</h1>
   <p class="lead">${escapeHtml(t(loc, "auth.register.lead"))}</p>
@@ -145,8 +199,8 @@ export function renderRegisterScreen(locale, form, { errorBoxHtml = "", noticeHt
   ${field(loc, form, { name: "phone", labelKey: "field.phone", type: "tel", autocomplete: "tel", hintKey: "hint.phone", required: false, inputmode: "tel" })}
   ${field(loc, form, { name: "dateOfBirth", labelKey: "field.dateOfBirth", type: "date", autocomplete: "bday", hintKey: "hint.dob" })}
   ${field(loc, form, { name: "password", labelKey: "field.password", type: "password", autocomplete: "new-password", hintKey: "hint.password" })}
-  ${termsField(loc, form)}
-  <button type="submit" class="btn btn-primary btn-block" ${submitting ? 'disabled aria-busy="true"' : ""}>${escapeHtml(t(loc, submitting ? "auth.register.submitting" : "auth.register.submit"))}</button>
+  ${termsField(loc, form, termsState)}
+  <button type="submit" class="btn btn-primary btn-block" ${submitting ? 'disabled aria-busy="true"' : termsUsable ? "" : "disabled"}>${escapeHtml(t(loc, submitting ? "auth.register.submitting" : "auth.register.submit"))}</button>
   </form>
   <p class="form-links">${escapeHtml(t(loc, "auth.haveAccount"))} <a href="#/login">${escapeHtml(t(loc, "nav.login"))}</a></p>
 </section>`;

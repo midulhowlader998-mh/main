@@ -15,6 +15,7 @@ import {
 import { escapeHtml, renderPendingScreen, renderRegisterScreen, renderVerifyScreen } from "./register.js";
 import { BUILT_MODULE_PAGES, PAGE_NAMES, renderPage } from "./pages.js";
 import { renderTermsPage } from "./terms-page.js";
+import { renderKillSwitchPage } from "./kill-switch-page.js";
 
 export { PAGE_NAMES };
 
@@ -57,6 +58,10 @@ export function parseRoute(hash) {
   // it stays out of PAGE_NAMES/module nav and is linked from the
   // footer and the registration consent box.
   if (path === "/terms") return { name: "terms", query };
+  // Platform kill-switch admin (Wave 24): standalone like terms, out
+  // of PAGE_NAMES/module nav; the page itself enforces the platform
+  // gate from the server's effective permissions.
+  if (path === "/ops/kill-switch") return { name: "kill-switch", query };
   for (const name of PAGE_NAMES) if (path === `/${name}`) return { name, query };
   if (path === "/modules") return { name: "modules", query };
   const moduleMatch = path.match(/^\/modules\/([a-z][a-z0-9-]*)$/);
@@ -245,11 +250,12 @@ function mfaChallengeScreen(locale, form) {
 </section>`;
 }
 
-function authScreen(locale, kind, form, route) {
+function authScreen(locale, kind, form, route, registerTermsState = null) {
   if (kind === "login" && form?.mfaChallenge) return mfaChallengeScreen(locale, form);
   if (kind === "register") {
     return renderRegisterScreen(locale, form, {
       errorBoxHtml: errorBox(locale, form?.error), noticeHtml: noticeBox(locale, form),
+      termsState: registerTermsState,
     });
   }
   const submitting = form?.submitting === true;
@@ -444,6 +450,7 @@ function dashboard(locale, auth, modulesState) {
   return `<section class="section">${head}
   ${verifyNotice}
   <div class="grid dashboard-grid">${panels}</div>
+  <p class="cta-row"><a class="btn" href="#/ops/kill-switch">${escapeHtml(t(locale, "nav.killSwitch"))}</a></p>
   <h2>${escapeHtml(t(locale, "dash.modulesTitle"))}</h2>
   <p class="muted">${escapeHtml(t(locale, "dash.modulesLead"))}</p>
   ${modulesStateBanner(locale, modulesState)}
@@ -462,18 +469,19 @@ function notFound(locale) {
 /** Render the whole shell for a route/locale/theme/auth/form state. The
  * single বাংলা|EN toggle and the theme picker live in the header on
  * every route, auth screens included. */
-export function renderApp({ hash = "#/", locale = "bn", theme = "light", auth = null, form = null, verifyState = null, modulesState = null, pageState = null, termsState = null } = {}) {
+export function renderApp({ hash = "#/", locale = "bn", theme = "light", auth = null, form = null, verifyState = null, modulesState = null, pageState = null, termsState = null, registerTermsState = null, killSwitchState = null } = {}) {
   const loc = normalizeLocale(locale);
   const th = normalizeTheme(theme);
   const route = parseRoute(hash);
   const main = route.name === "terms" ? renderTermsPage(loc, auth, termsState)
+    : route.name === "kill-switch" ? renderKillSwitchPage(loc, auth, killSwitchState)
     : PAGE_NAMES.includes(route.name) ? renderPage(route.name, loc, pageState?.[route.name] ?? null, auth)
     : route.name === "dashboard" ? dashboard(loc, auth, modulesState)
     : route.name === "modules" ? modulesPage(loc, modulesState)
     : route.name === "module" ? modulePage(loc, route.module, modulesState, auth)
     : route.name === "verify" ? renderVerifyScreen(loc, verifyState, { errorBoxHtml: errorBox(loc, verifyState?.error) })
     : route.name === "verify-pending" ? renderPendingScreen(loc, form, { errorBoxHtml: errorBox(loc, form?.error) })
-    : AUTH_ROUTES.includes(route.name) ? authScreen(loc, route.name, form, route)
+    : AUTH_ROUTES.includes(route.name) ? authScreen(loc, route.name, form, route, registerTermsState)
     : route.name === "notfound" ? notFound(loc) : landing(loc, auth);
   return `<a class="skip-link" href="#main">${escapeHtml(t(loc, "skip"))}</a>
 ${header(loc, route, th, auth)}

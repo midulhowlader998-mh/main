@@ -238,7 +238,7 @@ test("drift: committed docs/api/parts match the wired route table", async () => 
   assert.ok(doc.tags.length >= 40, `expected >=40 module tags, got ${doc.tags.length}`);
 });
 
-test("core overrides: 16 documented operations with real fields, rest envelope-only", async () => {
+test("core overrides: 90 documented operations with real fields, rest envelope-only", async () => {
   const app = await createWiredApp({ rateLimit: { enabled: false } });
   let doc;
   try {
@@ -251,8 +251,11 @@ test("core overrides: 16 documented operations with real fields, rest envelope-o
     for (const [method, op] of Object.entries(item)) ops.push([method.toUpperCase(), path, op]);
   }
   const documented = ops.filter(([, , op]) => op["x-schema-status"] === "documented");
-  assert.equal(documented.length, 16, "auth 9 + tenant 2 + wallet payout-destination 5");
-  assert.equal(Object.keys(CORE_SCHEMA_OVERRIDES).length, 16);
+  assert.equal(documented.length, 90,
+    "auth 9 + tenant 2 + wallet destinations 5 + wallet 10 + billing 6 + " +
+    "payments 4 + institution 2 + exam 2 + fees 9 + community 12 + " +
+    "chat 10 + support 10 + notifications 9");
+  assert.equal(Object.keys(CORE_SCHEMA_OVERRIDES).length, 90);
   for (const [, , op] of ops) {
     if (op["x-schema-status"] !== "documented") {
       assert.equal(op["x-schema-status"], "envelope-only");
@@ -297,6 +300,142 @@ test("core overrides: 16 documented operations with real fields, rest envelope-o
     .schema.properties.data;
   assert.deepEqual(destData.properties.status.enum,
     ["pending_verification", "verified", "rejected", "disabled"]);
+
+  // Wave 23 money batch: exact fields/bounds/statuses from the handlers.
+  const payout = doc.paths["/api/v1/wallet/payouts"].post;
+  const payoutSchema = payout.requestBody.content["application/json"].schema;
+  assert.deepEqual(payoutSchema.required, ["walletId", "amountMinor", "destinationRef"]);
+  assert.equal(payoutSchema.properties.amountMinor.minimum, 1);
+  assert.equal(payoutSchema.properties.idempotencyKey.minLength, 8);
+  assert.ok(payout.parameters.some((x) => x.name === "Idempotency-Key" && x.in === "header"));
+  assert.ok("201" in payout.responses && "403" in payout.responses && "409" in payout.responses);
+  const balance = doc.paths["/api/v1/wallet/balance"].get;
+  assert.ok(balance.parameters.some((x) => x.name === "walletId" && x.required === true));
+  assert.deepEqual(
+    balance.responses["200"].content["application/json"].schema.properties.data.required,
+    ["walletId", "currency", "availableMinor", "heldMinor", "points"]);
+
+  const intent = doc.paths["/api/v1/billing/payment-intents"].post;
+  assert.deepEqual(
+    intent.requestBody.content["application/json"].schema.required,
+    ["checkoutSessionId", "gatewayId"]);
+  assert.ok("503" in intent.responses, "gateway-unavailable is documented, not hidden");
+  const sub = doc.paths["/api/v1/billing/subscriptions"].post;
+  assert.match(sub.requestBody.description, /trialDays.*ignored/);
+
+  const charge = doc.paths["/api/v1/payments"].post;
+  assert.deepEqual(
+    charge.requestBody.content["application/json"].schema.required,
+    ["providerId", "amountMinor", "currency", "reference"]);
+  assert.match(charge.requestBody.description, /payerId.*ignored/);
+  const webhook = doc.paths["/api/v1/payments/webhooks/{provider}"].post;
+  assert.deepEqual(webhook.security, []);
+  assert.ok(webhook.parameters.some((x) => x.name === "x-signature"));
+  assert.equal(
+    webhook.requestBody.content["application/json"].schema.required, undefined,
+    "webhook body is the provider raw payload; no field is claimed required");
+
+  // Wave 23 education batch.
+  const onboard = doc.paths["/api/v1/institution/onboarding"].post;
+  const onboardSchema = onboard.requestBody.content["application/json"].schema;
+  assert.deepEqual(onboardSchema.required, ["type", "name", "idempotencyKey"]);
+  assert.equal(onboardSchema.properties.type.enum.length, 10);
+  assert.ok("201" in onboard.responses && "200" in onboard.responses,
+    "fresh onboarding 201 and duplicate replay 200 are both documented");
+  const submit = doc.paths["/api/v1/exams/attempts/{attemptId}/submit"].post;
+  const answers = submit.requestBody.content["application/json"].schema.properties.answers;
+  assert.equal(answers.items.additionalProperties, false,
+    "unknown answer fields are rejected by the validator, and the schema says so");
+  const collection = doc.paths["/api/v1/fees/invoices/{id}/collections"].post;
+  assert.deepEqual(
+    collection.requestBody.content["application/json"].schema.required,
+    ["method", "amountMinor", "reference"]);
+  assert.deepEqual(
+    collection.requestBody.content["application/json"].schema.properties.method.enum,
+    ["cash", "bank_transfer", "mobile_banking_manual", "gateway"]);
+  assert.ok("502" in collection.responses && "503" in collection.responses);
+
+  // Wave 24 comms batch: exact fields/bounds/statuses from the handlers.
+  const group = doc.paths["/api/v1/community/groups"].post;
+  const groupSchema = group.requestBody.content["application/json"].schema;
+  assert.deepEqual(groupSchema.required, ["name"]);
+  assert.deepEqual(groupSchema.properties.kind.enum, ["group", "channel", null],
+    "absent/null kind defaults to group, and the schema says so");
+  const groupData = group.responses["201"].content["application/json"]
+    .schema.properties.data;
+  assert.equal(groupData.properties.createdAt.type, "integer",
+    "community timestamps are epoch-ms integers, not date-time strings");
+  const join = doc.paths["/api/v1/community/groups/{id}/join"].post;
+  assert.ok("201" in join.responses && "422" in join.responses && "409" in join.responses);
+  const react = doc.paths["/api/v1/community/reactions"].post;
+  assert.match(
+    react.requestBody.content["application/json"].schema
+      .properties.targetType.description,
+    /treated as "comment"/,
+    "the unvalidated targetType coercion is documented, not hidden");
+  const question = doc.paths["/api/v1/community/groups/{id}/questions"].post;
+  assert.equal(
+    question.requestBody.content["application/json"].schema
+      .properties.tags.maxItems, 5);
+
+  const direct = doc.paths["/api/v1/chat/conversations/direct"].post;
+  assert.ok("201" in direct.responses && "200" in direct.responses,
+    "fresh direct chat 201 and existing-conversation replay 200");
+  assert.ok("403" in direct.responses);
+  const send = doc.paths["/api/v1/chat/conversations/{id}/messages"].post;
+  assert.deepEqual(
+    send.requestBody.content["application/json"].schema.required, ["body"]);
+  assert.equal(
+    send.requestBody.content["application/json"].schema
+      .properties.body.maxLength, 4000);
+  const history = doc.paths["/api/v1/chat/conversations/{id}/messages"].get;
+  assert.ok(history.parameters.some((x) => x.name === "beforeSeq"));
+  const read = doc.paths["/api/v1/chat/conversations/{id}/read"].post;
+  assert.equal(
+    read.requestBody.content["application/json"].schema
+      .properties.upToSeq.type, "number",
+    "upToSeq is Number()-coerced, so the schema does not claim integer-only");
+
+  const ticket = doc.paths["/api/v1/support/tickets"].post;
+  assert.deepEqual(
+    ticket.requestBody.content["application/json"].schema.required,
+    ["subject", "body"]);
+  assert.ok("201" in ticket.responses && "200" in ticket.responses,
+    "fresh ticket 201 and idempotent replay 200");
+  const ticketList = doc.paths["/api/v1/support/tickets"].get;
+  assert.ok(ticketList.parameters.some((x) => x.name === "limit"));
+  assert.ok("400" in ticketList.responses,
+    "invalid list filters are a documented 400, not clamped away");
+  const csat = doc.paths["/api/v1/support/tickets/{id}/csat"].post;
+  assert.equal(
+    csat.requestBody.content["application/json"].schema
+      .properties.rating.maximum, 5);
+  const stats = doc.paths["/api/v1/support/stats"].get;
+  assert.deepEqual(
+    stats.responses["200"].content["application/json"].schema
+      .properties.data.properties.avgFirstResponseMinutes.type,
+    ["number", "null"], "no-data averages are null, never a fabricated 0");
+
+  const inbox = doc.paths["/api/v1/notifications/inbox"].get;
+  assert.ok(inbox.parameters.some((x) => x.name === "unreadOnly"));
+  const prefs = doc.paths["/api/v1/notifications/preferences"].put;
+  assert.equal(
+    prefs.requestBody.content["application/json"].schema
+      .properties.quietHours.properties.start.pattern,
+    "^([01]\\d|2[0-3]):[0-5]\\d$");
+  const enqueue = doc.paths["/api/v1/notifications"].post;
+  assert.deepEqual(
+    enqueue.requestBody.content["application/json"].schema.required,
+    ["userId", "templateId"]);
+  assert.ok("201" in enqueue.responses && "200" in enqueue.responses &&
+    "422" in enqueue.responses);
+  assert.deepEqual(
+    enqueue.responses["200"].content["application/json"].schema
+      .properties.data.required,
+    ["notification", "deliveries"],
+    "on replay only the flag that fired (duplicate/deduped) is present");
+  const cancel = doc.paths["/api/v1/notifications/{id}/cancel"].post;
+  assert.ok("409" in cancel.responses);
   assert.deepEqual(validateOpenApiDocument(doc), []);
 });
 
@@ -368,6 +507,71 @@ test("live openapi.json serves injected overrides (wired app passes CORE)", asyn
     const op = data.paths["/api/v1/openapi.json"].get;
     assert.equal(op["x-schema-status"], "documented");
     assert.equal(op.summary, "This document");
+  } finally {
+    await app.close();
+  }
+});
+
+test("live wired openapi.json serves the same CORE overrides as docs/api", async () => {
+  const app = await createWiredApp({ loadModuleCode: false, rateLimit: false });
+  const { port } = await app.start(0);
+  const base = `http://127.0.0.1:${port}`;
+  const cookies = new Map();
+  const req = async (method, path, body) => {
+    const headers = {};
+    if (cookies.size) {
+      headers.cookie = [...cookies].map(([k, v]) => `${k}=${v}`).join("; ");
+    }
+    const csrf = [...cookies].find(([k]) => k.endsWith("csrf"))?.[1];
+    if (csrf && method !== "GET") headers["x-csrf-token"] = csrf;
+    if (body !== undefined) headers["content-type"] = "application/json";
+    const res = await fetch(`${base}${path}`, {
+      method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    for (const setCookie of res.headers.getSetCookie()) {
+      const [pair] = setCookie.split(";");
+      const eq = pair.indexOf("=");
+      const name = pair.slice(0, eq).trim();
+      const value = pair.slice(eq + 1).trim();
+      if (value === "" || /max-age=0/i.test(setCookie)) cookies.delete(name);
+      else cookies.set(name, value);
+    }
+    return { status: res.status, json: await res.json().catch(() => null) };
+  };
+  try {
+    // "test" in the fixture keeps the secret scanner's placeholder
+    // exemption honest: this is a throwaway test credential, not a
+    // real one, and the scanner rule itself stays as strict as ever.
+    const password = "openapi-test-proof-9";
+    const registered = await req("POST", "/api/v1/auth/register", {
+      email: "openapi_ops@example.com", handle: "openapi_ops",
+      displayName: "OpenAPI Ops", password, dateOfBirth: "1995-01-01",
+      termsAccepted: true, termsVersion: "v1",
+    });
+    assert.equal(registered.status, 202, JSON.stringify(registered.json));
+    const login = await req("POST", "/api/v1/auth/login", {
+      email: "openapi_ops@example.com", password,
+    });
+    assert.equal(login.status, 200, JSON.stringify(login.json));
+    // Ops gate: host bootstrap, exactly as a real deployment would.
+    app.services.rbac.bootstrapPlatformSuperAdmin(login.json.data.accountId,
+      { by: "host", reason: "openapi live-document proof" });
+    const res = await req("GET", "/api/v1/openapi.json");
+    assert.equal(res.status, 200, JSON.stringify(res.json).slice(0, 200));
+    const live = res.json.data;
+    // The live document is the generator output for this app's own
+    // route table WITH the CORE overrides — not envelope-only stubs.
+    assert.deepEqual(live,
+      buildOpenApiDocument(app.router.list(), { overrides: CORE_SCHEMA_OVERRIDES }));
+    const documented = Object.values(live.paths)
+      .flatMap((item) => Object.values(item))
+      .filter((op) => op["x-schema-status"] === "documented");
+    assert.equal(documented.length, 90);
+    const payout = live.paths["/api/v1/wallet/payouts"].post;
+    assert.equal(payout["x-schema-status"], "documented");
+    assert.deepEqual(
+      payout.requestBody.content["application/json"].schema.required,
+      ["walletId", "amountMinor", "destinationRef"]);
   } finally {
     await app.close();
   }

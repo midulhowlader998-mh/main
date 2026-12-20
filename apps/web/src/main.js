@@ -23,7 +23,13 @@ import {
   createApiClient, errorText, serverFieldError,
   validateLogin, validateMfaChallenge, validateRecovery, validateReset,
 } from "./api.js";
-import { createSubmitGuard, mapRegisterError, validateRegistration } from "./register.js";
+import {
+  createSubmitGuard, mapRegisterError, registerTermsUsable, validateRegistration,
+} from "./register.js";
+import {
+  KILL_SWITCH_MODULES, canToggleKillSwitch, canViewKillSwitch,
+  killSwitchModule, validateKillSwitchToggle,
+} from "./kill-switch-page.js";
 import {
   PAGE_NAMES, REPUTATION_VISIBILITIES, buildExamAnswers,
   buildNotificationPreferences, validateApiKeyCreate, validateCsat,
@@ -66,12 +72,16 @@ let pageLoadSeq = 0;
 let pageLoadedKey = null; // page+auth identity the data was loaded for
 let termsState = null; // #/terms: {status,current,currentError,me,meError,busy,noticeKey,actionError}
 let termsLoadSeq = 0;
+let registerTermsState = null; // #/register consent: {status,version,placeholder,acceptedVersions,error}
+let registerTermsSeq = 0;
+let killSwitchState = null; // #/ops/kill-switch: {status,permissions,permissionsError,modules,busy,noticeKey,actionError,formErrors,reasons}
+let killSwitchSeq = 0;
 const submitGuard = createSubmitGuard();
 
 function paint({ focusError = false } = {}) {
   document.documentElement.lang = locale === "bn" ? "bn" : "en";
   document.documentElement.dataset.theme = theme;
-  root.innerHTML = renderApp({ hash: location.hash, locale, theme, auth, form, verifyState, modulesState, pageState, termsState });
+  root.innerHTML = renderApp({ hash: location.hash, locale, theme, auth, form, verifyState, modulesState, pageState, termsState, registerTermsState, killSwitchState });
   if (focusError) root.querySelector("[data-error-summary]")?.focus();
 }
 
@@ -106,6 +116,7 @@ async function checkSession() {
       : { status: "error", me: null, profile: null, profileError: null, emailVerified: null, error: toDisplayError(err) };
   }
   paint();
+  if (parseRoute(location.hash).name === "kill-switch") void loadKillSwitch();
 }
 
 
@@ -128,6 +139,76 @@ async function loadTerms() {
   termsState = { ...termsState, status: "ready",
     current: current.data ?? null, currentError: current.error ?? null,
     me: me.data ?? null, meError: me.error ?? null };
+  paint();
+}
+
+/** Registration consent version (Wave 24): read from the server,
+ * never a client literal. Failure leaves the consent box disabled
+ * with the server's own error and a retry — no assumed version. */
+async function loadRegisterTerms() {
+  const seq = ++registerTermsSeq;
+  registerTermsState = { status: "checking", version: null,
+    placeholder: null, acceptedVersions: null, error: null };
+  paint();
+  try {
+    const current = await api.termsCurrent();
+    if (seq !== registerTermsSeq) return;
+    registerTermsState = { status: "ready", version: current.version,
+      placeholder: current.placeholder === true,
+      acceptedVersions: Array.isArray(current.acceptedVersions)
+        ? current.acceptedVersions : null, error: null };
+  } catch (err) {
+    if (seq !== registerTermsSeq) return;
+    registerTermsState = { status: "error", version: null,
+      placeholder: null, acceptedVersions: null, error: toDisplayError(err) };
+  }
+  paint();
+}
+
+/** Kill-switch snapshots, one error slot per module: a refusal on
+ * one module never hides or fakes another module's state. */
+async function fetchKillSwitchModules() {
+  const entries = await Promise.all(KILL_SWITCH_MODULES.map(async (mod) => {
+    try {
+      return [mod.slug, { snapshot: await api.killSwitchSnapshot(mod.path), error: null }];
+    } catch (err) {
+      return [mod.slug, { snapshot: null, error: toDisplayError(err) }];
+    }
+  }));
+  return Object.fromEntries(entries);
+}
+
+/** Platform kill-switch page data (Wave 24): the gate is the
+ * server's effective platform permissions. Without audit.read the
+ * snapshots are not fetched at all; without the toggle permission
+ * the page renders no controls. */
+async function loadKillSwitch() {
+  const seq = ++killSwitchSeq;
+  if (auth.status !== "authenticated") {
+    killSwitchState = null;
+    paint();
+    return;
+  }
+  killSwitchState = { status: "checking", permissions: null,
+    permissionsError: null, modules: {}, busy: null, noticeKey: null,
+    actionError: null, formErrors: {}, reasons: {} };
+  paint();
+  let permissions;
+  try {
+    permissions = await api.rbacEffective("platform");
+  } catch (err) {
+    if (seq !== killSwitchSeq) return;
+    killSwitchState = { ...killSwitchState, status: "ready",
+      permissionsError: toDisplayError(err) };
+    paint();
+    return;
+  }
+  if (seq !== killSwitchSeq) return;
+  const modules = canViewKillSwitch(permissions)
+    ? await fetchKillSwitchModules() : {};
+  if (seq !== killSwitchSeq) return;
+  killSwitchState = { ...killSwitchState, status: "ready",
+    permissions, modules };
   paint();
 }
 
@@ -417,6 +498,53 @@ async function submitPageForm(kind, formEl, submitter = null) {
   // The clicked submit button (preview vs onboard intent) is only in
   // FormData when the submitter is passed explicitly.
   const raw = Object.fromEntries(new FormData(formEl, submitter ?? undefined).entries());
+  if (kind === "kill-switch-toggle") {
+    const mod = killSwitchModule(formEl.dataset.module);
+    const flag = formEl.dataset.flag;
+    const enabled = formEl.dataset.enabled === "true";
+    if (!mod || !flag || killSwitchState?.busy) return;
+    const key = `${mod.slug}:${flag}`;
+    const { values, errors } = validateKillSwitchToggle(raw);
+    if (Object.keys(errors).length) {
+      // Reason is mandatory: nothing is sent, the typed text is kept.
+      killSwitchState = { ...killSwitchState,
+        formErrors: { ...killSwitchState.formErrors, [key]: errors.reason },
+        reasons: { ...killSwitchState.reasons, [key]: raw.reason ?? "" } };
+      paint();
+      return;
+    }
+    if (!canToggleKillSwitch(killSwitchState?.permissions)) {
+      // Gate re-checked at submit: no toggle permission, no request.
+      killSwitchState = { ...killSwitchState,
+        actionError: { message: t(locale, "ks.noPermission"), code: null } };
+      paint({ focusError: true });
+      return;
+    }
+    killSwitchState = { ...killSwitchState, busy: key, actionError: null,
+      noticeKey: null,
+      formErrors: { ...killSwitchState.formErrors, [key]: undefined },
+      reasons: { ...killSwitchState.reasons, [key]: values.reason } };
+    paint();
+    try {
+      await api.killSwitchToggle(mod.path,
+        { flag, enabled, reason: values.reason });
+    } catch (err) {
+      // Server refusal verbatim; the flag is not flipped locally.
+      killSwitchState = { ...killSwitchState, busy: null,
+        actionError: toDisplayError(err) };
+      paint({ focusError: true });
+      return;
+    }
+    // Success is claimed only after the server's 2xx, and the state
+    // shown afterwards is re-read from the server.
+    const modules = canViewKillSwitch(killSwitchState.permissions)
+      ? await fetchKillSwitchModules() : killSwitchState.modules;
+    killSwitchState = { ...killSwitchState, busy: null, modules,
+      noticeKey: "ks.done",
+      reasons: { ...killSwitchState.reasons, [key]: "" } };
+    paint();
+    return;
+  }
   if (kind === "terms-accept") {
     // Accept exactly the version the server last reported as current
     // for this account; success is claimed only on its 2xx, then the
@@ -1066,7 +1194,11 @@ function deliveryNotice(kind, delivery) {
 async function submitAuth(kind, formEl) {
   const raw = Object.fromEntries(new FormData(formEl).entries());
   const validators = { login: validateLogin, "login-mfa": validateMfaChallenge,
-    register: validateRegistration, recovery: validateRecovery, reset: validateReset,
+    // Consent binds to the server version on screen; without a usable
+    // one validation fails and nothing is sent (no literal fallback).
+    register: (input) => validateRegistration(input, new Date(),
+      registerTermsUsable(registerTermsState) ? registerTermsState.version : null),
+    recovery: validateRecovery, reset: validateReset,
     resend: (input) => validateRecovery(input) };
   const { values, errors } = validators[kind]({ ...raw, locale });
   // Keep what the user typed (except secrets) so an error never wipes it.
@@ -1121,7 +1253,43 @@ async function submitAuth(kind, formEl) {
       return;
     }
     if (kind === "register") {
-      const data = await api.register(values);
+      // Re-read the current version at submit time: the registry may
+      // have moved (e.g. v2 became effective) since the page loaded.
+      const consentedVersion = values.termsVersion;
+      let current;
+      try {
+        current = await api.termsCurrent();
+      } catch (err) {
+        // Honest failure, no registration sent with a stale version.
+        registerTermsState = { status: "error", version: null,
+          placeholder: null, acceptedVersions: null,
+          error: toDisplayError(err) };
+        form = { ...form, values: kept, fieldErrors: {}, error: null,
+          noticeKey: null, submitting: false };
+        paint({ focusError: true });
+        return;
+      }
+      registerTermsState = { status: "ready", version: current.version,
+        placeholder: current.placeholder === true,
+        acceptedVersions: Array.isArray(current.acceptedVersions)
+          ? current.acceptedVersions : null, error: null };
+      const mismatch = Array.isArray(current.acceptedVersions)
+        && !current.acceptedVersions.includes(current.version);
+      if (mismatch || current.version !== consentedVersion) {
+        // Consent was given for the version on screen, not this one:
+        // show the new version, uncheck, and ask again. Never carry
+        // consent over silently.
+        const keptUnchecked = { ...kept };
+        delete keptUnchecked.termsAccepted;
+        form = { ...form, values: keptUnchecked, fieldErrors: {},
+          error: { message: t(locale,
+            mismatch ? "terms.clientMismatch" : "terms.versionChanged"),
+            code: null },
+          noticeKey: null, submitting: false };
+        paint({ focusError: true });
+        return;
+      }
+      const data = await api.register({ ...values, termsVersion: current.version });
       // Enumeration-safe acceptance: same screen for new/duplicate email.
       // The delivery state is shown exactly as the server reported it.
       form = { values: { email: values.email }, fieldErrors: {}, error: null, submitting: false,
@@ -1207,6 +1375,7 @@ async function logout() {
     loginEmailVerified = null;
     pageState = {};
     termsState = null;
+    killSwitchState = null;
     pageLoadedKey = null;
     try { localStorage.removeItem("main.walletId"); } catch { /* private mode */ }
     auth = { ...ANONYMOUS };
@@ -1246,6 +1415,10 @@ root.addEventListener("click", (event) => {
     void loadPage(el.dataset.page, { force: true });
   } else if (el.dataset.action === "retry-terms") {
     void loadTerms();
+  } else if (el.dataset.action === "retry-register-terms") {
+    void loadRegisterTerms();
+  } else if (el.dataset.action === "retry-kill-switch") {
+    void loadKillSwitch();
   } else if (el.dataset.action === "mfa-cancel") {
     // Drop the in-memory challenge and return to the password form;
     // no session was ever issued for it.
@@ -1492,15 +1665,19 @@ addEventListener("hashchange", () => {
   const routeName = parseRoute(location.hash).name;
   if (PAGE_NAMES.includes(routeName)) void loadPage(routeName);
   if (routeName === "terms") void loadTerms();
+  if (routeName === "register") void loadRegisterTerms();
+  if (routeName === "kill-switch") void loadKillSwitch();
   if (routeName === "dashboard" && auth.status !== "authenticated") {
     void checkSession();
   }
 });
 paint();
 void runVerify();
+if (parseRoute(location.hash).name === "register") void loadRegisterTerms();
 void checkSession().then(() => {
   const routeName = parseRoute(location.hash).name;
   if (PAGE_NAMES.includes(routeName)) void loadPage(routeName, { force: true });
   if (routeName === "terms") void loadTerms();
+  if (routeName === "kill-switch") void loadKillSwitch();
 });
 void checkModules();

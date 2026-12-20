@@ -35,10 +35,14 @@
  *     - app path (main_app, NOBYPASSRLS): exposed as
  *       pg.appAdapter / pg.withAppTenant(tenantId, fn), which sets
  *       SET LOCAL ROLE main_app AND app.tenant_id in one
- *       transaction so RLS policies scope every row. No module
- *       routes through it yet (snapshot services are service-path
- *       by design); readiness says so instead of claiming tenant
- *       queries already run under main_app.
+ *       transaction so RLS policies scope every row. Wave 24:
+ *       pilot tenant-scoped modules (chat/exam/notifications)
+ *       route their tenant reads/writes through it via
+ *       createTenantModuleAdapter below; every other module stays
+ *       on the service path for a counted reason
+ *       (docs/db/APP-PATH-MODULES.md) and readiness names both
+ *       lists instead of claiming all tenant queries run under
+ *       main_app.
  *    Boot probes before hydration: both roles exist with exactly
  *    the expected attributes (NOLOGIN, NOSUPERUSER, main_app
  *    NOBYPASSRLS, main_service BYPASSRLS) and this login can
@@ -405,6 +409,91 @@ export function createRoleScopedAdapter(base, role) {
 }
 
 /**
+ * Wave 24 — tenant-scoped module adapter: the per-module routing
+ * decision between the app path and the service path.
+ *
+ * Pilot modules (chat/exam/notifications, chosen in
+ * postgres-wiring.js POSTGRES_APP_PATH_MODULES) have exactly two
+ * kinds of SQL in their postgres-store:
+ *  - tenant operations, always through db.withTenant(tenantId, fn)
+ *    with a tenant_id filter in SQL (hydrate reads and every
+ *    write-through mutation), and
+ *  - platform operations through plain db.query (kill-switch
+ *    load/flip), which their migrations make deny-all or read-only
+ *    for main_app — those MUST stay on the BYPASSRLS service path.
+ *
+ * So withTenant() routes to the app adapter (SET LOCAL ROLE
+ * main_app + app.tenant_id, RLS binds every row) and refuses an
+ * empty tenant context before any statement is issued, while
+ * query()/transaction() — the platform surface — route to the
+ * service adapter. The boundary is only sound for a module whose
+ * store really splits SQL that way; postgres-wiring therefore
+ * applies this adapter to the audited pilot list only, and the
+ * fake-pool tests assert every pilot tenant-table statement was
+ * issued under main_app with the right tenant context and every
+ * kill-switch statement under main_service. A module whose store
+ * issues tenant SQL through plain query() must NOT be added here.
+ *
+ * withClient/connect are refused: a checked-out client would blur
+ * which role a statement runs under. close() is a no-op — the
+ * wiring owns both underlying pools and closes them exactly once.
+ */
+export function createTenantModuleAdapter({
+  module, serviceAdapter, appAdapter,
+} = {}) {
+  if (!module || typeof module !== "string") {
+    throw new TypeError("createTenantModuleAdapter needs a module name");
+  }
+  if (!serviceAdapter?.query || !serviceAdapter?.transaction) {
+    throw new TypeError(
+      `tenant module adapter (${module}) needs a service adapter`);
+  }
+  if (!appAdapter?.withTenant) {
+    throw new TypeError(
+      `tenant module adapter (${module}) needs an app adapter ` +
+      `(DATABASE_RUNTIME_ROLES=on); refusing to fake the app path ` +
+      `on the service connection`);
+  }
+  return Object.freeze({
+    module,
+    tenantPath: APP_ROLE,
+    platformPath: SERVICE_ROLE,
+    describe: () => serviceAdapter.describe?.() ?? null,
+    /** Platform/global surface only (kill switches) — service path. */
+    query: (text, params = []) => serviceAdapter.query(text, params),
+    transaction: (fn) => serviceAdapter.transaction(fn),
+    /**
+     * Tenant surface — app path. No tenant context, no statement:
+     * refused here, before the pool is touched, never downgraded
+     * to the service connection.
+     */
+    async withTenant(tenantId, fn) {
+      if (typeof tenantId !== "string" || tenantId.trim() === "") {
+        throw new Error(
+          `tenant module adapter (${module}): tenantId must be a ` +
+          `non-empty string; refusing to run ${module} tenant work ` +
+          `without tenant context on either path`);
+      }
+      return appAdapter.withTenant(tenantId, fn);
+    },
+    withClient: async () => {
+      throw new Error(
+        `tenant module adapter (${module}): withClient is refused; ` +
+        `use withTenant (app path) or query/transaction (service ` +
+        `platform path) so the role is never ambiguous`);
+    },
+    connect: async () => {
+      throw new Error(
+        `tenant module adapter (${module}): connect is refused; ` +
+        `use withTenant (app path) or query/transaction (service ` +
+        `platform path) so the role is never ambiguous`);
+    },
+    healthCheck: () => serviceAdapter.healthCheck(),
+    close: async () => {},
+  });
+}
+
+/**
  * The honest readiness shape for platform/roles state. ok only when
  * the platform migration is applied (tracked), both roles have the
  * exact attributes, AND runtime role selection is on and was probed
@@ -412,7 +501,8 @@ export function createRoleScopedAdapter(base, role) {
  * forced by configuration alone.
  */
 export function databaseRolesReadiness({ config, assessed, probed,
-  separateServiceLogin = Boolean(config.serviceUrl) }) {
+  separateServiceLogin = Boolean(config.serviceUrl),
+  appPathModules = [], servicePathModules = [] }) {
   const reasons = [];
   if (!assessed?.ok) {
     if (assessed?.state === "unknown") {
@@ -447,9 +537,22 @@ export function databaseRolesReadiness({ config, assessed, probed,
       serviceRole: SERVICE_ROLE,
       appRole: APP_ROLE,
       separateServiceLogin,
-      appPath: config.runtimeRoles
-        ? "available via withAppTenant; modules still run on the service path"
-        : "not available (roles off)",
+      // Wave 24 counted routing: pilot modules actually routed
+      // (caller-injected ones excluded by the wiring), the rest
+      // named as service-path. Roles off routes nothing.
+      appPathModules: config.runtimeRoles ? [...appPathModules] : [],
+      servicePathModules: [...servicePathModules],
+      appPath: !config.runtimeRoles
+        ? "not available (roles off); every module runs on the " +
+          "login/service path"
+        : appPathModules.length
+          ? `pilot modules [${appPathModules.join(", ")}] tenant ` +
+            `reads/writes via ${APP_ROLE} + app.tenant_id ` +
+            `(kill-switch platform ops stay ${SERVICE_ROLE}); ` +
+            `${servicePathModules.length} modules still on the ` +
+            `service path (docs/db/APP-PATH-MODULES.md)`
+          : "available via withAppTenant; no module routed " +
+            "(pilot modules caller-injected or absent)",
     },
     roles: assessed
       ? { app: assessed.app, service: assessed.service } : null,

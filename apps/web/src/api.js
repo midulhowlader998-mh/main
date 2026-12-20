@@ -224,6 +224,13 @@ export function createApiClient({ base = "", fetchImpl = null, cookieReader = nu
     }
     return data[field];
   }
+  /** Kill-switch calls may only ever hit a module kill-switch route. */
+  function assertKillSwitchPath(path) {
+    if (typeof path !== "string"
+        || !/^\/api\/v1\/[a-z][a-z0-9-]*\/kill-switch$/.test(path)) {
+      throw new TypeError(`not a kill-switch route: ${path}`);
+    }
+  }
 
   return {
     base: apiBase,
@@ -267,9 +274,41 @@ export function createApiClient({ base = "", fetchImpl = null, cookieReader = nu
     },
     /** GET /api/v1/identity/terms — public current terms state:
      * { version, placeholder, contentRef, acceptedVersions }.
-     * placeholder: true means no approved legal text exists yet. */
-    termsCurrent() {
-      return request("GET", "/api/v1/identity/terms");
+     * placeholder: true means no approved legal text exists yet.
+     * Wave 24: registration sends THIS version, so an answer without
+     * a usable version string is a bad_response, never a silent
+     * fallback to a client literal. */
+    async termsCurrent() {
+      const data = await request("GET", "/api/v1/identity/terms");
+      if (!data || typeof data.version !== "string" || !data.version.trim()) {
+        throw new ApiError({ kind: "bad_response", status: 200 });
+      }
+      return data;
+    },
+    /** Platform kill-switch (Wave 24): GET snapshot
+     * { flags, history } (platform.audit.read) and POST toggle
+     * { flag, enabled, reason } (platform.kill_switch.toggle) on the
+     * module's own route. The path is restricted to the uniform
+     * kill-switch route shape; the server still gates both calls and
+     * its refusal is returned to the caller verbatim. A snapshot
+     * without a flags object is a bad_response, never an empty state. */
+    async killSwitchSnapshot(path) {
+      assertKillSwitchPath(path);
+      const data = await request("GET", path);
+      if (!data || typeof data.flags !== "object" || data.flags === null
+          || Array.isArray(data.flags)) {
+        throw new ApiError({ kind: "bad_response", status: 200 });
+      }
+      return data;
+    },
+    async killSwitchToggle(path, { flag, enabled, reason }) {
+      assertKillSwitchPath(path);
+      const data = await write("POST", path, { flag, enabled, reason });
+      if (!data || typeof data.flag !== "string"
+          || typeof data.value !== "boolean") {
+        throw new ApiError({ kind: "bad_response", status: 200 });
+      }
+      return data;
     },
     /** GET /api/v1/identity/terms/me — own acceptance status:
      * { currentVersion, placeholder, contentRef, acceptedVersions,

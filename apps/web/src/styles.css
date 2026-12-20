@@ -225,3 +225,13 @@ h3 { font-size: 19px; margin: 0 0 8px; }
 .secret-code { overflow-wrap: anywhere; word-break: break-all; font-size: 15px; }
 .dest-status-verified { background: var(--accent); color: var(--on-accent); font-weight: 700; }
 .dest-status-rejected, .dest-status-disabled { opacity: .75; }
+
+/* Wave 24: kill-switch admin — mobile-first flag cards, reason form
+   full width, state badges readable in every theme. */
+.ks-list { margin-top: 12px; }
+.ks-flag-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0; overflow-wrap: anywhere; }
+.ks-state-on { background: var(--accent); color: var(--on-accent); font-weight: 700; }
+.ks-state-off { border: 1.5px solid var(--danger); color: var(--danger); font-weight: 700; }
+.ks-form { max-width: none; margin: 12px 0 0; }
+.ks-form .btn { min-height: 48px; }
+.ks-history { overflow-wrap: anywhere; margin-top: 10px; }

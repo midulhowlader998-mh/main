@@ -1,4 +1,4 @@
-# MAIN Mobile (Wave 20 Dev2, Wave 22 Dev3, Wave 23 Dev5) — code only, no APK
+# MAIN Mobile (Wave 20 Dev2, Wave 22 Dev3, Wave 23 Dev5, Wave 24 Dev5) — code only, no APK
 
 Mobile app **code structure** for the MAIN platform. This folder contains
 **no APK, AAB or IPA**, no `android/`/`ios/` native projects, no signing
@@ -23,7 +23,8 @@ apps/mobile/
     security.js         step-up/MFA state/flows (secret + backup codes shown once)
                         + MFA login challenge flow (SEC-35)
     payout.js           payout destination state/flows (SEC-03, step-up prompt)
-    terms.js            terms version/placeholder + acceptance state/flows
+    terms.js            terms version/placeholder + acceptance + registration submit
+    kill-switch.js      platform kill-switch state/flows (audit/toggle gate)
     screens.js          pure screen models the shell renders (no JSX)
     index.js            public surface for the shell
   tests/                api-client / i18n-navigation-session / screens-structure /
@@ -62,11 +63,13 @@ Root `npm test` already covers this folder (`apps/**/*.test.js`).
   tenants (list/create-draft/context-switch/submit-review),
   step-up/MFA (status/enroll/confirm/disable/backup-codes),
   payout destinations (list/register/verify/reject/disable) +
-  wallet open/payout request, terms (current/me/accept) and the
-  MFA login challenge (login/mfa), all with
-  response shape validation — a malformed answer is `bad_response`,
-  never rendered half-true. Registration validation mirrors
-  web/identity (age 18–60, terms v1).
+  wallet open/payout request, terms (current/me/accept), the
+  MFA login challenge (login/mfa) and kill-switch snapshots/toggles
+  for the 15 catalog systems, all with response shape validation —
+  a malformed answer is `bad_response`, never rendered half-true.
+  Registration validation mirrors web/identity (age 18–60); the
+  consent version is fetched fresh from `GET /identity/terms` at
+  submit — there is no client-side literal/fallback version.
 
 ## BN/EN
 
@@ -144,8 +147,10 @@ toggle whose label is the target language (`EN` ⇄ `বাংলা`).
   is invented or shown). Acceptance state comes from
   `GET /identity/terms/me`; the accept action posts
   `POST /identity/terms/accept` and re-reads the record.
-  Registration consent sends the same version and the server
-  refuses registration without it.
+  Registration (`terms.submitRegistration`, Wave 24) fetches the
+  version fresh at submit and consents to exactly that; if the
+  fetch fails, registration is not attempted and the honest error
+  shows — no literal fallback version exists in the client.
 - MFA login challenge (SEC-35): password login on an MFA account
   answers `{ mfaRequired: true, challengeToken, methods }` and
   **no session** — the model stays on the challenge step (not
@@ -160,6 +165,29 @@ toggle whose label is the target language (`EN` ⇄ `বাংলা`).
   → MFA enroll → logout → challenge → wrong code → TOTP login).
   That proves the client contract, not device behaviour.
 
+## Ops verify + kill-switch (Wave 24)
+
+- Ops verify/reject is now proven end to end against the real
+  wired server (`tests/real-api-e2e.test.js`): a host-bootstrap
+  super-admin fixture (`services.rbac.bootstrapPlatformSuperAdmin`,
+  host-only, never HTTP) verifies one member destination and
+  rejects another through the mobile model; the member re-read
+  agrees. Tenant invite/accept in that test is a raw-HTTP fixture
+  only — the mobile core still has no member-management model.
+- Kill-switch: 15 systems with a snapshot endpoint are catalogued
+  (`api-client.KILL_SWITCH_SYSTEMS`); reading needs
+  `platform.audit.read`, toggling `platform.kill_switch.toggle`
+  (model withholds state/controls without them, server gates
+  anyway). Disabling requires a reason (local refusal, zero
+  network); a toggle counts only after the snapshot re-read shows
+  the new value. Infra modules take `{flag, value}`, the rest
+  `{flag, enabled}` — both are the server's own contract.
+  POST-only toggles without a readable snapshot (search/miniapps/
+  reputation) are deliberately not offered: no state is invented
+  for them. The E2E freezes identity registration, proves the
+  mobile registration honestly refuses `503 MODULE_DISABLED`
+  while login still works, then revives and registers for real.
+
 ## Not done yet (needs later waves / Midul)
 
 - Native shell itself (React Native/Expo choice, native projects,
@@ -167,8 +195,10 @@ toggle whose label is the target language (`EN` ⇄ `বাংলা`).
 - Real-device verification: cookie-jar persistence, login/logout,
   CSRF writes, deep links, push notifications (no push keys yet).
 - Per-module native screens beyond home/systems/module/auth/
-  notifications/profile/settings models; offline cache/sync;
-  biometric unlock (device passkeys only, never on the server).
+  notifications/profile/settings/tenant/learning/security/payout/
+  terms/kill-switch models; tenant member management; offline
+  cache/sync; biometric unlock (device passkeys only, never on
+  the server).
 - Production API domain/TLS for the mobile base URL.
 - Per-module native screens for the other 39 systems, offline
   sync, push, and production domain remain later waves.
