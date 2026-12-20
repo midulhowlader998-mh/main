@@ -1,1 +1,19 @@
-{"bin":{"main-migrate":"./src/cli.js"},"description":"PostgreSQL adapter + migration runner. Zero runtime dependencies: the pg driver is injected or lazily imported, and a missing driver/DB is an honest error, never a fake success. Dry-run is read-only and never claims anything was applied.","exports":{".":"./src/index.js"},"name":"@main/db","private":true,"scripts":{"test":"node --test tests/*.test.js"},"type":"module","version":"0.1.0"}
+{
+  "bin": {
+    "main-migrate": "./src/cli.js"
+  },
+  "description": "PostgreSQL adapter + migration runner. The pg driver is declared and pinned exactly at the repo root (SEC-33) and lazily imported; a missing driver/DB is an honest error, never a fake success. Dry-run is read-only and never claims anything was applied.",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "name": "@main/db",
+  "private": true,
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  },
+  "type": "module",
+  "version": "0.1.0",
+  "peerDependencies": {
+    "pg": "8.23.1"
+  }
+}

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   createPostgresAdapter, resolveDbConfig, describeConfig, quoteIdent,
+  toPgPoolOptions, isLoopbackHost,
   defineMigration, loadMigrations, planMigrations, stripTransactionWrapper,
   runMigrations, rollbackMigrations, checksumOf,
 } from "../src/index.js";
@@ -260,4 +261,35 @@ test("CLI: offline plan labels unknown; dry-run via adapter; usage/config errors
   assert.equal(await runCli([], { env: {}, out }), 2);
   assert.equal(await runCli(["--dir", dir], { env: {}, out }), 1); // no DATABASE_URL, no fake run
   assert.match(lines.at(-1), /DB_CONFIG_MISSING/);
+});
+
+test("SEC-09: remote default is verify-full; disable refused off-loopback", () => {
+  // Unset: remote encrypts+verifies, loopback/socket may stay plain.
+  assert.equal(resolveDbConfig(
+    { connectionString: "postgres://u:p@db.example.com/app" }, {}).sslMode, "verify-full");
+  assert.equal(resolveDbConfig({ host: "10.0.0.5", database: "d" }, {}).sslMode, "verify-full");
+  assert.equal(resolveDbConfig({ host: "db", database: "d" }, {}).sslMode, "verify-full");
+  for (const host of ["127.0.0.1", "127.1", "localhost", "app.localhost",
+                      "::1", "[::1]", "/var/run/postgresql"])
+    assert.equal(resolveDbConfig({ host, database: "d" }, {}).sslMode, "disable", host);
+  // Explicit disable for a remote host is refused however it arrives:
+  // input, env, or sslmode in the connection string.
+  assert.throws(() => resolveDbConfig(
+    { host: "db.example.com", database: "d", sslMode: "disable" }, {}), /refused/);
+  assert.throws(() => resolveDbConfig(
+    { host: "192.168.1.5", database: "d" }, { DATABASE_SSL_MODE: "disable" }), /refused/);
+  assert.throws(() => resolveDbConfig(
+    { connectionString: "postgres://u:p@db.example.com/app?sslmode=disable" }, {}), /refused/);
+  // Look-alike hosts are remote, not loopback.
+  for (const host of ["localhost.evil.com", "127.0.0.1.evil.com", "0.0.0.0"])
+    assert.equal(isLoopbackHost(host), false, host);
+  // require stays possible but is warned about, never called verified.
+  const req = resolveDbConfig({ host: "db.example.com", database: "d", sslMode: "require" }, {});
+  assert.equal(describeConfig(req).sslVerified, false);
+  assert.match(describeConfig(req).sslWarning, /MITM/);
+  assert.deepEqual(toPgPoolOptions(req).ssl, { rejectUnauthorized: false });
+  // A hand-built config cannot smuggle plaintext past the pool options.
+  assert.throws(() => toPgPoolOptions({ host: "db.example.com", sslMode: "disable" }), /refused/);
+  assert.deepEqual(toPgPoolOptions({ host: "db.example.com", database: "d" }).ssl,
+    { rejectUnauthorized: true });
 });

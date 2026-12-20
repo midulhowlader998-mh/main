@@ -26,6 +26,26 @@ import { quoteIdent } from "./postgres.js";
 
 export const TRACKING_TABLE = "schema_migrations";
 const ADVISORY_LOCK_KEY = 727272; // arbitrary fixed key, one runner at a time
+const SCOPE_RE = /^[a-z][a-z0-9_-]{0,62}$/;
+
+/**
+ * A scope namespaces one module's migrations inside the shared tracking
+ * table: rows are stored as "<scope>/<id>". This exists because every
+ * apps/api module ships its own 0001_*.sql — without a scope, the second
+ * module's run sees the first module's row as unknown-applied and blocks,
+ * so the modules could never all apply to one database. No scope = the
+ * original un-namespaced behaviour (and scoped rows then block as unknown,
+ * which is deliberate: an unscoped run must not trample a scoped database).
+ */
+export function validateMigrationScope(scope) {
+  if (scope === null || scope === undefined) return null;
+  if (typeof scope !== "string" || !SCOPE_RE.test(scope))
+    throw new DbError("MIGRATION_INVALID",
+      `migration scope must match ${SCOPE_RE} (e.g. a module name), got ${JSON.stringify(scope)}`);
+  return scope;
+}
+
+const storedId = (scope, id) => (scope ? `${scope}/${id}` : id);
 const FILE_RE = /^(\d{4,})_([a-z0-9]+(?:_[a-z0-9]+)*)(\.down)?\.sql$/;
 // Statements PostgreSQL refuses inside a transaction block.
 const NON_TX_RE = /\b(CREATE\s+(UNIQUE\s+)?INDEX\s+CONCURRENTLY|DROP\s+INDEX\s+CONCURRENTLY|REINDEX\s+CONCURRENTLY|VACUUM\b|ALTER\s+TYPE\s+\S+\s+ADD\s+VALUE)/i;
@@ -111,15 +131,24 @@ export async function loadMigrations(dir) {
  * Pure plan. `applied` is [{ id, checksum }] read from the DB, or null when
  * the DB state is unknown (offline): then pending/drift are null, not guessed.
  */
-export function planMigrations(migrations, applied) {
+export function planMigrations(migrations, applied, { scope = null } = {}) {
+  scope = validateMigrationScope(scope);
   const sorted = [...migrations].sort((a, b) => a.version - b.version);
   if (applied === null || applied === undefined) {
     return {
-      appliedState: "unknown",
+      appliedState: "unknown", scope,
       all: sorted.map((m) => m.id),
       pending: null, alreadyApplied: null, drifted: null, unknownApplied: null,
       blockers: [],
     };
+  }
+  if (scope) {
+    // Only this scope's rows are ours to judge; other modules' rows in the
+    // shared table are neither pending, drift, nor unknown-applied.
+    const prefix = `${scope}/`;
+    applied = applied
+      .filter((r) => typeof r.id === "string" && r.id.startsWith(prefix))
+      .map((r) => ({ ...r, id: r.id.slice(prefix.length) }));
   }
   const appliedById = new Map(applied.map((r) => [r.id, r]));
   const known = new Set(sorted.map((m) => m.id));
@@ -145,21 +174,55 @@ export function planMigrations(migrations, applied) {
     ...unknownApplied.map((id) => ({ kind: "unknown-applied", id,
       detail: "recorded as applied in DB but no such migration file; refusing to run anything" })),
   ];
-  return { appliedState: "known", all: sorted.map((m) => m.id),
+  return { appliedState: "known", scope, all: sorted.map((m) => m.id),
            pending, alreadyApplied, drifted, unknownApplied, outOfOrder, blockers };
 }
 
-/** Strip one outer BEGIN;/COMMIT; wrapper (module files ship with it). */
+/**
+ * Strip one outer BEGIN;/COMMIT; wrapper (module files ship with it, after
+ * leading `--` header comments — all 33 module up files are shaped that
+ * way, so a wrapper check anchored at offset 0 strips none of them and the
+ * file's own COMMIT would commit the DDL before the tracking-row insert,
+ * breaking migration+tracking atomicity on a real server).
+ * Only the outermost pair is removed: the first real statement must be
+ * BEGIN; and the last real statement COMMIT;, with blank lines and line /
+ * block comments allowed before, between (as trivia) and after them.
+ * Anything else is returned untouched.
+ */
 export function stripTransactionWrapper(sql) {
-  let body = sql.trim();
-  let stripped = false;
-  const begin = /^BEGIN\s*;/i.exec(body);
-  const commit = /COMMIT\s*;\s*$/i.exec(body);
-  if (begin && commit && begin[0].length < body.length - commit[0].length) {
-    body = body.slice(begin[0].length, body.length - commit[0].length).trim();
-    stripped = true;
+  if (typeof sql !== "string") return { sql, stripped: false };
+  // First code position: skip whitespace, -- line comments, /* */ blocks.
+  let i = 0;
+  for (;;) {
+    const rest = sql.slice(i);
+    const trivia = /^\s+|^--[^\n]*(\n|$)|^\/\*[\s\S]*?\*\//.exec(rest);
+    if (!trivia) break;
+    i += trivia[0].length;
   }
-  return { sql: body, stripped };
+  const begin = /^BEGIN\s*;/i.exec(sql.slice(i));
+  if (!begin) return { sql: sql.trim(), stripped: false };
+  // Last code position: trim trailing whitespace/comments the same way.
+  let end = sql.length;
+  for (;;) {
+    const head = sql.slice(0, end);
+    const trivia = /\s+$|--[^\n]*$|\/\*[\s\S]*?\*\/\s*$/.exec(head);
+    if (!trivia || trivia.index === 0) break;
+    // A trailing -- comment only counts as trivia if it starts a line or
+    // follows whitespace/`;`, so `x--y` inside code is never eaten.
+    if (trivia[0].startsWith("--") && trivia.index > 0 &&
+        !/[\s;]/.test(head[trivia.index - 1])) break;
+    // For a trailing block comment, start from the LAST /* so an earlier
+    // comment cannot swallow the COMMIT; between the two.
+    end = trivia[0].startsWith("/*") ? head.lastIndexOf("/*") : trivia.index;
+  }
+  const commit = /COMMIT\s*;$/i.exec(sql.slice(0, end));
+  if (!commit) return { sql: sql.trim(), stripped: false };
+  const beginEnd = i + begin[0].length;
+  const commitStart = commit.index;
+  if (beginEnd >= commitStart) return { sql: sql.trim(), stripped: false };
+  const body = (sql.slice(0, i) + sql.slice(beginEnd, commitStart) +
+    sql.slice(end)).trim();
+  return { sql: body, stripped: true };
 }
 
 function nonTransactionalBlockers(migrations) {
@@ -188,6 +251,7 @@ const TRACKING_DDL = `CREATE TABLE IF NOT EXISTS ${quoteIdent(TRACKING_TABLE)} (
 function baseReport(dryRun, plan) {
   return {
     dryRun,
+    scope: plan.scope ?? null,
     mutated: false,
     appliedState: plan.appliedState,
     alreadyApplied: plan.alreadyApplied ?? [],
@@ -205,7 +269,8 @@ function baseReport(dryRun, plan) {
  * drift/unknown/blockers; a failing migration rolls back, stops the run,
  * and the thrown DbError carries the honest partial report.
  */
-export async function runMigrations({ adapter, migrations, dryRun = false } = {}) {
+export async function runMigrations({ adapter, migrations, dryRun = false, scope = null } = {}) {
+  scope = validateMigrationScope(scope);
   if (!adapter?.withClient)
     throw new DbError("MIGRATION_NO_ADAPTER",
       "runMigrations needs an adapter (see createPostgresAdapter); for an offline plan use planMigrations(migrations, null)");
@@ -216,7 +281,7 @@ export async function runMigrations({ adapter, migrations, dryRun = false } = {}
     if (dryRun) {
       // Read-only: two SELECTs at most. No lock, no DDL, no inserts.
       const { tableExists, applied } = await readApplied(client);
-      const plan = planMigrations(sorted, applied);
+      const plan = planMigrations(sorted, applied, { scope });
       const blockers = [...plan.blockers,
         ...nonTransactionalBlockers(plan.pending.map((id) => byId.get(id)))];
       return {
@@ -235,18 +300,28 @@ export async function runMigrations({ adapter, migrations, dryRun = false } = {}
       throw new DbError("MIGRATION_LOCKED",
         "another migration run holds the advisory lock; nothing was applied");
     try {
-      await client.execSql(TRACKING_DDL);
-      const { applied } = await readApplied(client);
-      const plan = planMigrations(sorted, applied);
+      // Plan BEFORE any DDL: a blocked run must mutate nothing — not even
+      // create the tracking table (the old order created it, then reported
+      // mutated:false, which was not true).
+      const { tableExists, applied } = await readApplied(client);
+      const plan = planMigrations(sorted, applied, { scope });
       const blockers = [...plan.blockers,
         ...nonTransactionalBlockers(plan.pending.map((id) => byId.get(id)))];
       const report = { ...baseReport(false, plan), blockers,
-        status: "blocked", trackingTableExists: true,
-        wouldCreateTrackingTable: false, wouldApply: [], appliedNow: [] };
+        status: "blocked", trackingTableExists: tableExists,
+        trackingTableCreated: false,
+        wouldCreateTrackingTable: !tableExists && plan.pending.length > 0,
+        wouldApply: [], appliedNow: [] };
       if (blockers.length)
         throw new DbError("MIGRATION_BLOCKED",
           `refusing to apply: ${blockers.map((b) => `${b.kind} ${b.id}`).join("; ")}`,
           { report });
+      if (!tableExists && plan.pending.length > 0) {
+        await client.execSql(TRACKING_DDL);
+        report.trackingTableExists = true;
+        report.trackingTableCreated = true;
+        report.mutated = true;
+      }
 
       for (const id of plan.pending) {
         const m = byId.get(id);
@@ -258,19 +333,19 @@ export async function runMigrations({ adapter, migrations, dryRun = false } = {}
               await tx.execSql(sql);
               await tx.query(
                 `INSERT INTO ${quoteIdent(TRACKING_TABLE)} (id, checksum, execution_ms) VALUES ($1, $2, $3)`,
-                [m.id, m.checksum, Date.now() - started]);
+                [storedId(scope, m.id), m.checksum, Date.now() - started]);
             });
           } else {
             await client.execSql(sql);
             await client.query(
               `INSERT INTO ${quoteIdent(TRACKING_TABLE)} (id, checksum, execution_ms) VALUES ($1, $2, $3)`,
-              [m.id, m.checksum, Date.now() - started]);
+              [storedId(scope, m.id), m.checksum, Date.now() - started]);
           }
         } catch (err) {
           report.status = "failed";
           report.failed = { id, transactional: m.transactional,
             partialDdlPossible: !m.transactional, error: err.message };
-          report.mutated = report.appliedNow.length > 0 || !m.transactional;
+          report.mutated = report.appliedNow.length > 0 || !m.transactional || report.trackingTableCreated;
           throw new DbError("MIGRATION_FAILED",
             `migration ${id} failed and the run stopped: ${err.message}`,
             { cause: err, report });
@@ -290,8 +365,14 @@ export async function runMigrations({ adapter, migrations, dryRun = false } = {}
 
 /** Roll back the most recently applied `steps` migrations (newest first).
  *  Preflight: every target must have down SQL, checked before any mutation.
- *  dryRun is read-only exactly like runMigrations. */
-export async function rollbackMigrations({ adapter, migrations, steps = 1, dryRun = false } = {}) {
+ *  A real rollback takes the advisory lock FIRST and only then reads applied
+ *  state, so targets cannot go stale between preflight and mutation (the
+ *  old order planned first and locked after). dryRun stays read-only and
+ *  lock-free exactly like runMigrations. Rollback always runs in a
+ *  transaction, so a down file containing a non-transactional statement
+ *  (e.g. DROP INDEX CONCURRENTLY) is a blocker, not a mid-rollback surprise. */
+export async function rollbackMigrations({ adapter, migrations, steps = 1, dryRun = false, scope = null } = {}) {
+  scope = validateMigrationScope(scope);
   if (!adapter?.withClient)
     throw new DbError("MIGRATION_NO_ADAPTER", "rollbackMigrations needs an adapter");
   if (!Number.isInteger(steps) || steps < 1)
@@ -299,25 +380,30 @@ export async function rollbackMigrations({ adapter, migrations, steps = 1, dryRu
   const byId = new Map(migrations.map((m) => [m.id, m]));
 
   return adapter.withClient(async (client) => {
-    const { tableExists, applied } = await readApplied(client);
-    const plan = planMigrations(migrations, applied);
-    const appliedIds = plan.alreadyApplied; // file order, checksum-verified
-    const targets = appliedIds.slice(-steps).reverse();
-    const blockers = [...plan.blockers,
-      ...targets.filter((id) => !byId.get(id)?.downSql)
-        .map((id) => ({ kind: "missing-down-sql", id,
-          detail: "no .down.sql for this migration; cannot roll it back" }))];
-    const report = { ...baseReport(dryRun, plan), blockers,
-      status: blockers.length ? "blocked" : dryRun ? "dry-run" : "rolled-back",
-      trackingTableExists: tableExists,
-      wouldRollback: dryRun && !blockers.length ? targets : [],
-      rolledBackNow: [] };
-    if (dryRun) return report;
-    if (blockers.length)
-      throw new DbError("MIGRATION_BLOCKED",
-        `refusing to roll back: ${blockers.map((b) => `${b.kind} ${b.id}`).join("; ")}`,
-        { report });
-    if (!targets.length) { report.status = "nothing-to-rollback"; return report; }
+    async function planRollback() {
+      const { tableExists, applied } = await readApplied(client);
+      const plan = planMigrations(migrations, applied, { scope });
+      const appliedIds = plan.alreadyApplied; // file order, checksum-verified
+      const targets = appliedIds.slice(-steps).reverse();
+      const blockers = [...plan.blockers,
+        ...targets.filter((id) => !byId.get(id)?.downSql)
+          .map((id) => ({ kind: "missing-down-sql", id,
+            detail: "no .down.sql for this migration; cannot roll it back" })),
+        ...targets.filter((id) => byId.get(id)?.downSql &&
+            NON_TX_RE.test(byId.get(id).downSql))
+          .map((id) => ({ kind: "non-transactional-statement", id,
+            detail: "down SQL contains a statement PostgreSQL cannot run in a transaction; rollback always runs in one" }))];
+      const report = { ...baseReport(dryRun, plan), blockers,
+        status: blockers.length ? "blocked" : dryRun ? "dry-run" : "rolled-back",
+        trackingTableExists: tableExists,
+        requestedSteps: steps,
+        availableToRollback: appliedIds.length,
+        wouldRollback: dryRun && !blockers.length ? targets : [],
+        rolledBackNow: [] };
+      return { report, targets, blockers };
+    }
+
+    if (dryRun) return (await planRollback()).report;
 
     const { rows: lockRows } = await client.query(
       "SELECT pg_try_advisory_lock($1) AS locked", [ADVISORY_LOCK_KEY]);
@@ -325,6 +411,12 @@ export async function rollbackMigrations({ adapter, migrations, steps = 1, dryRu
       throw new DbError("MIGRATION_LOCKED",
         "another migration run holds the advisory lock; nothing was rolled back");
     try {
+      const { report, targets, blockers } = await planRollback();
+      if (blockers.length)
+        throw new DbError("MIGRATION_BLOCKED",
+          `refusing to roll back: ${blockers.map((b) => `${b.kind} ${b.id}`).join("; ")}`,
+          { report });
+      if (!targets.length) { report.status = "nothing-to-rollback"; return report; }
       for (const id of targets) {
         const m = byId.get(id);
         const { sql } = stripTransactionWrapper(m.downSql);
@@ -332,7 +424,8 @@ export async function rollbackMigrations({ adapter, migrations, steps = 1, dryRu
           await client.transaction(async (tx) => {
             await tx.execSql(sql);
             await tx.query(
-              `DELETE FROM ${quoteIdent(TRACKING_TABLE)} WHERE id = $1`, [id]);
+              `DELETE FROM ${quoteIdent(TRACKING_TABLE)} WHERE id = $1`,
+              [storedId(scope, id)]);
           });
         } catch (err) {
           report.status = "failed";
