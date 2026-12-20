@@ -1,0 +1,824 @@
+import { IdentityError } from "./errors.ts";
+import type {
+  Account,
+  BackupCode,
+  ContactChannel,
+  ContactKind,
+  EmailVerification,
+  IdentityRepository,
+  LoginFailureOutcome,
+  LoginFailurePolicy,
+  Profile,
+  RecoveryToken,
+  RegistrationBundle,
+  Session,
+  TrustedDevice,
+  VerificationRequest,
+} from "./types.ts";
+
+/**
+ * PostgreSQL IdentityRepository over the packages/db adapter port.
+ *
+ * Host wiring (coordinator-owned):
+ *   import { createPostgresAdapter } from ".../packages/db/src/index.js";
+ *   const repo = new PostgresIdentityRepository(
+ *     createPostgresAdapter({ env: process.env }));
+ * The adapter is injected, never constructed here, so this module keeps
+ * zero runtime dependencies and tests drive the real packages/db adapter
+ * over a recording fake pool. Requires migrations 0001 + 0002 + 0003
+ * applied (0002 aligns contacts/token-state with design 7.2-7.4; 0003
+ * adds the session tenant binding and last-rotation columns).
+ *
+ * Atomicity contract from types.ts, honoured in SQL, never read-then-write
+ * where a race could break it:
+ * - consume* / consumeBackupCode: one conditional UPDATE ... RETURNING;
+ *   exactly one racer gets the row.
+ * - recordFailedLogin: one UPDATE computing count/lock from the stored
+ *   row; a running lock neither counts nor extends.
+ * - candidate insert / promote: one transaction serialised on the
+ *   account row lock, so candidate+delivered can never multiply.
+ * - trusted devices (login design 8.1/8.2): insert + cap pruning in
+ *   one transaction serialised on the account row lock; revoking one
+ *   device is a conditional UPDATE ... RETURNING whose row decides
+ *   the boolean claim, so exactly one concurrent rotation wins.
+ * - sessions (session design 2.2/2.4/2.5/2.7): insert + live-cap
+ *   pruning + ended-row cleanup in one transaction serialised on the
+ *   account row lock; rotation, single/all revoke and tenant binding
+ *   are conditional single-statement UPDATEs whose RETURNING decides.
+ *   There is deliberately no updateSession: a stale copy must never
+ *   revive a dead session.
+ * - insertRegistration: one transaction; advisory locks on each contact
+ *   value serialise against verified-contact writes, and the partial
+ *   unique indexes are the backstop. Handle is reported only when no
+ *   email/verified-contact duplicate exists (enumeration safety).
+ * Unique violations from packages/db arrive wrapped (DbError with the pg
+ * error as `cause`); mapping reads code/constraint from either layer.
+ */
+
+export interface PostgresDbPort {
+  query(text: string, params?: unknown[]): Promise<{ rows: any[]; rowCount: number }>;
+  transaction<T>(fn: (tx: PostgresDbPort) => Promise<T>): Promise<T>;
+}
+
+const ACCOUNT_COLS =
+  "id, email, phone, handle, password_hash, status, email_verified, " +
+  "verification_level, date_of_birth, terms_version, failed_login_attempts, " +
+  "locked_until, lockout_level, last_failed_login_at, created_at, updated_at, closed_at";
+const PROFILE_COLS = "account_id, display_name, bio, locale, avatar_url, updated_at";
+const CONTACT_COLS =
+  "id, account_id, kind, value, verified, created_at, claim_expires_at, claim_invalidated_at";
+const SESSION_COLS =
+  "id, account_id, token_hash, device_label, created_at, expires_at, revoked_at, " +
+  "tenant_id, last_rotated_at";
+// Trusted devices share the session column shape; the table's extra
+// last_used_at is neither read nor written (no such port field).
+const TRUSTED_DEVICE_COLS =
+  "id, account_id, token_hash, device_label, created_at, expires_at, revoked_at";
+const RECOVERY_COLS =
+  "id, account_id, token_hash, state, created_at, expires_at, used_at, invalidated_at";
+const VERIFICATION_COLS =
+  "id, account_id, email, token_hash, state, created_at, expires_at, used_at, superseded_at";
+const BACKUP_COLS = "id, account_id, code_hash, created_at, used_at";
+const REQUEST_COLS = "id, account_id, requested_level, evidence_ref, status, created_at";
+
+/** pg returns Date for timestamptz; fakes may return ISO strings. */
+function iso(value: unknown): string {
+  if (value instanceof Date) return value.toISOString();
+  return new Date(value as string).toISOString();
+}
+function isoOpt(value: unknown): string | undefined {
+  return value === null || value === undefined ? undefined : iso(value);
+}
+function dateOnly(value: unknown): string {
+  if (value instanceof Date) return value.toISOString().slice(0, 10);
+  return String(value).slice(0, 10);
+}
+
+function toAccount(r: any): Account {
+  return {
+    id: r.id, email: r.email, phone: r.phone ?? undefined, handle: r.handle,
+    passwordHash: r.password_hash, status: r.status,
+    emailVerified: r.email_verified, verificationLevel: r.verification_level,
+    dateOfBirth: dateOnly(r.date_of_birth), termsVersion: r.terms_version,
+    failedLoginAttempts: r.failed_login_attempts,
+    lockedUntil: isoOpt(r.locked_until), lockoutLevel: r.lockout_level,
+    lastFailedLoginAt: isoOpt(r.last_failed_login_at),
+    createdAt: iso(r.created_at), updatedAt: iso(r.updated_at),
+    closedAt: isoOpt(r.closed_at),
+  };
+}
+function accountParams(a: Account): unknown[] {
+  return [a.id, a.email, a.phone ?? null, a.handle, a.passwordHash, a.status,
+    a.emailVerified, a.verificationLevel, a.dateOfBirth, a.termsVersion,
+    a.failedLoginAttempts, a.lockedUntil ?? null, a.lockoutLevel,
+    a.lastFailedLoginAt ?? null, a.createdAt, a.updatedAt, a.closedAt ?? null];
+}
+const ACCOUNT_INSERT =
+  `INSERT INTO identity_accounts (${ACCOUNT_COLS}) ` +
+  "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)";
+
+function toProfile(r: any): Profile {
+  return {
+    accountId: r.account_id, displayName: r.display_name, bio: r.bio,
+    locale: r.locale, avatarUrl: r.avatar_url ?? null, updatedAt: iso(r.updated_at),
+  };
+}
+function toContact(r: any): ContactChannel {
+  return {
+    id: r.id, accountId: r.account_id, kind: r.kind, value: r.value,
+    verified: r.verified, createdAt: iso(r.created_at),
+    claimExpiresAt: isoOpt(r.claim_expires_at),
+    claimInvalidatedAt: isoOpt(r.claim_invalidated_at),
+  };
+}
+function contactParams(c: ContactChannel): unknown[] {
+  return [c.id, c.accountId, c.kind, c.value, c.verified, c.createdAt,
+    c.claimExpiresAt ?? null, c.claimInvalidatedAt ?? null];
+}
+function toSession(r: any): Session {
+  return {
+    id: r.id, accountId: r.account_id, tokenHash: r.token_hash,
+    deviceLabel: r.device_label, createdAt: iso(r.created_at),
+    expiresAt: iso(r.expires_at), revokedAt: isoOpt(r.revoked_at),
+    tenantId: r.tenant_id ?? null,
+    lastRotatedAt: isoOpt(r.last_rotated_at) ?? null,
+  };
+}
+function toTrustedDevice(r: any): TrustedDevice {
+  return {
+    id: r.id, accountId: r.account_id, tokenHash: r.token_hash,
+    deviceLabel: r.device_label, createdAt: iso(r.created_at),
+    expiresAt: iso(r.expires_at), revokedAt: isoOpt(r.revoked_at),
+  };
+}
+function toRecovery(r: any): RecoveryToken {
+  return {
+    id: r.id, accountId: r.account_id, tokenHash: r.token_hash, state: r.state,
+    createdAt: iso(r.created_at), expiresAt: iso(r.expires_at),
+    usedAt: isoOpt(r.used_at), invalidatedAt: isoOpt(r.invalidated_at),
+  };
+}
+function toVerification(r: any): EmailVerification {
+  return {
+    id: r.id, accountId: r.account_id, email: r.email, tokenHash: r.token_hash,
+    state: r.state, createdAt: iso(r.created_at), expiresAt: iso(r.expires_at),
+    usedAt: isoOpt(r.used_at), supersededAt: isoOpt(r.superseded_at),
+  };
+}
+function toBackup(r: any): BackupCode {
+  return {
+    id: r.id, accountId: r.account_id, codeHash: r.code_hash,
+    createdAt: iso(r.created_at), usedAt: isoOpt(r.used_at),
+  };
+}
+function toRequest(r: any): VerificationRequest {
+  return {
+    id: r.id, accountId: r.account_id, requestedLevel: r.requested_level,
+    evidenceRef: r.evidence_ref, status: r.status, createdAt: iso(r.created_at),
+  };
+}
+
+/** pg error behind the packages/db DbError wrapper (or the error itself). */
+function pgCause(err: any): any {
+  return err?.cause ?? err;
+}
+function isUniqueViolation(err: any): boolean {
+  return pgCause(err)?.code === "23505";
+}
+function constraintOf(err: any): string {
+  return String(pgCause(err)?.constraint ?? "");
+}
+
+/**
+ * Map a unique violation to the port's internal signals. Returns the
+ * IdentityError to throw, or null when the violation is not one the port
+ * defines (the original DB error then propagates, honestly).
+ */
+function mapUnique(err: any, opts: { handle?: string; kind?: ContactKind } = {}): IdentityError | null {
+  if (!isUniqueViolation(err)) return null;
+  const c = constraintOf(err);
+  if (c.includes("handle")) {
+    return new IdentityError("HANDLE_TAKEN",
+      opts.handle ? { handle: opts.handle } : undefined);
+  }
+  if (c.includes("accounts_email")) {
+    return new IdentityError("IDENTITY_DUPLICATE", { field: "email" });
+  }
+  if (c.includes("contacts_verified") || c.includes("contacts_own")) {
+    return new IdentityError("IDENTITY_DUPLICATE", { field: opts.kind ?? "email" });
+  }
+  if (c.includes("identity_sessions")) {
+    // Session id / token-hash clash: the same signal the in-memory
+    // repository gives (session design 2.5).
+    return new IdentityError("IDENTITY_DUPLICATE", { field: "session" });
+  }
+  if (c.includes("token_hash")) {
+    // Same signal the in-memory repository gives for a token-hash clash.
+    return new IdentityError("IDENTITY_DUPLICATE", { field: "email" });
+  }
+  return null;
+}
+
+export class PostgresIdentityRepository implements IdentityRepository {
+  private readonly db: PostgresDbPort;
+
+  constructor(db: PostgresDbPort) {
+    if (!db || typeof db.query !== "function" || typeof db.transaction !== "function") {
+      throw new TypeError(
+        "PostgresIdentityRepository needs a packages/db adapter ({ query, transaction })");
+    }
+    this.db = db;
+  }
+
+  private async lockContact(tx: PostgresDbPort, kind: ContactKind, value: string): Promise<void> {
+    await tx.query("SELECT pg_advisory_xact_lock(hashtext($1))",
+      [`identity:contact:${kind}:${value}`]);
+  }
+
+  async insertRegistration(bundle: RegistrationBundle): Promise<void> {
+    const { account, profile, contacts, emailVerification } = bundle;
+    try {
+      await this.db.transaction(async (tx) => {
+        // Serialise against verified-contact writes for every value in
+        // the bundle (plus the primary email), in sorted order so two
+        // registrations cannot deadlock each other.
+        const lockKeys = new Map<string, [ContactKind, string]>();
+        lockKeys.set(`email:${account.email}`, ["email", account.email]);
+        for (const c of contacts) lockKeys.set(`${c.kind}:${c.value}`, [c.kind, c.value]);
+        for (const key of [...lockKeys.keys()].sort()) {
+          const [kind, value] = lockKeys.get(key)!;
+          await this.lockContact(tx, kind, value);
+        }
+        // Duplicate checks in the in-memory order: email, verified
+        // contacts, handle last (handle is public, duplicates are not).
+        const byEmail = await tx.query(
+          "SELECT id FROM identity_accounts WHERE email = $1", [account.email]);
+        if (byEmail.rows.length) {
+          throw new IdentityError("IDENTITY_DUPLICATE", { field: "email" });
+        }
+        for (const contact of contacts) {
+          const verified = await tx.query(
+            "SELECT id FROM identity_contacts WHERE kind = $1 AND value = $2 AND verified",
+            [contact.kind, contact.value]);
+          if (verified.rows.length) {
+            throw new IdentityError("IDENTITY_DUPLICATE", { field: contact.kind });
+          }
+        }
+        const byHandle = await tx.query(
+          "SELECT id FROM identity_accounts WHERE handle = $1", [account.handle]);
+        if (byHandle.rows.length) {
+          throw new IdentityError("HANDLE_TAKEN", { handle: account.handle });
+        }
+        await tx.query(ACCOUNT_INSERT, accountParams(account));
+        await tx.query(
+          `INSERT INTO identity_profiles (${PROFILE_COLS}) VALUES ($1,$2,$3,$4,$5,$6)`,
+          [profile.accountId, profile.displayName, profile.bio, profile.locale,
+            profile.avatarUrl, profile.updatedAt]);
+        for (const contact of contacts) {
+          await tx.query(
+            `INSERT INTO identity_contacts (${CONTACT_COLS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+            contactParams(contact));
+        }
+        await tx.query(
+          `INSERT INTO identity_email_verifications (${VERIFICATION_COLS}) ` +
+            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+          [emailVerification.id, emailVerification.accountId, emailVerification.email,
+            emailVerification.tokenHash, emailVerification.state,
+            emailVerification.createdAt, emailVerification.expiresAt,
+            emailVerification.usedAt ?? null, emailVerification.supersededAt ?? null]);
+      });
+    } catch (err) {
+      if (err instanceof IdentityError) throw err;
+      const mapped = mapUnique(err, { handle: account.handle });
+      if (mapped?.code === "HANDLE_TAKEN") {
+        // A concurrent registration may have taken the email as well;
+        // the duplicate signal must win or existence leaks via handle.
+        if (await this.findAccountByEmail(account.email)) {
+          throw new IdentityError("IDENTITY_DUPLICATE", { field: "email" });
+        }
+      }
+      throw mapped ?? err;
+    }
+  }
+
+  async insertAccount(account: Account): Promise<void> {
+    // Upsert by id, matching the in-memory reference semantics; email /
+    // handle uniqueness still applies against OTHER accounts.
+    try {
+      await this.db.query(
+        ACCOUNT_INSERT +
+          " ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email, phone = EXCLUDED.phone, " +
+          "handle = EXCLUDED.handle, password_hash = EXCLUDED.password_hash, " +
+          "status = EXCLUDED.status, email_verified = EXCLUDED.email_verified, " +
+          "verification_level = EXCLUDED.verification_level, " +
+          "date_of_birth = EXCLUDED.date_of_birth, terms_version = EXCLUDED.terms_version, " +
+          "failed_login_attempts = EXCLUDED.failed_login_attempts, " +
+          "locked_until = EXCLUDED.locked_until, lockout_level = EXCLUDED.lockout_level, " +
+          "last_failed_login_at = EXCLUDED.last_failed_login_at, " +
+          "created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at, " +
+          "closed_at = EXCLUDED.closed_at",
+        accountParams(account));
+    } catch (err) {
+      throw mapUnique(err, { handle: account.handle }) ?? err;
+    }
+  }
+  async updateAccount(account: Account): Promise<void> {
+    return this.insertAccount(account);
+  }
+  private async findAccount(column: string, value: string): Promise<Account | undefined> {
+    // `column` is an internal literal only, never caller input.
+    const { rows } = await this.db.query(
+      `SELECT ${ACCOUNT_COLS} FROM identity_accounts WHERE ${column} = $1`, [value]);
+    return rows.length ? toAccount(rows[0]) : undefined;
+  }
+  async findAccountById(id: string): Promise<Account | undefined> {
+    return this.findAccount("id", id);
+  }
+  async findAccountByEmail(email: string): Promise<Account | undefined> {
+    return this.findAccount("email", email);
+  }
+  async findAccountByHandle(handle: string): Promise<Account | undefined> {
+    return this.findAccount("handle", handle);
+  }
+
+  async markEmailVerified(accountId: string, nowIso: string): Promise<void> {
+    await this.db.query(
+      "UPDATE identity_accounts SET email_verified = true, " +
+        "status = CASE WHEN status = 'pending_verification' THEN 'active' ELSE status END, " +
+        "verification_level = CASE WHEN verification_level = 'none' THEN 'contact' " +
+        "ELSE verification_level END, updated_at = $2 WHERE id = $1",
+      [accountId, nowIso]);
+  }
+
+  async updatePasswordHash(accountId: string, passwordHash: string, nowIso: string): Promise<void> {
+    await this.db.query(
+      "UPDATE identity_accounts SET password_hash = $2, updated_at = $3 WHERE id = $1",
+      [accountId, passwordHash, nowIso]);
+  }
+
+  async recordFailedLogin(
+    accountId: string,
+    nowIso: string,
+    policy: LoginFailurePolicy,
+  ): Promise<LoginFailureOutcome> {
+    // One UPDATE: the new count/lock is computed from the stored row, so
+    // concurrent failures cannot lose counts, and the WHERE clause makes
+    // a running lock neither count nor extend (design 7.5).
+    const within =
+      "(last_failed_login_at IS NOT NULL AND " +
+      "$2::timestamptz - last_failed_login_at <= " +
+      "make_interval(secs => $3::double precision / 1000))";
+    const attempts = `(CASE WHEN ${within} THEN failed_login_attempts + 1 ELSE 1 END)`;
+    const { rows } = await this.db.query(
+      "UPDATE identity_accounts SET " +
+        `failed_login_attempts = CASE WHEN ${attempts} >= $4 THEN 0 ELSE ${attempts} END, ` +
+        `lockout_level = CASE WHEN ${attempts} >= $4 THEN lockout_level + 1 ELSE lockout_level END, ` +
+        `locked_until = CASE WHEN ${attempts} >= $4 THEN $2::timestamptz + ` +
+        "make_interval(secs => LEAST($5::double precision * power(2, lockout_level), " +
+        "$6::double precision) / 1000) ELSE NULL END, " +
+        "last_failed_login_at = $2, updated_at = $2 " +
+        "WHERE id = $1 AND (locked_until IS NULL OR locked_until <= $2::timestamptz) " +
+        "RETURNING (locked_until IS NOT NULL) AS locked",
+      [accountId, nowIso, policy.failedLoginWindowMs, policy.maxFailedLogins,
+        policy.lockoutMs, policy.maxLockoutMs]);
+    if (rows.length) return { locked: Boolean(rows[0].locked) };
+    // No row updated: account missing (not locked) or a lock is running.
+    const existing = await this.db.query(
+      "SELECT locked_until FROM identity_accounts WHERE id = $1", [accountId]);
+    if (!existing.rows.length) return { locked: false };
+    const until = existing.rows[0].locked_until;
+    return { locked: until !== null && new Date(until).getTime() > new Date(nowIso).getTime() };
+  }
+
+  async clearLoginFailures(accountId: string, nowIso: string): Promise<void> {
+    await this.db.query(
+      "UPDATE identity_accounts SET failed_login_attempts = 0, lockout_level = 0, " +
+        "locked_until = NULL, last_failed_login_at = NULL, updated_at = $2 WHERE id = $1",
+      [accountId, nowIso]);
+  }
+
+  async upsertProfile(profile: Profile): Promise<void> {
+    await this.db.query(
+      `INSERT INTO identity_profiles (${PROFILE_COLS}) VALUES ($1,$2,$3,$4,$5,$6) ` +
+        "ON CONFLICT (account_id) DO UPDATE SET display_name = EXCLUDED.display_name, " +
+        "bio = EXCLUDED.bio, locale = EXCLUDED.locale, avatar_url = EXCLUDED.avatar_url, " +
+        "updated_at = EXCLUDED.updated_at",
+      [profile.accountId, profile.displayName, profile.bio, profile.locale,
+        profile.avatarUrl, profile.updatedAt]);
+  }
+  async findProfile(accountId: string): Promise<Profile | undefined> {
+    const { rows } = await this.db.query(
+      `SELECT ${PROFILE_COLS} FROM identity_profiles WHERE account_id = $1`, [accountId]);
+    return rows.length ? toProfile(rows[0]) : undefined;
+  }
+
+  async insertContact(contact: ContactChannel): Promise<ContactChannel> {
+    try {
+      return await this.db.transaction(async (tx) => {
+        await this.lockContact(tx, contact.kind, contact.value);
+        const own = await tx.query(
+          `SELECT ${CONTACT_COLS} FROM identity_contacts ` +
+            "WHERE account_id = $1 AND kind = $2 AND value = $3",
+          [contact.accountId, contact.kind, contact.value]);
+        if (own.rows.length) return toContact(own.rows[0]);
+        if (contact.verified) {
+          const other = await tx.query(
+            "SELECT id FROM identity_contacts WHERE kind = $1 AND value = $2 AND verified",
+            [contact.kind, contact.value]);
+          if (other.rows.length) {
+            throw new IdentityError("IDENTITY_DUPLICATE", { field: contact.kind });
+          }
+        }
+        const inserted = await tx.query(
+          `INSERT INTO identity_contacts (${CONTACT_COLS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ` +
+            `ON CONFLICT (account_id, kind, value) DO NOTHING RETURNING ${CONTACT_COLS}`,
+          contactParams(contact));
+        if (inserted.rows.length) return toContact(inserted.rows[0]);
+        const raced = await tx.query(
+          `SELECT ${CONTACT_COLS} FROM identity_contacts ` +
+            "WHERE account_id = $1 AND kind = $2 AND value = $3",
+          [contact.accountId, contact.kind, contact.value]);
+        return toContact(raced.rows[0]);
+      });
+    } catch (err) {
+      if (err instanceof IdentityError) throw err;
+      throw mapUnique(err, { kind: contact.kind }) ?? err;
+    }
+  }
+
+  async updateContact(contact: ContactChannel): Promise<void> {
+    const upsert = async (q: PostgresDbPort) => {
+      await q.query(
+        `INSERT INTO identity_contacts (${CONTACT_COLS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ` +
+          "ON CONFLICT (id) DO UPDATE SET account_id = EXCLUDED.account_id, " +
+          "kind = EXCLUDED.kind, value = EXCLUDED.value, verified = EXCLUDED.verified, " +
+          "created_at = EXCLUDED.created_at, claim_expires_at = EXCLUDED.claim_expires_at, " +
+          "claim_invalidated_at = EXCLUDED.claim_invalidated_at",
+        contactParams(contact));
+    };
+    try {
+      if (contact.verified) {
+        // Becoming the verified owner serialises with registrations and
+        // other verified writes for the same value (design 7.2).
+        await this.db.transaction(async (tx) => {
+          await this.lockContact(tx, contact.kind, contact.value);
+          await upsert(tx);
+        });
+      } else {
+        await upsert(this.db);
+      }
+    } catch (err) {
+      throw mapUnique(err, { kind: contact.kind }) ?? err;
+    }
+  }
+
+  async findVerifiedContact(
+    kind: ContactKind,
+    value: string,
+  ): Promise<ContactChannel | undefined> {
+    const { rows } = await this.db.query(
+      `SELECT ${CONTACT_COLS} FROM identity_contacts ` +
+        "WHERE kind = $1 AND value = $2 AND verified",
+      [kind, value]);
+    return rows.length ? toContact(rows[0]) : undefined;
+  }
+  async listContactsByValue(kind: ContactKind, value: string): Promise<ContactChannel[]> {
+    const { rows } = await this.db.query(
+      `SELECT ${CONTACT_COLS} FROM identity_contacts WHERE kind = $1 AND value = $2 ` +
+        "ORDER BY created_at, id",
+      [kind, value]);
+    return rows.map(toContact);
+  }
+  async listContacts(accountId: string): Promise<ContactChannel[]> {
+    const { rows } = await this.db.query(
+      `SELECT ${CONTACT_COLS} FROM identity_contacts WHERE account_id = $1 ` +
+        "ORDER BY created_at, id",
+      [accountId]);
+    return rows.map(toContact);
+  }
+  async invalidateOtherContactClaims(
+    kind: ContactKind,
+    value: string,
+    keepAccountId: string,
+    nowIso: string,
+  ): Promise<void> {
+    await this.db.query(
+      "UPDATE identity_contacts SET claim_invalidated_at = $4 WHERE kind = $1 " +
+        "AND value = $2 AND account_id <> $3 AND NOT verified " +
+        "AND claim_invalidated_at IS NULL",
+      [kind, value, keepAccountId, nowIso]);
+  }
+
+  async insertSession(session: Session): Promise<void> {
+    await this.db.query(
+      `INSERT INTO identity_sessions (${SESSION_COLS}) VALUES ($1,$2,$3,$4,$5,$6,$7) ` +
+        "ON CONFLICT (id) DO UPDATE SET account_id = EXCLUDED.account_id, " +
+        "token_hash = EXCLUDED.token_hash, device_label = EXCLUDED.device_label, " +
+        "created_at = EXCLUDED.created_at, expires_at = EXCLUDED.expires_at, " +
+        "revoked_at = EXCLUDED.revoked_at",
+      [session.id, session.accountId, session.tokenHash, session.deviceLabel,
+        session.createdAt, session.expiresAt, session.revokedAt ?? null]);
+  }
+  async updateSession(session: Session): Promise<void> {
+    return this.insertSession(session);
+  }
+  async findSessionByTokenHash(tokenHash: string): Promise<Session | undefined> {
+    const { rows } = await this.db.query(
+      `SELECT ${SESSION_COLS} FROM identity_sessions WHERE token_hash = $1`, [tokenHash]);
+    return rows.length ? toSession(rows[0]) : undefined;
+  }
+  async listSessions(accountId: string): Promise<Session[]> {
+    const { rows } = await this.db.query(
+      `SELECT ${SESSION_COLS} FROM identity_sessions WHERE account_id = $1 ` +
+        "ORDER BY created_at, id",
+      [accountId]);
+    return rows.map(toSession);
+  }
+
+  // ---- trusted devices (login design 7.1, adapter shape 8.1) ----
+  // Only the token hash ever reaches this adapter; the label and the
+  // expiry come from the service unchanged (no re-truncation, no
+  // locally invented expiry), and table checks fail honestly.
+
+  async insertTrustedDevice(
+    device: TrustedDevice,
+    nowIso: string,
+    maxLivePerAccount: number,
+  ): Promise<void> {
+    // Fail-closed cap normalisation, matching the in-memory reference:
+    // a non-finite cap keeps exactly one live record.
+    const cap = Number.isFinite(maxLivePerAccount)
+      ? Math.max(1, Math.floor(maxLivePerAccount))
+      : 1;
+    try {
+      await this.db.transaction(async (tx) => {
+        // Serialise concurrent logins of this account (and only this
+        // account), so the live cap holds across instances too. A
+        // missing account row fails honestly on the insert's FK.
+        await tx.query("SELECT id FROM identity_accounts WHERE id = $1 FOR UPDATE",
+          [device.accountId]);
+        await tx.query(
+          `INSERT INTO identity_trusted_devices (${TRUSTED_DEVICE_COLS}) ` +
+            "VALUES ($1,$2,$3,$4,$5,$6,$7)",
+          [device.id, device.accountId, device.tokenHash, device.deviceLabel,
+            device.createdAt, device.expiresAt, device.revokedAt ?? null]);
+        // Prune in the same transaction: keep the newest cap-1 OTHER
+        // live records (not revoked, unexpired at nowIso); the new
+        // record is excluded by id and can never prune itself, and
+        // expired records neither consume the cap nor get revoked.
+        // GREATEST keeps revoked_at >= created_at under clock skew.
+        await tx.query(
+          "UPDATE identity_trusted_devices " +
+            "SET revoked_at = GREATEST($2::timestamptz, created_at) " +
+            "WHERE account_id = $1 AND id <> $3 AND revoked_at IS NULL " +
+            "AND expires_at > $2::timestamptz " +
+            "AND id IN (SELECT id FROM identity_trusted_devices " +
+            "WHERE account_id = $1 AND id <> $3 AND revoked_at IS NULL " +
+            "AND expires_at > $2::timestamptz " +
+            "ORDER BY created_at DESC, id DESC OFFSET $4)",
+          [device.accountId, nowIso, device.id, cap - 1]);
+      });
+    } catch (err) {
+      throw mapUnique(err) ?? err;
+    }
+  }
+
+  async findTrustedDeviceByTokenHash(
+    tokenHash: string,
+  ): Promise<TrustedDevice | undefined> {
+    // No expiry/revoked filter here: whether the record is live and
+    // belongs to the account is the service's decision (design 8.1).
+    const { rows } = await this.db.query(
+      `SELECT ${TRUSTED_DEVICE_COLS} FROM identity_trusted_devices ` +
+        "WHERE token_hash = $1",
+      [tokenHash]);
+    return rows.length ? toTrustedDevice(rows[0]) : undefined;
+  }
+
+  async revokeTrustedDevice(id: string, nowIso: string): Promise<boolean> {
+    // Atomic claim (design 8.2): the conditional UPDATE's RETURNING
+    // decides, so exactly one concurrent rotation gets true. Already
+    // revoked (original moment kept) or unknown id: false, no error.
+    const { rows } = await this.db.query(
+      "UPDATE identity_trusted_devices " +
+        "SET revoked_at = GREATEST($2::timestamptz, created_at) " +
+        "WHERE id = $1 AND revoked_at IS NULL RETURNING id",
+      [id, nowIso]);
+    return rows.length > 0;
+  }
+
+  async revokeAllTrustedDevices(accountId: string, nowIso: string): Promise<void> {
+    // Expired-but-unrevoked records are revoked too (in-memory
+    // semantics): after recovery/closure nothing may claim to be live.
+    await this.db.query(
+      "UPDATE identity_trusted_devices " +
+        "SET revoked_at = GREATEST($2::timestamptz, created_at) " +
+        "WHERE account_id = $1 AND revoked_at IS NULL",
+      [accountId, nowIso]);
+  }
+
+  async listTrustedDevices(accountId: string): Promise<TrustedDevice[]> {
+    const { rows } = await this.db.query(
+      `SELECT ${TRUSTED_DEVICE_COLS} FROM identity_trusted_devices ` +
+        "WHERE account_id = $1 ORDER BY created_at, id",
+      [accountId]);
+    return rows.map(toTrustedDevice);
+  }
+
+  // ---- single-use tokens (recovery + email verification share the shape;
+  // table/column names below are internal literals, never caller input) ----
+
+  private async insertTokenCandidate(
+    table: string,
+    deadCol: string,
+    insertSql: string,
+    insertParams: unknown[],
+    accountId: string,
+    nowIso: string,
+  ): Promise<void> {
+    try {
+      await this.db.transaction(async (tx) => {
+        await tx.query("SELECT id FROM identity_accounts WHERE id = $1 FOR UPDATE",
+          [accountId]);
+        await tx.query(
+          `UPDATE ${table} SET ${deadCol} = $2 WHERE account_id = $1 ` +
+            `AND state = 'candidate' AND used_at IS NULL AND ${deadCol} IS NULL`,
+          [accountId, nowIso]);
+        await tx.query(insertSql, insertParams);
+      });
+    } catch (err) {
+      throw mapUnique(err) ?? err;
+    }
+  }
+
+  private async promoteToken(
+    table: string,
+    deadCol: string,
+    id: string,
+    nowIso: string,
+  ): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
+      const found = await tx.query(
+        `SELECT account_id FROM ${table} WHERE id = $1`, [id]);
+      if (!found.rows.length) return false;
+      const accountId = found.rows[0].account_id;
+      // Serialise with candidate inserts/promotions for this account.
+      await tx.query("SELECT id FROM identity_accounts WHERE id = $1 FOR UPDATE",
+        [accountId]);
+      const current = await tx.query(
+        `SELECT used_at, ${deadCol} AS dead_at FROM ${table} WHERE id = $1 FOR UPDATE`,
+        [id]);
+      if (!current.rows.length || current.rows[0].used_at !== null ||
+          current.rows[0].dead_at !== null) {
+        return false; // spent or cancelled: revive nothing, kill nothing
+      }
+      // Kill every other live token first, so the one-delivered partial
+      // unique index never sees two delivered rows mid-promotion.
+      await tx.query(
+        `UPDATE ${table} SET ${deadCol} = $3 WHERE account_id = $1 AND id <> $2 ` +
+          `AND used_at IS NULL AND ${deadCol} IS NULL`,
+        [accountId, id, nowIso]);
+      await tx.query(`UPDATE ${table} SET state = 'delivered' WHERE id = $1`, [id]);
+      return true;
+    });
+  }
+
+  async insertRecoveryTokenCandidate(token: RecoveryToken, nowIso: string): Promise<void> {
+    return this.insertTokenCandidate(
+      "identity_recovery_tokens", "invalidated_at",
+      `INSERT INTO identity_recovery_tokens (${RECOVERY_COLS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [token.id, token.accountId, token.tokenHash, token.state, token.createdAt,
+        token.expiresAt, token.usedAt ?? null, token.invalidatedAt ?? null],
+      token.accountId, nowIso);
+  }
+  async findRecoveryTokenByHash(tokenHash: string): Promise<RecoveryToken | undefined> {
+    const { rows } = await this.db.query(
+      `SELECT ${RECOVERY_COLS} FROM identity_recovery_tokens WHERE token_hash = $1`,
+      [tokenHash]);
+    return rows.length ? toRecovery(rows[0]) : undefined;
+  }
+  async consumeRecoveryToken(
+    tokenHash: string,
+    nowIso: string,
+  ): Promise<RecoveryToken | undefined> {
+    const { rows } = await this.db.query(
+      "UPDATE identity_recovery_tokens SET used_at = $2 WHERE token_hash = $1 " +
+        "AND used_at IS NULL AND invalidated_at IS NULL AND expires_at > $2::timestamptz " +
+        `RETURNING ${RECOVERY_COLS}`,
+      [tokenHash, nowIso]);
+    return rows.length ? toRecovery(rows[0]) : undefined;
+  }
+  async promoteRecoveryToken(id: string, nowIso: string): Promise<boolean> {
+    return this.promoteToken("identity_recovery_tokens", "invalidated_at", id, nowIso);
+  }
+  async cancelRecoveryTokenCandidate(id: string, nowIso: string): Promise<void> {
+    await this.db.query(
+      "UPDATE identity_recovery_tokens SET invalidated_at = $2 WHERE id = $1 " +
+        "AND state = 'candidate' AND used_at IS NULL AND invalidated_at IS NULL",
+      [id, nowIso]);
+  }
+  async invalidateRecoveryTokens(accountId: string, nowIso: string): Promise<void> {
+    await this.db.query(
+      "UPDATE identity_recovery_tokens SET invalidated_at = $2 WHERE account_id = $1 " +
+        "AND used_at IS NULL AND invalidated_at IS NULL",
+      [accountId, nowIso]);
+  }
+
+  async insertEmailVerificationCandidate(
+    record: EmailVerification,
+    nowIso: string,
+  ): Promise<void> {
+    return this.insertTokenCandidate(
+      "identity_email_verifications", "superseded_at",
+      `INSERT INTO identity_email_verifications (${VERIFICATION_COLS}) ` +
+        "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+      [record.id, record.accountId, record.email, record.tokenHash, record.state,
+        record.createdAt, record.expiresAt, record.usedAt ?? null,
+        record.supersededAt ?? null],
+      record.accountId, nowIso);
+  }
+  async findEmailVerificationByHash(
+    tokenHash: string,
+  ): Promise<EmailVerification | undefined> {
+    const { rows } = await this.db.query(
+      `SELECT ${VERIFICATION_COLS} FROM identity_email_verifications WHERE token_hash = $1`,
+      [tokenHash]);
+    return rows.length ? toVerification(rows[0]) : undefined;
+  }
+  async consumeEmailVerification(
+    tokenHash: string,
+    nowIso: string,
+  ): Promise<EmailVerification | undefined> {
+    const { rows } = await this.db.query(
+      "UPDATE identity_email_verifications SET used_at = $2 WHERE token_hash = $1 " +
+        "AND used_at IS NULL AND superseded_at IS NULL AND expires_at > $2::timestamptz " +
+        `RETURNING ${VERIFICATION_COLS}`,
+      [tokenHash, nowIso]);
+    return rows.length ? toVerification(rows[0]) : undefined;
+  }
+  async promoteEmailVerification(id: string, nowIso: string): Promise<boolean> {
+    return this.promoteToken("identity_email_verifications", "superseded_at", id, nowIso);
+  }
+  async cancelEmailVerificationCandidate(id: string, nowIso: string): Promise<void> {
+    await this.db.query(
+      "UPDATE identity_email_verifications SET superseded_at = $2 WHERE id = $1 " +
+        "AND state = 'candidate' AND used_at IS NULL AND superseded_at IS NULL",
+      [id, nowIso]);
+  }
+  async supersedeEmailVerifications(accountId: string, nowIso: string): Promise<void> {
+    await this.db.query(
+      "UPDATE identity_email_verifications SET superseded_at = $2 WHERE account_id = $1 " +
+        "AND used_at IS NULL AND superseded_at IS NULL",
+      [accountId, nowIso]);
+  }
+
+  async replaceBackupCodes(accountId: string, codes: BackupCode[]): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      await tx.query("DELETE FROM identity_backup_codes WHERE account_id = $1", [accountId]);
+      for (const code of codes) {
+        await tx.query(
+          `INSERT INTO identity_backup_codes (${BACKUP_COLS}) VALUES ($1,$2,$3,$4,$5)`,
+          [code.id, code.accountId, code.codeHash, code.createdAt, code.usedAt ?? null]);
+      }
+    });
+  }
+  async consumeBackupCode(
+    accountId: string,
+    codeHash: string,
+    nowIso: string,
+  ): Promise<boolean> {
+    const { rows } = await this.db.query(
+      "UPDATE identity_backup_codes SET used_at = $3 WHERE account_id = $1 " +
+        "AND code_hash = $2 AND used_at IS NULL RETURNING id",
+      [accountId, codeHash, nowIso]);
+    return rows.length > 0;
+  }
+  async listBackupCodes(accountId: string): Promise<BackupCode[]> {
+    const { rows } = await this.db.query(
+      `SELECT ${BACKUP_COLS} FROM identity_backup_codes WHERE account_id = $1 ` +
+        "ORDER BY created_at, id",
+      [accountId]);
+    return rows.map(toBackup);
+  }
+
+  async insertVerificationRequest(request: VerificationRequest): Promise<void> {
+    await this.db.query(
+      `INSERT INTO identity_verification_requests (${REQUEST_COLS}) VALUES ($1,$2,$3,$4,$5,$6) ` +
+        "ON CONFLICT (id) DO UPDATE SET account_id = EXCLUDED.account_id, " +
+        "requested_level = EXCLUDED.requested_level, evidence_ref = EXCLUDED.evidence_ref, " +
+        "status = EXCLUDED.status, created_at = EXCLUDED.created_at",
+      [request.id, request.accountId, request.requestedLevel, request.evidenceRef,
+        request.status, request.createdAt]);
+  }
+  async listVerificationRequests(accountId: string): Promise<VerificationRequest[]> {
+    const { rows } = await this.db.query(
+      `SELECT ${REQUEST_COLS} FROM identity_verification_requests WHERE account_id = $1 ` +
+        "ORDER BY created_at, id",
+      [accountId]);
+    return rows.map(toRequest);
+  }
+}
+
+export function createPostgresIdentityRepository(db: PostgresDbPort): PostgresIdentityRepository {
+  return new PostgresIdentityRepository(db);
+}

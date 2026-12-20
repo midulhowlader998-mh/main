@@ -84,8 +84,21 @@ instead of silently succeeding.
 ## Honest limits
 
 Storage is an in-memory reference implementation; the migration has not
-been applied to a live database here. The parent app must wire HTTP
-routes, authentication/roles, tenant creation (subdomain, theme, website
-pages are other modules' jobs), and student/teacher enrollment on top of
-this structure. Default subjects/terms are editable starting points, not
+been applied to a live database here. `postgres-store.js`
+(`PostgresInstitutionStore`, Wave 15) persists whole onboarding
+atomically plus structure mutations/archive/audit/kill-switch, and
+per-tenant `hydrate(tenantId)` rebuilds an `InstitutionService`; tested
+over a recording fake pool (`tests/postgres-store.test.js`, 5 tests),
+NOT a live PostgreSQL. Tenant creation (subdomain, theme,
+website pages are other modules' jobs) and student/teacher enrollment
+sit on top of this structure.
+
+## HTTP (Wave 12)
+
+`routes.js` (`createInstitutionRoutes`, 14 routes under
+`/api/v1/institution`) is wired in `server/education-wiring.js`:
+reads `tenant.institution.read`, onboarding/structure/audit
+`tenant.institution.manage` (owner/admin). Actor/tenant/role come
+from the session + membership only; the onboarding idempotency
+key/fingerprint are never returned. Ops read is not routed. Default subjects/terms are editable starting points, not
 a verified official syllabus.

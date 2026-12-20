@@ -86,10 +86,17 @@ cannot trap people in existing work.
 Storage is an in-memory reference implementation; `migrations/` contains the
 matching PostgreSQL schema (up/down, same statuses/category allowlist/money
 checks, one-live-proposal and one-live-dispute partial unique indexes) but
-it has not been applied to a live database here. The parent app must wire
+it has not been applied to a live database here. `postgres-store.js`
+(`PostgresFreelanceStore`, Wave 15 Dev1) is the durable layer beside the
+synchronous service over the `packages/db` adapter: `hydrate()` restores
+gigs/proposals/contracts/milestones/disputes (evidence re-embedded)/
+ledger/audit/kill-switch flags, and write methods persist each record. Wave 18 Dev3 wired write-through persistence into the live service (`server/money-content-write-through.js`): mutations resolve only after the diff is persisted, and a persistence failure rolls back with 503 `PERSISTENCE_FAILED`. Tests use a recording fake pool
+(`tests/postgres-store.test.js`, 5 tests), no live PostgreSQL claimed. The parent app must wire
 HTTP routes, authentication and ops roles (`actorId`/`isOps` are inputs, not
 proof of identity), escrow collection and ledger execution via
 payments/wallet, file storage behind `deliverableFileRef`, notifications,
 identity/age verification, tax/KYC and dispute staffing. Fixed-price only —
 hourly billing is deliberately unsupported rather than faked. Nothing here
 claims a live marketplace, real escrow, or paid-out earnings.
+
+HTTP is wired (Wave 12 Dev3): `routes.js` (44 routes under `/api/v1/freelance`) mounted by `server/marketplace-wiring.js`; actor comes from the session only, dispute review is `platform.content.moderate`, dispute money resolution is `platform.billing.refund`, and milestones fund only through host-injected `freelanceDeps.verifyEscrow` (none configured = 503, milestone stays `pending_funding`). Proven in `server/tests/marketplace-wiring.test.js`.

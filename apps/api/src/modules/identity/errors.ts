@@ -9,7 +9,6 @@ export type IdentityErrorCode =
   | "IDENTITY_DUPLICATE"
   | "PROFILE_FIELD_FORBIDDEN"
   | "VERIFICATION_REJECTED"
-  | "CONTACT_IN_USE"
   | "AGE_NOT_ELIGIBLE"
   | "HANDLE_RESERVED"
   | "HANDLE_TAKEN"
@@ -22,6 +21,7 @@ export type IdentityErrorCode =
   | "SESSION_REVOKED"
   | "OAUTH_LINK_CONFLICT"
   | "RECOVERY_INVALID"
+  | "VERIFICATION_INVALID"
   | "LOGIN_LOCKED"
   | "ACCOUNT_NOT_FOUND"
   | "ACCOUNT_CLOSED";
@@ -35,6 +35,13 @@ const CATALOG: Record<
     en: "The request data is invalid.",
     bn: "অনুরোধের তথ্য সঠিক নয়।",
   },
+  // Internal signal only (design 7.2): the repository throws this when a
+  // primary email or verified contact already exists, and the service
+  // always converts it into the same acceptance a fresh registration
+  // gets. It must never reach the requester — that would reveal that
+  // the contact has an account. There is deliberately no CONTACT_IN_USE
+  // code any more: adding a contact always creates an unverified claim
+  // with the same answer, so existence cannot be probed through it.
   IDENTITY_DUPLICATE: {
     status: 409,
     en: "An account already exists for this contact. Sign in instead.",
@@ -49,11 +56,6 @@ const CATALOG: Record<
     status: 422,
     en: "Verification evidence was not accepted. Submit clearer evidence.",
     bn: "যাচাইয়ের প্রমাণ গ্রহণ করা হয়নি। স্পষ্ট প্রমাণ আবার জমা দিন।",
-  },
-  CONTACT_IN_USE: {
-    status: 409,
-    en: "This contact is already linked to another account.",
-    bn: "এই যোগাযোগ অন্য অ্যাকাউন্টে যুক্ত আছে।",
   },
   AGE_NOT_ELIGIBLE: {
     status: 422,
@@ -114,6 +116,14 @@ const CATALOG: Record<
     status: 400,
     en: "This recovery link is invalid, expired, or already used.",
     bn: "এই পুনরুদ্ধার লিংক সঠিক নয়, মেয়াদ শেষ, অথবা ব্যবহৃত।",
+  },
+  // One generic failure for every verification-token problem (unknown,
+  // expired, already used, superseded, closed account) so the response
+  // never reveals which state the token is in (design 2.3).
+  VERIFICATION_INVALID: {
+    status: 400,
+    en: "This verification link is invalid, expired, or already used.",
+    bn: "এই যাচাই লিংক সঠিক নয়, মেয়াদ শেষ, অথবা ইতিমধ্যে ব্যবহৃত।",
   },
   LOGIN_LOCKED: {
     status: 429,

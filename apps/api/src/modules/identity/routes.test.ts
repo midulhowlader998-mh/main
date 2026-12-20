@@ -1,0 +1,781 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { IdentityError } from "./errors.ts";
+import {
+  DEFAULT_IDENTITY_RATE_LIMITS,
+  identityRoutes,
+  type IdentityRoute,
+  type RouteContext,
+} from "./routes.ts";
+import type { IdentityService } from "./service.ts";
+
+/**
+ * Route tests run against a FAKE service (clearly marked): they prove the
+ * route contract — paths, permissions, status codes, response shapes,
+ * rate-limit declarations — not the core logic, which is Developer 1's
+ * identity.test.ts. No fake success is claimed for mail/PostgreSQL here.
+ */
+
+interface FakeCalls {
+  register: unknown[];
+  verifyEmail: unknown[];
+  resendVerification: unknown[];
+  login: unknown[][];
+}
+
+function makeFakeService(overrides: Record<string, unknown> = {}) {
+  const calls: FakeCalls = { register: [], verifyEmail: [], resendVerification: [], login: [] };
+  const fake = {
+    register: async (input: unknown) => {
+      calls.register.push(input);
+      // Deliberately returns extra account-shaped fields: the route must
+      // strip them so new and duplicate answers are indistinguishable.
+      return {
+        accepted: true,
+        accountId: "acct-secret",
+        handle: "someone",
+        emailVerified: false,
+        verificationDelivery: "not_configured",
+      };
+    },
+    verifyEmail: async (token: unknown) => {
+      calls.verifyEmail.push(token);
+      if (token !== "good-token") {
+        // Shape of Developer 1's VERIFICATION_INVALID (bn+en, one code for
+        // unknown/expired/used/superseded). Constructed as a plain error
+        // with the same fields so this test does not depend on core timing.
+        const error = new Error("This verification link is invalid or expired.") as Error & {
+          code: string; status: number; messageBn: string;
+        };
+        error.code = "VERIFICATION_INVALID";
+        error.status = 400;
+        error.messageBn = "এই যাচাই লিংক সঠিক নয় অথবা মেয়াদ শেষ।";
+        throw error;
+      }
+      return { verified: true, accountId: "acct-secret" };
+    },
+    resendVerification: async (email: unknown) => {
+      calls.resendVerification.push(email);
+      return { accepted: true, verificationDelivery: "not_configured" };
+    },
+    requestRecovery: async () => ({ accepted: true, delivery: "not_configured" }),
+    login: async (...args: unknown[]) => {
+      calls.login.push(args);
+      return {
+      accountId: "acct-1",
+      emailVerified: false,
+      sessionId: "sess-1",
+      sessionToken: "raw-token",
+      expiresAt: "2027-01-01T00:00:00.000Z",
+      lockedUntil: "should-never-leave",
+      };
+    },
+    addContact: async (_accountId: string, kind: string, value: unknown) => ({
+      id: "contact-1",
+      accountId: "acct-1",
+      kind,
+      value,
+      verified: false,
+      claimExpiresAt: "should-never-leave",
+      claimCancelledAt: "should-never-leave",
+    }),
+    ...overrides,
+  };
+  return { calls, service: fake as unknown as IdentityService };
+}
+
+function ctx(body: Record<string, unknown> = {}): RouteContext {
+  return { params: {}, body, accountId: undefined, requestId: "req-test" };
+}
+
+function findRoute(routes: IdentityRoute[], method: string, path: string): IdentityRoute {
+  const route = routes.find((r) => r.method === method && r.path === path);
+  assert.ok(route, `route ${method} ${path} exists`);
+  return route;
+}
+
+const registerBody = {
+  email: "Person@Example.com",
+  handle: "person_h",
+  displayName: "Person",
+  password: "correct horse battery",
+  dateOfBirth: "2000-01-15",
+  termsAccepted: true,
+  termsVersion: "v1",
+};
+
+test("route table: verify + resend exist and are public", () => {
+  const { service } = makeFakeService();
+  const routes = identityRoutes(service);
+  assert.equal(findRoute(routes, "POST", "/api/v1/auth/verify-email").permission, "public");
+  assert.equal(
+    findRoute(routes, "POST", "/api/v1/auth/verify-email/resend").permission,
+    "public",
+  );
+  assert.equal(findRoute(routes, "POST", "/api/v1/identity/accounts").permission, "public");
+  assert.equal(findRoute(routes, "POST", "/api/v1/auth/register").permission, "public");
+});
+
+test("every route declares a rate-limit policy (counted)", () => {
+  const { service } = makeFakeService();
+  const routes = identityRoutes(service);
+  assert.equal(routes.length, 19);
+  let declared = 0;
+  for (const route of routes) {
+    assert.ok(route.rateLimit, `${route.method} ${route.path} declares rateLimit`);
+    assert.equal(route.rateLimit.onLimitStatus, 429);
+    assert.ok(route.rateLimit.buckets.length >= 1);
+    for (const bucket of route.rateLimit.buckets) {
+      assert.ok(bucket.limit > 0);
+      assert.ok(bucket.windowMs > 0);
+    }
+    declared++;
+  }
+  assert.equal(declared, routes.length);
+  assert.equal(Object.keys(DEFAULT_IDENTITY_RATE_LIMITS).length, routes.length);
+});
+
+test("bucket review (P2-5): no email bucket an attacker can fill against the victim", () => {
+  const { service } = makeFakeService();
+  const routes = identityRoutes(service);
+  // Register/resend/recovery/login: IP bucket only. An email-keyed bucket
+  // could be filled from any IP to lock the mailbox owner out of their
+  // own registration/resend/recovery/login (design 7.6), so none is
+  // declared; mail volume is bounded by queue coalescing, login guessing
+  // by the IP bucket plus core lockout.
+  const ipOnly = [
+    "/api/v1/identity/accounts",
+    "/api/v1/auth/register",
+    "/api/v1/auth/verify-email/resend",
+    "/api/v1/auth/recovery",
+    "/api/v1/auth/login",
+  ];
+  for (const path of ipOnly) {
+    const keys = findRoute(routes, "POST", path).rateLimit.buckets.map((b) => b.key);
+    assert.deepEqual(keys, ["ip"], `POST ${path} buckets`);
+  }
+  // Token routes keep ip + token (the token is a secret, not an identity
+  // an attacker can spend against someone else).
+  for (const path of ["/api/v1/auth/verify-email", "/api/v1/auth/recovery/consume"]) {
+    const keys = findRoute(routes, "POST", path).rateLimit.buckets.map((b) => b.key);
+    assert.deepEqual(keys, ["ip", "token"], `POST ${path} buckets`);
+  }
+  // No route anywhere declares an email bucket.
+  let emailBuckets = 0;
+  for (const route of routes) {
+    emailBuckets += route.rateLimit.buckets.filter((b) => b.key === "email").length;
+  }
+  assert.equal(emailBuckets, 0);
+});
+
+test("rate-limit overrides come from config and defaults are not mutated", () => {
+  const { service } = makeFakeService();
+  const custom = {
+    buckets: [{ key: "ip" as const, limit: 1, windowMs: 1000 }],
+    onLimitStatus: 429 as const,
+  };
+  const routes = identityRoutes(service, {
+    rateLimits: { "POST /api/v1/auth/login": custom },
+  });
+  assert.deepEqual(findRoute(routes, "POST", "/api/v1/auth/login").rateLimit, custom);
+  assert.equal(
+    DEFAULT_IDENTITY_RATE_LIMITS["POST /api/v1/auth/login"]!.buckets[0]!.limit,
+    30,
+  );
+});
+
+test("register: 202 acceptance shape, terms forwarded, no account fields", async () => {
+  const { calls, service } = makeFakeService();
+  const routes = identityRoutes(service);
+  for (const path of ["/api/v1/identity/accounts", "/api/v1/auth/register"]) {
+    const result = await findRoute(routes, "POST", path).handler(ctx(registerBody));
+    assert.equal(result.status, 202);
+    assert.deepEqual(result.body, {
+      accepted: true,
+      emailVerified: false,
+      verificationDelivery: "not_configured",
+    });
+  }
+  assert.equal(calls.register.length, 2);
+  const forwarded = calls.register[0] as Record<string, unknown>;
+  assert.equal(forwarded.termsAccepted, true);
+  assert.equal(forwarded.termsVersion, "v1");
+  assert.equal(forwarded.email, "Person@Example.com");
+});
+
+test("register: duplicate answer is deep-equal to a new registration", async () => {
+  // Fake core behaviour per design 2.5: duplicate email/phone returns the
+  // same acceptance result instead of an existence-revealing error.
+  const { service } = makeFakeService();
+  const route = findRoute(identityRoutes(service), "POST", "/api/v1/identity/accounts");
+  const first = await route.handler(ctx(registerBody));
+  const duplicate = await route.handler(ctx(registerBody));
+  assert.equal(duplicate.status, first.status);
+  assert.deepEqual(duplicate.body, first.body);
+  assert.ok(!("accountId" in (duplicate.body as Record<string, unknown>)));
+  assert.ok(!("handle" in (duplicate.body as Record<string, unknown>)));
+});
+
+test("register: validation failure propagates bn+en error unchanged", async () => {
+  const { service } = makeFakeService({
+    register: async () => {
+      throw new IdentityError("VALIDATION_ERROR", { field: "termsAccepted" });
+    },
+  });
+  const route = findRoute(identityRoutes(service), "POST", "/api/v1/identity/accounts");
+  await assert.rejects(
+    () => route.handler(ctx({ ...registerBody, termsAccepted: false })),
+    (error: unknown) => {
+      assert.ok(error instanceof IdentityError);
+      assert.equal(error.code, "VALIDATION_ERROR");
+      assert.equal(error.details?.field, "termsAccepted");
+      assert.ok(error.message.length > 0 && error.messageBn.length > 0);
+      return true;
+    },
+  );
+});
+
+test("verify-email: success is exactly { verified: true }", async () => {
+  const { calls, service } = makeFakeService();
+  const route = findRoute(identityRoutes(service), "POST", "/api/v1/auth/verify-email");
+  const result = await route.handler(ctx({ token: "good-token" }));
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body, { verified: true });
+  assert.deepEqual(calls.verifyEmail, ["good-token"]);
+});
+
+test("verify-email: failure propagates one generic bn+en code", async () => {
+  const { service } = makeFakeService();
+  const route = findRoute(identityRoutes(service), "POST", "/api/v1/auth/verify-email");
+  for (const token of ["unknown", "expired", "used", "superseded", undefined]) {
+    await assert.rejects(
+      () => route.handler(ctx({ token })),
+      (error: unknown) => {
+        const e = error as { code?: string; messageBn?: string; message?: string };
+        assert.equal(e.code, "VERIFICATION_INVALID");
+        assert.ok((e.message ?? "").length > 0);
+        assert.ok((e.messageBn ?? "").length > 0);
+        return true;
+      },
+    );
+  }
+});
+
+test("resend: unknown email gets the same acceptance answer", async () => {
+  const { calls, service } = makeFakeService();
+  const route = findRoute(
+    identityRoutes(service),
+    "POST",
+    "/api/v1/auth/verify-email/resend",
+  );
+  const known = await route.handler(ctx({ email: "person@example.com" }));
+  const unknown = await route.handler(ctx({ email: "nobody@example.com" }));
+  assert.equal(known.status, 202);
+  assert.deepEqual(unknown, known);
+  assert.deepEqual(known.body, {
+    accepted: true,
+    emailVerified: false,
+    verificationDelivery: "not_configured",
+  });
+  assert.deepEqual(calls.resendVerification, [
+    "person@example.com",
+    "nobody@example.com",
+  ]);
+});
+
+test("recovery: acceptance fields only, nothing account-shaped", async () => {
+  const { service } = makeFakeService();
+  const route = findRoute(identityRoutes(service), "POST", "/api/v1/auth/recovery");
+  const result = await route.handler(ctx({ email: "nobody@example.com" }));
+  assert.equal(result.status, 202);
+  assert.deepEqual(result.body, { accepted: true, delivery: "not_configured" });
+});
+
+test("resend: 'accepted' (mailer configured) passes unchanged, known = unknown", async () => {
+  // With a mailer, the core answers resend with "accepted" for known,
+  // unknown, verified and closed emails alike (send outcome withheld).
+  // The route allowlist must let it through, not throw a contract breach.
+  const { service } = makeFakeService({
+    resendVerification: async () => ({
+      accepted: true,
+      accountId: "acct-secret",
+      verificationDelivery: "accepted",
+    }),
+  });
+  const route = findRoute(
+    identityRoutes(service),
+    "POST",
+    "/api/v1/auth/verify-email/resend",
+  );
+  const known = await route.handler(ctx({ email: "person@example.com" }));
+  const unknown = await route.handler(ctx({ email: "nobody@example.com" }));
+  assert.equal(known.status, 202);
+  assert.deepEqual(unknown, known);
+  assert.deepEqual(known.body, {
+    accepted: true,
+    emailVerified: false,
+    verificationDelivery: "accepted",
+  });
+});
+
+test("recovery: 'accepted' (mailer configured) passes unchanged, known = unknown", async () => {
+  const { service } = makeFakeService({
+    requestRecovery: async () => ({
+      accepted: true,
+      accountId: "acct-secret",
+      delivery: "accepted",
+    }),
+  });
+  const route = findRoute(identityRoutes(service), "POST", "/api/v1/auth/recovery");
+  const known = await route.handler(ctx({ email: "person@example.com" }));
+  const unknown = await route.handler(ctx({ email: "nobody@example.com" }));
+  assert.equal(known.status, 202);
+  assert.deepEqual(unknown, known);
+  assert.deepEqual(known.body, { accepted: true, delivery: "accepted" });
+});
+
+test("register: core IDENTITY_DUPLICATE/CONTACT_IN_USE never leaves the route (P1-1)", async () => {
+  // CONTACT_IN_USE no longer exists in the error catalog (design 7.2), so
+  // that case is thrown as a plain coded error: the route must convert
+  // either shape, not only IdentityError instances.
+  for (const code of ["IDENTITY_DUPLICATE", "CONTACT_IN_USE"] as const) {
+    const { service } = makeFakeService({
+      register: async () => {
+        if (code === "IDENTITY_DUPLICATE") {
+          throw new IdentityError(code, { field: "email" });
+        }
+        throw Object.assign(new Error("contact in use"), {
+          code,
+          details: { field: "email" },
+        });
+      },
+    });
+    for (const path of ["/api/v1/identity/accounts", "/api/v1/auth/register"]) {
+      const route = findRoute(identityRoutes(service), "POST", path);
+      const result = await route.handler(ctx(registerBody));
+      assert.equal(result.status, 202);
+      assert.deepEqual(result.body, {
+        accepted: true,
+        emailVerified: false,
+        verificationDelivery: "accepted",
+      });
+      assert.ok(!JSON.stringify(result.body).includes(code));
+    }
+  }
+});
+
+test("login: success fields exact, emailVerified explicit, no lockedUntil", async () => {
+  const { service } = makeFakeService();
+  const route = findRoute(identityRoutes(service), "POST", "/api/v1/auth/login");
+  const result = await route.handler(
+    ctx({ email: "person@example.com", password: "correct horse battery" }),
+  );
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body, {
+    accountId: "acct-1",
+    emailVerified: false,
+    expiresAt: "2027-01-01T00:00:00.000Z",
+  });
+  assert.equal(result.setSessionToken, "raw-token");
+  assert.ok(!JSON.stringify(result.body).includes("lockedUntil"));
+});
+
+test("login: AUTH_INVALID bare, lockedUntil stripped from LOCKED/CLOSED (P1-4)", async () => {
+  const cases = [
+    ["AUTH_INVALID", { field: "password", lockedUntil: "2027-01-01T00:00:00.000Z" }],
+    ["LOGIN_LOCKED", { lockedUntil: "2027-01-01T00:00:00.000Z", attempts: 5 }],
+    ["ACCOUNT_CLOSED", { lockedUntil: "2027-01-01T00:00:00.000Z", closedAt: "x" }],
+  ] as const;
+  for (const [code, details] of cases) {
+    const { service } = makeFakeService({
+      login: async () => {
+        throw new IdentityError(code, { ...details });
+      },
+    });
+    const route = findRoute(identityRoutes(service), "POST", "/api/v1/auth/login");
+    await assert.rejects(
+      () => route.handler(ctx({ email: "person@example.com", password: "wrong-password" })),
+      (error: unknown) => {
+        assert.ok(error instanceof IdentityError);
+        assert.equal(error.code, code);
+        assert.equal(error.details, undefined, `${code} carries no details`);
+        assert.ok(!JSON.stringify(error.toBody("req-1")).includes("lockedUntil"));
+        assert.ok(error.message.length > 0 && error.messageBn.length > 0);
+        return true;
+      },
+    );
+  }
+});
+
+test("contacts: strict kind, exactly four fields out (P1-1/P3)", async () => {
+  const { service } = makeFakeService();
+  const route = findRoute(identityRoutes(service), "POST", "/api/v1/identity/contacts");
+  const authed = (body: Record<string, unknown>): RouteContext => ({
+    ...ctx(body),
+    accountId: "acct-1",
+  });
+  const ok = await route.handler(authed({ kind: "email", value: "other@example.com" }));
+  assert.equal(ok.status, 201);
+  assert.deepEqual(ok.body, {
+    id: "contact-1",
+    kind: "email",
+    value: "other@example.com",
+    verified: false,
+  });
+  for (const kind of ["sms", "EMAIL", "", undefined, null, 42]) {
+    await assert.rejects(
+      () => route.handler(authed({ kind, value: "other@example.com" })),
+      (error: unknown) => {
+        assert.ok(error instanceof IdentityError);
+        assert.equal(error.code, "VALIDATION_ERROR");
+        assert.equal(error.details?.field, "kind");
+        return true;
+      },
+    );
+  }
+});
+
+test("contacts: core CONTACT_IN_USE/IDENTITY_DUPLICATE becomes generic error (P1-1)", async () => {
+  for (const code of ["CONTACT_IN_USE", "IDENTITY_DUPLICATE"] as const) {
+    const { service } = makeFakeService({
+      addContact: async () => {
+        if (code === "IDENTITY_DUPLICATE") {
+          throw new IdentityError(code, { kind: "email", field: "email" });
+        }
+        throw Object.assign(new Error("contact in use"), {
+          code,
+          details: { kind: "email", field: "email" },
+        });
+      },
+    });
+    const route = findRoute(identityRoutes(service), "POST", "/api/v1/identity/contacts");
+    await assert.rejects(
+      () =>
+        route.handler({
+          ...ctx({ kind: "phone", value: "+8801000000000" }),
+          accountId: "acct-1",
+        }),
+      (error: unknown) => {
+        assert.ok(error instanceof IdentityError);
+        assert.equal(error.code, "VALIDATION_ERROR");
+        assert.notEqual(error.code, code);
+        assert.ok(!JSON.stringify(error.toBody("req-1")).includes(code));
+        return true;
+      },
+    );
+  }
+});
+
+test("verify/recovery-consume: failure details stripped, one generic code", async () => {
+  const { service } = makeFakeService({
+    verifyEmail: async () => {
+      throw new IdentityError("VERIFICATION_INVALID", { reason: "superseded" });
+    },
+    consumeRecovery: async () => {
+      throw new IdentityError("RECOVERY_INVALID", { reason: "used" });
+    },
+  });
+  const routes = identityRoutes(service);
+  const checks: Array<[string, Record<string, unknown>, string]> = [
+    ["/api/v1/auth/verify-email", { token: "x" }, "VERIFICATION_INVALID"],
+    [
+      "/api/v1/auth/recovery/consume",
+      { token: "x", newPassword: "correct horse battery" },
+      "RECOVERY_INVALID",
+    ],
+  ];
+  for (const [path, body, code] of checks) {
+    await assert.rejects(
+      () => findRoute(routes, "POST", path).handler(ctx(body)),
+      (error: unknown) => {
+        assert.ok(error instanceof IdentityError);
+        assert.equal(error.code, code);
+        assert.equal(error.details, undefined);
+        return true;
+      },
+    );
+  }
+});
+
+test("login: rememberMe forwards only literal boolean true (login design 2.3)", async () => {
+  const cases: Array<[unknown, boolean]> = [
+    [true, true],
+    [false, false],
+    ["true", false],
+    ["false", false],
+    [1, false],
+    [0, false],
+    [null, false],
+    [undefined, false],
+    [{}, false],
+    [[true], false],
+  ];
+  for (const [rememberMe, expected] of cases) {
+    const { calls, service } = makeFakeService();
+    const route = findRoute(identityRoutes(service), "POST", "/api/v1/auth/login");
+    const body: Record<string, unknown> = {
+      email: "person@example.com",
+      password: "correct horse battery",
+    };
+    if (rememberMe !== undefined) body.rememberMe = rememberMe;
+    const result = await route.handler(ctx(body));
+    assert.equal(result.status, 200);
+    assert.equal(calls.login.length, 1);
+    assert.deepEqual(
+      calls.login[0]![3],
+      { rememberMe: expected, trustedDeviceToken: undefined },
+      `rememberMe=${JSON.stringify(rememberMe)} forwards { rememberMe: ${expected} }`,
+    );
+  }
+});
+
+test("login: deviceLabel passes only as a string, else unknown", async () => {
+  const cases: Array<[unknown, string]> = [
+    ["Pixel phone", "Pixel phone"],
+    ["", ""],
+    [42, "unknown"],
+    [null, "unknown"],
+    [undefined, "unknown"],
+    [{ label: "x" }, "unknown"],
+  ];
+  for (const [deviceLabel, expected] of cases) {
+    const { calls, service } = makeFakeService();
+    const route = findRoute(identityRoutes(service), "POST", "/api/v1/auth/login");
+    const body: Record<string, unknown> = {
+      email: "person@example.com",
+      password: "correct horse battery",
+    };
+    if (deviceLabel !== undefined) body.deviceLabel = deviceLabel;
+    await route.handler(ctx(body));
+    assert.equal(calls.login[0]![2], expected);
+  }
+});
+
+test("login: cookie Max-Age matches expiresAt, token never in body (2.3)", async () => {
+  // Short (not remembered) and long (remembered) lifetimes: the declared
+  // Max-Age must state the same lifetime as the body's expiresAt in both.
+  for (const lifetimeMs of [12 * 60 * 60 * 1000, 30 * 24 * 60 * 60 * 1000]) {
+    const expiresAt = new Date(Date.now() + lifetimeMs).toISOString();
+    const { service } = makeFakeService({
+      login: async () => ({
+        accountId: "acct-1",
+        emailVerified: true,
+        sessionId: "sess-1",
+        sessionToken: "raw-token",
+        expiresAt,
+      }),
+    });
+    const route = findRoute(identityRoutes(service), "POST", "/api/v1/auth/login");
+    const result = await route.handler(
+      ctx({ email: "person@example.com", password: "correct horse battery" }),
+    );
+    assert.equal(result.status, 200);
+    assert.deepEqual(Object.keys(result.body as object).sort(), [
+      "accountId",
+      "emailVerified",
+      "expiresAt",
+    ]);
+    assert.equal((result.body as { expiresAt: string }).expiresAt, expiresAt);
+    assert.equal(result.setSessionToken, "raw-token");
+    assert.ok(!JSON.stringify(result.body).includes("raw-token"));
+    const expectedSeconds = lifetimeMs / 1000;
+    assert.ok(
+      result.sessionCookieMaxAgeSeconds !== undefined &&
+        result.sessionCookieMaxAgeSeconds <= expectedSeconds &&
+        result.sessionCookieMaxAgeSeconds >= expectedSeconds - 2,
+      `Max-Age ${result.sessionCookieMaxAgeSeconds} matches expiresAt lifetime ${expectedSeconds}s`,
+    );
+  }
+});
+
+test("login: core-reported lifetime honoured verbatim for cookie Max-Age", async () => {
+  const farFuture = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
+  const cases: Array<[Record<string, unknown>, number]> = [
+    [{ sessionCookieMaxAgeSeconds: 12345 }, 12345],
+    [{ sessionTtlMs: 7_200_000 }, 7200],
+    // Unusable core values fall back to the expiresAt derivation.
+    [{ sessionCookieMaxAgeSeconds: "12345" }, 365 * 24 * 60 * 60],
+    [{ sessionTtlMs: -5 }, 365 * 24 * 60 * 60],
+  ];
+  for (const [extra, expected] of cases) {
+    const { service } = makeFakeService({
+      login: async () => ({
+        accountId: "acct-1",
+        emailVerified: false,
+        sessionToken: "raw-token",
+        expiresAt: farFuture,
+        ...extra,
+      }),
+    });
+    const route = findRoute(identityRoutes(service), "POST", "/api/v1/auth/login");
+    const result = await route.handler(
+      ctx({ email: "person@example.com", password: "correct horse battery" }),
+    );
+    assert.ok(
+      result.sessionCookieMaxAgeSeconds !== undefined &&
+        result.sessionCookieMaxAgeSeconds <= expected &&
+        result.sessionCookieMaxAgeSeconds >= expected - 2,
+      `${JSON.stringify(extra)} -> Max-Age ${result.sessionCookieMaxAgeSeconds}, expected ~${expected}`,
+    );
+  }
+});
+
+test("login: core VALIDATION_ERROR leaves as bare AUTH_INVALID (2.1)", async () => {
+  // Malformed input must have the same shape as wrong credentials even if
+  // the core reports it as a validation failure with a field detail.
+  const { service } = makeFakeService({
+    login: async () => {
+      throw new IdentityError("VALIDATION_ERROR", { field: "email" });
+    },
+  });
+  const route = findRoute(identityRoutes(service), "POST", "/api/v1/auth/login");
+  await assert.rejects(
+    () => route.handler(ctx({ email: "not-an-email", password: "x" })),
+    (error: unknown) => {
+      assert.ok(error instanceof IdentityError);
+      assert.equal(error.code, "AUTH_INVALID");
+      assert.equal(error.details, undefined);
+      assert.ok(!JSON.stringify(error.toBody("req-1")).includes("email\""));
+      assert.ok(error.message.length > 0 && error.messageBn.length > 0);
+      return true;
+    },
+  );
+});
+
+test("login: trusted-device token reaches core only from ctx, never body (7.1)", async () => {
+  const body = {
+    email: "person@example.com",
+    password: "correct horse battery",
+    // A body-supplied token must be ignored in every case below: the
+    // presented token is the one the server read from the cookie.
+    trustedDeviceToken: "body-token-must-be-ignored",
+  };
+  const cases: Array<[string | null | undefined, string | undefined]> = [
+    ["cookie-token", "cookie-token"],
+    [null, undefined],
+    [undefined, undefined],
+    ["", ""],
+  ];
+  for (const [ctxToken, expected] of cases) {
+    const { calls, service } = makeFakeService();
+    const route = findRoute(identityRoutes(service), "POST", "/api/v1/auth/login");
+    const result = await route.handler({ ...ctx(body), trustedDeviceToken: ctxToken });
+    assert.equal(result.status, 200);
+    assert.deepEqual(
+      calls.login[0]![3],
+      { rememberMe: false, trustedDeviceToken: expected },
+      `ctx trustedDeviceToken=${JSON.stringify(ctxToken)} forwards ${JSON.stringify(expected)}`,
+    );
+    assert.ok(
+      !JSON.stringify(calls.login[0]).includes("body-token-must-be-ignored"),
+      "body token never reaches the core",
+    );
+  }
+  // A non-string ctx value (a server-layer bug) forwards undefined,
+  // not the raw value and not the body token.
+  const { calls, service } = makeFakeService();
+  const route = findRoute(identityRoutes(service), "POST", "/api/v1/auth/login");
+  await route.handler({
+    ...ctx(body),
+    trustedDeviceToken: 42 as unknown as string,
+  });
+  assert.deepEqual(calls.login[0]![3], {
+    rememberMe: false,
+    trustedDeviceToken: undefined,
+  });
+});
+
+test("login: issued trusted-device token on result only, body stays 3 fields (7.1)", async () => {
+  const { service } = makeFakeService({
+    login: async () => ({
+      accountId: "acct-1",
+      emailVerified: true,
+      sessionToken: "raw-token",
+      expiresAt: "2027-01-01T00:00:00.000Z",
+      trustedDeviceToken: "fresh-device-token",
+      trustedDeviceMaxAgeSeconds: 7_776_000,
+    }),
+  });
+  const route = findRoute(identityRoutes(service), "POST", "/api/v1/auth/login");
+  const result = await route.handler(
+    { ...ctx({ email: "person@example.com", password: "correct horse battery" }),
+      trustedDeviceToken: "old-cookie-token" },
+  );
+  assert.equal(result.status, 200);
+  // Forwarded verbatim for the server to set as the __Host-device cookie.
+  assert.equal(result.setTrustedDeviceToken, "fresh-device-token");
+  assert.equal(result.trustedDeviceMaxAgeSeconds, 7_776_000);
+  assert.equal(result.setSessionToken, "raw-token");
+  // Body is exactly the same three fields as without a trusted device;
+  // neither token ever appears in it.
+  assert.deepEqual(Object.keys(result.body as object).sort(), [
+    "accountId",
+    "emailVerified",
+    "expiresAt",
+  ]);
+  assert.ok(!JSON.stringify(result.body).includes("fresh-device-token"));
+  assert.ok(!JSON.stringify(result.body).includes("raw-token"));
+});
+
+test("login: no trusted device issued, none fabricated on result (7.1)", async () => {
+  const cases: Array<Record<string, unknown>> = [
+    {}, // core issued none
+    { trustedDeviceToken: 42, trustedDeviceMaxAgeSeconds: "7776000" },
+    { trustedDeviceToken: "", trustedDeviceMaxAgeSeconds: 0 },
+    { trustedDeviceToken: null, trustedDeviceMaxAgeSeconds: -5 },
+    { trustedDeviceToken: "fresh-device-token", trustedDeviceMaxAgeSeconds: Number.NaN },
+  ];
+  for (const extra of cases) {
+    const { service } = makeFakeService({
+      login: async () => ({
+        accountId: "acct-1",
+        emailVerified: false,
+        sessionToken: "raw-token",
+        expiresAt: "2027-01-01T00:00:00.000Z",
+        ...extra,
+      }),
+    });
+    const route = findRoute(identityRoutes(service), "POST", "/api/v1/auth/login");
+    const result = await route.handler(
+      ctx({ email: "person@example.com", password: "correct horse battery" }),
+    );
+    assert.equal(result.status, 200);
+    if (extra.trustedDeviceToken === "fresh-device-token") {
+      // A usable token is forwarded even if its Max-Age is unusable;
+      // the Max-Age itself is never invented.
+      assert.equal(result.setTrustedDeviceToken, "fresh-device-token");
+    } else {
+      assert.equal(
+        result.setTrustedDeviceToken,
+        undefined,
+        `${JSON.stringify(extra)} sets no trusted-device token`,
+      );
+      assert.ok(!("setTrustedDeviceToken" in result));
+    }
+    assert.equal(
+      result.trustedDeviceMaxAgeSeconds,
+      undefined,
+      `${JSON.stringify(extra)} sets no trusted-device Max-Age`,
+    );
+    assert.ok(!("trustedDeviceMaxAgeSeconds" in result));
+    assert.deepEqual(Object.keys(result.body as object).sort(), [
+      "accountId",
+      "emailVerified",
+      "expiresAt",
+    ]);
+  }
+});
+
+test("login: declared rate limit is the IP bucket only, counted (2.2)", () => {
+  const { service } = makeFakeService();
+  const route = findRoute(identityRoutes(service), "POST", "/api/v1/auth/login");
+  assert.deepEqual(route.rateLimit, {
+    onLimitStatus: 429,
+    buckets: [{ key: "ip", limit: 30, windowMs: 15 * 60_000 }],
+  });
+  assert.equal(
+    route.rateLimit.buckets.filter((bucket) => bucket.key === "email").length,
+    0,
+    "no email bucket: it would punish the mailbox owner, not the attacker",
+  );
+});

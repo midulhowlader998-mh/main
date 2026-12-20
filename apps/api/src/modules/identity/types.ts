@@ -7,26 +7,61 @@
  * - Secrets are only ever stored hashed (password, session token,
  *   recovery token, backup code). Plaintext never reaches the repository.
  * - Email verification is claimed only when a real mail provider delivered;
- *   otherwise the honest state is "not_configured" / "failed".
+ *   otherwise the honest state is "not_configured" / "failed". The one
+ *   exception is "accepted" (see DeliveryState): on enumeration-sensitive
+ *   endpoints the send outcome is withheld, never faked as "queued".
+ * - An unverified contact is a claim, not ownership (design 7.2): several
+ *   accounts may claim the same email/phone, a claim blocks nobody's
+ *   registration and proves nothing. Uniqueness applies only to the
+ *   primary email (the login identity), the handle, and verified contacts.
+ * - Single-use tokens are spent through atomic consume port methods only
+ *   (design 7.3); there is deliberately no update path that spends a token.
  */
 
-export type AccountStatus = "active" | "closed";
+export type AccountStatus = "pending_verification" | "active" | "closed";
 export type VerificationLevel = "none" | "contact" | "document" | "enhanced";
 export type ContactKind = "email" | "phone";
-export type DeliveryState = "queued" | "not_configured" | "failed";
+/**
+ * Mail delivery outcome as reported to the requester.
+ * - "queued": a real mailer accepted the mail (register path only, where
+ *   a genuine send is attempted for fresh and duplicate contacts alike).
+ * - "failed": a real mailer was attempted and threw (register path only).
+ * - "not_configured": no mail provider is configured; nothing was sent.
+ *   Honest and existence-neutral, so it is safe on every endpoint.
+ * - "accepted": the request was accepted, but the send outcome is not
+ *   disclosed. Used by resend-verification and recovery, where reporting
+ *   "queued" for an unknown email but "failed" for a known one (when the
+ *   mailer throws) would leak whether the account exists. "accepted"
+ *   claims neither that mail was sent nor that it was queued. Since the
+ *   security return cycle (design 7.4) the mail itself is also sent
+ *   outside the request, from a job queue, so the answer's timing cannot
+ *   reveal whether the account exists either.
+ */
+export type DeliveryState = "queued" | "not_configured" | "failed" | "accepted";
 
 export interface Account {
   id: string;
-  email: string; // normalized, unique
-  phone: string | undefined; // normalized E.164, unique when present
+  email: string; // normalized, unique: the login identity
+  /**
+   * Normalized E.164 when given at registration. NOT unique while
+   * unverified: it is a claim like any unverified contact (design 7.2),
+   * so several accounts may carry the same value until one verifies it.
+   */
+  phone: string | undefined;
   handle: string; // normalized, unique
   passwordHash: string;
   status: AccountStatus;
   emailVerified: boolean;
   verificationLevel: VerificationLevel;
   dateOfBirth: string; // ISO date, private field
+  /** Version of the terms accepted at registration (design 2.4). */
+  termsVersion: string;
   failedLoginAttempts: number;
-  lockedUntil: string | undefined; // ISO timestamp
+  lockedUntil: string | undefined; // ISO timestamp, never sent to clients
+  /** Consecutive lockouts since the last success; drives escalation. */
+  lockoutLevel: number;
+  /** Last counted failed login; failures older than the window expire. */
+  lastFailedLoginAt: string | undefined;
   createdAt: string;
   updatedAt: string;
   closedAt: string | undefined;
@@ -67,9 +102,32 @@ export interface ContactChannel {
   id: string;
   accountId: string;
   kind: ContactKind;
-  value: string; // normalized, unique across all accounts
+  /**
+   * Normalized value. Unique across accounts ONLY when `verified` is true.
+   * An unverified row is a claim: many accounts may claim the same
+   * (kind, value), the claim blocks no registration and is never used
+   * for recovery, security alerts or login (design 7.2).
+   */
+  value: string;
   verified: boolean;
   createdAt: string;
+  /** Unverified claims expire; undefined once verified. */
+  claimExpiresAt: string | undefined;
+  /**
+   * Internal only: set when someone else verified this value, so this
+   * claim can never become ownership. Never shown to the claimant and
+   * the row is not deleted early — otherwise the claimant could watch
+   * their claim to learn when the real owner verified (design 7.2).
+   */
+  claimInvalidatedAt: string | undefined;
+}
+
+/** The only contact shape that leaves the service: exactly four fields. */
+export interface ContactView {
+  id: string;
+  kind: ContactKind;
+  value: string;
+  verified: boolean;
 }
 
 export interface Session {
@@ -82,13 +140,78 @@ export interface Session {
   revokedAt: string | undefined;
 }
 
+/**
+ * Trusted-device record (login design 7.1): issued on every successful
+ * login, presented on later logins so a lock tripped by someone else
+ * does not keep the owner out of their own device. The token alone is
+ * never a login — the password is still required; a live record only
+ * stops the lock from refusing a correct password. Only the SHA-256
+ * hash is stored. Claimed — atomically revoked — on the login that
+ * presents it after the password is proven (login design 8.2), so a
+ * presented token works exactly once even under concurrent
+ * presentation; capped per account (oldest live record revoked
+ * first), and all revoked on password recovery and account closure.
+ */
+export interface TrustedDevice {
+  id: string;
+  accountId: string;
+  tokenHash: string; // sha256 of the opaque token; token itself never stored
+  deviceLabel: string; // sanitized, same rule as Session.deviceLabel
+  createdAt: string;
+  expiresAt: string;
+  revokedAt: string | undefined;
+}
+
+/**
+ * Token delivery state (design 7.4). A token is born a "candidate": its
+ * hash is stored, the mail is attempted, and only when the mailer accepts
+ * is it promoted to "delivered", which atomically kills the previously
+ * delivered token. If sending fails or no provider exists the candidate
+ * is cancelled and the previously delivered token stays alive, so a
+ * broken provider can never destroy a working link. A candidate is still
+ * consumable (the owner may click before promotion lands); promotion
+ * never revives a spent token.
+ */
+export type TokenDeliveryState = "candidate" | "delivered";
+
 export interface RecoveryToken {
   id: string;
   accountId: string;
   tokenHash: string;
+  state: TokenDeliveryState;
   createdAt: string;
   expiresAt: string;
   usedAt: string | undefined;
+  /** Set when a newer delivered token replaces it, a candidate send
+   *  fails, or a reset completes: one delivered token per account. */
+  invalidatedAt: string | undefined;
+}
+
+/**
+ * Email verification token record (design 2.3). Only the SHA-256 hash of
+ * the token is stored; the plaintext token exists solely in the mail sent
+ * to the account owner. Single-use (`usedAt`), expiring (`expiresAt`),
+ * candidate until the mailer accepts, then delivered and superseding the
+ * previous token (`supersededAt`) — one delivered token per account.
+ */
+export interface EmailVerification {
+  id: string;
+  accountId: string;
+  email: string; // normalized
+  tokenHash: string; // sha256 hex; token itself never stored
+  state: TokenDeliveryState;
+  createdAt: string;
+  expiresAt: string;
+  usedAt: string | undefined;
+  supersededAt: string | undefined;
+}
+
+/** Everything registration writes, stored all-or-nothing (design 2.9). */
+export interface RegistrationBundle {
+  account: Account;
+  profile: Profile;
+  contacts: ContactChannel[];
+  emailVerification: EmailVerification;
 }
 
 export interface BackupCode {
@@ -108,38 +231,198 @@ export interface VerificationRequest {
   createdAt: string;
 }
 
+/** Lockout policy the repository needs for the atomic failure count. */
+export interface LoginFailurePolicy {
+  maxFailedLogins: number;
+  lockoutMs: number;
+  maxLockoutMs: number;
+  failedLoginWindowMs: number;
+}
+
+export interface LoginFailureOutcome {
+  /** True when the account is locked after this attempt (or already was). */
+  locked: boolean;
+}
+
 /**
  * Repository port. The production adapter is PostgreSQL (architecture doc 03);
  * the in-memory adapter in this module is for tests and local development.
- * Implementations must enforce the uniqueness noted on each field in the
- * database as well, so concurrent writes cannot create duplicates.
+ *
+ * Atomicity contract (design 7.2-7.5) — a PostgreSQL adapter MUST honour
+ * it with conditional single-statement updates / partial unique indexes,
+ * never read-then-write:
+ * - Uniqueness: primary email and handle unique; contacts unique on
+ *   (kind, value) WHERE verified only; unverified claims unconstrained
+ *   (an own-claim unique on (account_id, kind, value) is fine).
+ * - consume*: one UPDATE ... SET used_at = $now WHERE token_hash = $hash
+ *   AND used_at IS NULL AND superseded_at/invalidated_at IS NULL AND
+ *   expires_at > $now RETURNING *; the returned row count decides the
+ *   single winner. Backup codes likewise on (account_id, code_hash).
+ * - Candidate insert + cancelling the previous candidate, and promotion
+ *   + killing the previous delivered token, each in one transaction
+ *   (row lock on the account's token set or equivalent), so concurrent
+ *   resend/recovery can never leave two delivered tokens.
+ * - recordFailedLogin: one UPDATE computing the new count/lock from the
+ *   stored row (CASE on locked_until and the failure window), so
+ *   concurrent failures cannot lose counts or extend a running lock.
+ * - insertTrustedDevice: insert + revoking the oldest live records
+ *   beyond the per-account cap in one transaction (row lock on the
+ *   account's trusted-device set or equivalent), so concurrent logins
+ *   can never leave more live records than the cap. Revokes are
+ *   conditional updates (only where revoked_at IS NULL).
+ * - revokeTrustedDevice is the trusted-device claim (login design
+ *   8.2): one conditional UPDATE ... SET revoked_at = $now WHERE
+ *   id = $id AND revoked_at IS NULL RETURNING id; the boolean says
+ *   whether this call revoked a live record. However many concurrent
+ *   logins present the same token, exactly one claim returns true,
+ *   and only that attempt is trusted. Already-revoked and unknown
+ *   ids return false, never an error, and an existing revoked_at is
+ *   never rewritten.
  */
 export interface IdentityRepository {
+  /**
+   * Atomic registration write: account, profile, contacts and the email
+   * verification record land together or not at all. Registration is
+   * blocked only by an existing primary email or an existing VERIFIED
+   * contact with the same (kind, value) — unverified claims of other
+   * accounts never block it (design 7.2). A block throws IdentityError
+   * IDENTITY_DUPLICATE and a taken handle HANDLE_TAKEN; both are
+   * internal signals the service converts (duplicate) or passes through
+   * (public handle) — IDENTITY_DUPLICATE never reaches the requester.
+   */
+  insertRegistration(bundle: RegistrationBundle): Promise<void>;
   insertAccount(account: Account): Promise<void>;
   updateAccount(account: Account): Promise<void>;
   findAccountById(id: string): Promise<Account | undefined>;
   findAccountByEmail(email: string): Promise<Account | undefined>;
-  findAccountByPhone(phone: string): Promise<Account | undefined>;
   findAccountByHandle(handle: string): Promise<Account | undefined>;
+  /**
+   * Atomically set emailVerified, move pending_verification -> active
+   * and raise verificationLevel none -> contact (never lowering it).
+   */
+  markEmailVerified(accountId: string, nowIso: string): Promise<void>;
+  /** Atomically replace the password hash (recovery reset). */
+  updatePasswordHash(accountId: string, passwordHash: string, nowIso: string): Promise<void>;
+  /**
+   * Atomically count one failed login (design 7.5): no count and no
+   * lock extension while a lock is running; failures older than the
+   * window stop counting; reaching the limit locks for lockoutMs
+   * doubled per consecutive lockout, capped at maxLockoutMs, and resets
+   * the count. Exactly one concurrent attempt can trip the lock.
+   */
+  recordFailedLogin(
+    accountId: string,
+    nowIso: string,
+    policy: LoginFailurePolicy,
+  ): Promise<LoginFailureOutcome>;
+  /** Clear failure count, lockout level and lock (success / recovery). */
+  clearLoginFailures(accountId: string, nowIso: string): Promise<void>;
 
   upsertProfile(profile: Profile): Promise<void>;
   findProfile(accountId: string): Promise<Profile | undefined>;
 
-  insertContact(contact: ContactChannel): Promise<void>;
-  findContact(kind: ContactKind, value: string): Promise<ContactChannel | undefined>;
+  /**
+   * Store a contact claim. If the same account already has a row for
+   * (kind, value) that row is returned unchanged instead of duplicating
+   * it. Throws IDENTITY_DUPLICATE only when storing a VERIFIED contact
+   * whose (kind, value) another account has already verified.
+   */
+  insertContact(contact: ContactChannel): Promise<ContactChannel>;
+  updateContact(contact: ContactChannel): Promise<void>;
+  /** The verified owner of a value, if any. Claims are invisible here. */
+  findVerifiedContact(kind: ContactKind, value: string): Promise<ContactChannel | undefined>;
+  /** Every row for a value: verified owner plus all unverified claims. */
+  listContactsByValue(kind: ContactKind, value: string): Promise<ContactChannel[]>;
   listContacts(accountId: string): Promise<ContactChannel[]>;
+  /**
+   * Mark every other account's unverified claim on (kind, value) as
+   * internally invalidated after `keepAccountId` verified it. Rows stay
+   * until claim expiry; claimants see no change (design 7.2).
+   */
+  invalidateOtherContactClaims(
+    kind: ContactKind,
+    value: string,
+    keepAccountId: string,
+    nowIso: string,
+  ): Promise<void>;
 
   insertSession(session: Session): Promise<void>;
   updateSession(session: Session): Promise<void>;
   findSessionByTokenHash(tokenHash: string): Promise<Session | undefined>;
   listSessions(accountId: string): Promise<Session[]>;
 
-  insertRecoveryToken(token: RecoveryToken): Promise<void>;
-  updateRecoveryToken(token: RecoveryToken): Promise<void>;
+  /**
+   * Store a trusted device (login design 7.1), atomically revoking the
+   * account's oldest live records (not revoked, unexpired at nowIso)
+   * beyond `maxLivePerAccount`, so the live count never exceeds the
+   * cap however many logins race. The newly inserted record is the
+   * newest and is never the one pruned.
+   */
+  insertTrustedDevice(
+    device: TrustedDevice,
+    nowIso: string,
+    maxLivePerAccount: number,
+  ): Promise<void>;
+  findTrustedDeviceByTokenHash(tokenHash: string): Promise<TrustedDevice | undefined>;
+  /**
+   * Atomically claim one trusted device (login design 8.2): revoke it
+   * in the same step that checks it is still live, and return true
+   * only if this call did the revoking. Concurrent claims of the same
+   * record yield exactly one true; already-revoked or unknown ids
+   * return false and change nothing.
+   */
+  revokeTrustedDevice(id: string, nowIso: string): Promise<boolean>;
+  /** Revoke every live trusted device of the account (recovery / closure). */
+  revokeAllTrustedDevices(accountId: string, nowIso: string): Promise<void>;
+  listTrustedDevices(accountId: string): Promise<TrustedDevice[]>;
+
+  /**
+   * Store a candidate recovery token, atomically cancelling the
+   * account's previous unconsumed candidate. The delivered token, if
+   * any, stays alive until promotion (design 7.4).
+   */
+  insertRecoveryTokenCandidate(token: RecoveryToken, nowIso: string): Promise<void>;
   findRecoveryTokenByHash(tokenHash: string): Promise<RecoveryToken | undefined>;
+  /**
+   * Atomic single-use spend (design 7.3): if the token is live
+   * (candidate or delivered, unused, not invalidated, unexpired) mark
+   * it used in the same step and return it; otherwise return undefined.
+   * However many requests race, exactly one gets the record.
+   */
+  consumeRecoveryToken(tokenHash: string, nowIso: string): Promise<RecoveryToken | undefined>;
+  /**
+   * Promote a candidate to delivered after the mailer accepted it,
+   * atomically invalidating every other unused token of the account.
+   * Returns false (and revives nothing) if the candidate was already
+   * spent or cancelled.
+   */
+  promoteRecoveryToken(id: string, nowIso: string): Promise<boolean>;
+  /** Cancel a candidate whose mail could not be sent; delivered stays. */
+  cancelRecoveryTokenCandidate(id: string, nowIso: string): Promise<void>;
+  /** Invalidate every unused recovery token of the account. */
+  invalidateRecoveryTokens(accountId: string, nowIso: string): Promise<void>;
+
+  /** Candidate counterpart of insertRecoveryTokenCandidate. */
+  insertEmailVerificationCandidate(record: EmailVerification, nowIso: string): Promise<void>;
+  findEmailVerificationByHash(tokenHash: string): Promise<EmailVerification | undefined>;
+  /** Atomic single-use spend; see consumeRecoveryToken. */
+  consumeEmailVerification(
+    tokenHash: string,
+    nowIso: string,
+  ): Promise<EmailVerification | undefined>;
+  /** Promote after mailer acceptance; see promoteRecoveryToken. */
+  promoteEmailVerification(id: string, nowIso: string): Promise<boolean>;
+  /** Cancel a candidate whose mail could not be sent; delivered stays. */
+  cancelEmailVerificationCandidate(id: string, nowIso: string): Promise<void>;
+  /** Supersede every unused verification token of the account. */
+  supersedeEmailVerifications(accountId: string, nowIso: string): Promise<void>;
 
   replaceBackupCodes(accountId: string, codes: BackupCode[]): Promise<void>;
-  updateBackupCode(code: BackupCode): Promise<void>;
+  /**
+   * Atomic single-use spend of a backup code: true for exactly one
+   * caller, false for everyone else (design 7.3).
+   */
+  consumeBackupCode(accountId: string, codeHash: string, nowIso: string): Promise<boolean>;
   listBackupCodes(accountId: string): Promise<BackupCode[]>;
 
   insertVerificationRequest(request: VerificationRequest): Promise<void>;
@@ -150,6 +433,46 @@ export interface IdentityRepository {
 export interface IdentityMailer {
   sendVerificationEmail(email: string, token: string): Promise<void>;
   sendRecoveryEmail(email: string, token: string): Promise<void>;
+  /**
+   * "An account already exists for this email; sign in instead." Sent to
+   * the existing account owner's mailbox when a duplicate registration is
+   * attempted, so the fact reaches the owner, never the requester
+   * (design 2.5). Required, so duplicate and fresh registrations can
+   * report the same honest delivery state.
+   */
+  sendExistingAccountEmail(email: string): Promise<void>;
+}
+
+/**
+ * A unit of deferred mail work (design 7.4): only the intent (kind +
+ * normalized email) is queued, never a token — the token is created
+ * inside the job, so the queue holds no secret and the request that
+ * enqueued it does the same work for known and unknown emails alike.
+ */
+export type IdentityMailJobKind = "resend_verification" | "recovery";
+export interface IdentityMailJob {
+  kind: IdentityMailJobKind;
+  email: string; // normalized
+}
+
+/**
+ * Mail job queue port. The durable queue and its worker are the
+ * coordinator's wiring; this module ships an in-memory queue for tests
+ * and local runs (pending jobs are lost if the process stops, which the
+ * "accepted" answer never claims otherwise about).
+ */
+export interface IdentityMailQueue {
+  /**
+   * Queue a job. A pending job with the same kind and email merges into
+   * one, so repeated requests cannot flood a mailbox.
+   */
+  enqueue(job: IdentityMailJob): Promise<void>;
+  /**
+   * Run pending jobs through `handler`, each at most once, and return
+   * how many ran. The coordinator's worker drives this (or calls the
+   * service's job processor directly); tests drain explicitly.
+   */
+  drain(handler: (job: IdentityMailJob) => Promise<void>): Promise<number>;
 }
 
 /**
@@ -161,27 +484,124 @@ export interface ClosureBlockerPort {
 }
 
 export interface IdentityConfig {
+  /** Session lifetime when the user asked to be remembered (login design 2.3). */
   sessionTtlMs: number;
+  /**
+   * Session lifetime when the user did not ask to be remembered
+   * (login design 2.3): deliberately short, so a shared device does
+   * not stay signed in for the full remembered lifetime.
+   */
+  shortSessionTtlMs: number;
   recoveryTtlMs: number;
+  /** Email verification token lifetime (design 2.3). */
+  verificationTtlMs: number;
+  /** Unverified contact claim lifetime (design 7.2). */
+  contactClaimTtlMs: number;
   maxFailedLogins: number;
   lockoutMs: number;
+  /**
+   * Escalating lockouts never exceed this (design 7.5). Kept short
+   * (login design 7.1): a trusted device bypasses the lock entirely,
+   * so this cap is the worst wait left for the owner on a brand-new
+   * device while someone else keeps tripping the lock — small enough
+   * to bound that harm, large enough that online guessing at the cap
+   * stays throttled to maxFailedLogins tries per cap window.
+   */
+  maxLockoutMs: number;
+  /** Failed logins older than this stop counting toward a lock. */
+  failedLoginWindowMs: number;
+  /**
+   * Trusted-device token lifetime (login design 7.1). Rotated on every
+   * successful login that presents it, so an actively used device
+   * stays trusted while an abandoned one stops bypassing the lock.
+   */
+  trustedDeviceTtlMs: number;
+  /**
+   * Live trusted-device records kept per account (login design 7.1);
+   * issuing beyond this revokes the oldest live record first.
+   */
+  maxTrustedDevicesPerAccount: number;
+  /**
+   * Server-side terms versions (design 7.6 P2-2): the version clients
+   * are currently shown, and every version the server accepts consent
+   * for (current plus still-acceptable previous ones). A registration
+   * naming any other version is refused — consent records must name
+   * terms the server actually issued.
+   */
+  currentTermsVersion: string;
+  acceptedTermsVersions: readonly string[];
   minAge: number;
   maxAge: number;
 }
 
 export const DEFAULT_IDENTITY_CONFIG: IdentityConfig = {
   sessionTtlMs: 30 * 24 * 60 * 60 * 1000,
+  shortSessionTtlMs: 12 * 60 * 60 * 1000,
   recoveryTtlMs: 60 * 60 * 1000,
+  verificationTtlMs: 24 * 60 * 60 * 1000,
+  contactClaimTtlMs: 30 * 24 * 60 * 60 * 1000,
   maxFailedLogins: 5,
   lockoutMs: 15 * 60 * 1000,
+  // 15 -> 30 -> 60 -> 120 minutes, then capped (login design 7.1).
+  maxLockoutMs: 2 * 60 * 60 * 1000,
+  failedLoginWindowMs: 60 * 60 * 1000,
+  trustedDeviceTtlMs: 30 * 24 * 60 * 60 * 1000,
+  maxTrustedDevicesPerAccount: 10,
+  // Matches the version the web registration screen sends ("v1" in
+  // apps/web/src/register.js); bump both together when terms change.
+  currentTermsVersion: "v1",
+  acceptedTermsVersions: ["v1"],
   minAge: 18,
   maxAge: 60,
 };
+
+/** Outcome of one login attempt, as reported to the audit hook (login design 2.5). */
+export type LoginEventOutcome =
+  | "success"
+  | "invalid_credentials"
+  | "locked"
+  | "closed";
+
+/**
+ * One login attempt for the audit hook (login design 2.5). Carries no
+ * password, no session token and no email: only the outcome, the
+ * account id when the attempt could be attributed to an account, and
+ * the sanitized device label. `accountId` is absent (not undefined)
+ * when no account is known, e.g. an unknown or malformed email.
+ */
+export interface LoginEvent {
+  outcome: LoginEventOutcome;
+  accountId?: string;
+  deviceLabel: string;
+}
 
 export interface IdentityDeps {
   repo: IdentityRepository;
   config?: Partial<IdentityConfig>;
   mailer?: IdentityMailer;
+  /**
+   * Optional audit hook (login design 2.5): called once per login
+   * attempt with its outcome. May be async; it is awaited, but a
+   * failure never changes the login answer — it surfaces through
+   * onLoginEventError instead. Absent hook: behaviour unchanged.
+   * The hook existing is not itself an audit record; durable audit
+   * storage is the coordinator's wiring.
+   */
+  onLoginEvent?: (event: LoginEvent) => void | Promise<void>;
+  /**
+   * Internal observation path for onLoginEvent failures, mirroring
+   * onMailJobError: the login answer is already decided, so the
+   * failure surfaces here (logs / monitoring), never in the response.
+   */
+  onLoginEventError?: (error: unknown, event: LoginEvent) => void;
+  /** Deferred resend/recovery mail queue; in-memory when not injected. */
+  mailQueue?: IdentityMailQueue;
+  /**
+   * Internal observation path for queue/mail-job failures. The requester
+   * always gets the same acceptance, so failures surface here (logs /
+   * monitoring wired by the coordinator), never in the response.
+   */
+  onMailJobError?: (error: unknown, job: IdentityMailJob) => void;
   closureBlockers?: ClosureBlockerPort;
   now?: () => Date;
   newId?: () => string;

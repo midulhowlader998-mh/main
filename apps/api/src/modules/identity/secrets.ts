@@ -4,17 +4,38 @@ import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
  * Secret handling with Node builtins only.
  * Passwords: scrypt with per-password salt, parameters encoded in the hash
  * string so they can be raised later without invalidating old hashes.
- * Tokens and backup codes: high-entropy random, stored only as sha256.
+ * Tokens (session, recovery, verification, trusted device) and backup
+ * codes: high-entropy random, stored only as sha256.
  */
 
-const SCRYPT_N = 16384;
-const SCRYPT_R = 8;
-const SCRYPT_P = 1;
+// Raised work factor for new hashes (design 2.2): N=2^15, r=8, p=3 is one
+// of the OWASP-recommended scrypt configurations. Old hashes keep verifying
+// at the parameters encoded in their own string. maxmem is set explicitly
+// because Node's 32 MiB default is below what these parameters need.
+export const PRODUCTION_SCRYPT_PARAMS = Object.freeze({ n: 32768, r: 8, p: 3 });
+
+// Test-only fast parameters (96x less work). Hundreds of tests register and
+// log in users; at production cost the suite's wall-clock is mostly scrypt.
+// These engage ONLY when NODE_ENV=test AND MAIN_TEST_FAST_HASH=1 are both
+// set (tools/test-setup.mjs, loaded by the root "test" script). Either one
+// alone does nothing, and production never sees both, so a stray env var in
+// production cannot weaken real hashes. `npm run test:full` and the CI
+// hashing-full-cost job run without the setup file, at production cost.
+// verifyPassword's parameter bounds (n >= 1024) already accept these, and
+// the parameters are encoded in every hash string, so a fast test hash can
+// never be mistaken for a production one.
+const TEST_SCRYPT_PARAMS = Object.freeze({ n: 1024, r: 8, p: 1 });
+const fastHashForTests =
+  process.env.NODE_ENV === "test" && process.env.MAIN_TEST_FAST_HASH === "1";
+export const SCRYPT_PARAMS = fastHashForTests
+  ? TEST_SCRYPT_PARAMS
+  : PRODUCTION_SCRYPT_PARAMS;
 const KEY_LENGTH = 64;
 
 function scryptAsync(password: string, salt: Buffer, n: number, r: number, p: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    scrypt(password, salt, KEY_LENGTH, { N: n, r, p }, (err, derived) => {
+    const maxmem = Math.min(512 * 1024 * 1024, 128 * n * r * p + 32 * 1024 * 1024);
+    scrypt(password, salt, KEY_LENGTH, { N: n, r, p, maxmem }, (err, derived) => {
       if (err) reject(err);
       else resolve(derived);
     });
@@ -23,12 +44,13 @@ function scryptAsync(password: string, salt: Buffer, n: number, r: number, p: nu
 
 export async function hashPassword(password: string): Promise<string> {
   const salt = randomBytes(16);
-  const derived = await scryptAsync(password, salt, SCRYPT_N, SCRYPT_R, SCRYPT_P);
+  const { n, r, p } = SCRYPT_PARAMS;
+  const derived = await scryptAsync(password, salt, n, r, p);
   return [
     "scrypt",
-    String(SCRYPT_N),
-    String(SCRYPT_R),
-    String(SCRYPT_P),
+    String(n),
+    String(r),
+    String(p),
     salt.toString("base64"),
     derived.toString("base64"),
   ].join("$");
@@ -50,9 +72,14 @@ export async function verifyPassword(password: string, stored: string): Promise<
   return timingSafeEqual(derived, expected);
 }
 
-/** A valid-format hash used to equalize login timing for unknown emails. */
+/**
+ * A valid-format hash used to equalize login timing for unknown emails.
+ * Built from the effective parameters so the dummy verify costs the same
+ * as a real one in both production and fast-test mode.
+ */
 export const DUMMY_PASSWORD_HASH =
-  "scrypt$16384$8$1$AAAAAAAAAAAAAAAAAAAAAA==$" +
+  `scrypt$${SCRYPT_PARAMS.n}$${SCRYPT_PARAMS.r}$${SCRYPT_PARAMS.p}$` +
+  "AAAAAAAAAAAAAAAAAAAAAA==$" +
   "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
 
 export function newOpaqueToken(): string {
@@ -61,6 +88,14 @@ export function newOpaqueToken(): string {
 
 export function hashToken(token: string): string {
   return createHash("sha256").update(token, "utf8").digest("hex");
+}
+
+/** Constant-time comparison of two hex token hashes (design 2.3). */
+export function tokenHashEquals(a: string, b: string): boolean {
+  const left = Buffer.from(a, "utf8");
+  const right = Buffer.from(b, "utf8");
+  if (left.length !== right.length) return false;
+  return timingSafeEqual(left, right);
 }
 
 const BACKUP_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // no look-alikes

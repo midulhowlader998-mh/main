@@ -1,0 +1,1 @@
+{"description": "Identity module (registration, email verification, login sessions, recovery, profiles). Zero runtime dependencies; tests use the Node built-in runner with type stripping.", "name": "@main/api-identity", "private": true, "scripts": {"test": "node --test identity.test.ts routes.test.ts validation.test.ts postgres-repository.test.ts"}, "type": "module"}

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { IdentityError } from "./errors.ts";
+import { InMemoryIdentityMailQueue } from "./memory-repository.ts";
 import {
   DUMMY_PASSWORD_HASH,
   hashPassword,
@@ -7,6 +8,7 @@ import {
   newBackupCode,
   newOpaqueToken,
   normalizeBackupCode,
+  tokenHashEquals,
   verifyPassword,
 } from "./secrets.ts";
 import {
@@ -14,20 +16,30 @@ import {
   type Account,
   type ContactChannel,
   type ContactKind,
+  type ContactView,
   type DeliveryState,
+  type EmailVerification,
   type IdentityConfig,
   type IdentityDeps,
+  type IdentityMailJob,
+  type LoginEvent,
+  type IdentityMailQueue,
   type PrivateProfile,
   type PublicProfile,
+  type RecoveryToken,
   type Session,
+  type TrustedDevice,
   type VerificationLevel,
 } from "./types.ts";
 import {
+  PASSWORD_MAX_LENGTH,
   assertAgeEligible,
   normalizeEmail,
   normalizeHandle,
   normalizePhone,
   requireString,
+  requireTermsAccepted,
+  validateAvatarUrl,
   validatePassword,
 } from "./validation.ts";
 
@@ -39,22 +51,90 @@ export interface RegisterInput {
   password: unknown;
   dateOfBirth: unknown;
   locale?: unknown;
+  /** Explicit terms consent; registration is refused without it. */
+  termsAccepted?: unknown;
+  /** Version of the terms accepted; must be one the server accepts. */
+  termsVersion?: unknown;
 }
 
+/**
+ * Acceptance shape returned for BOTH a fresh registration and a duplicate
+ * email/phone (design 2.5): identical fields either way, no accountId and
+ * no handle, so the response cannot reveal whether the contact already
+ * has an account. The delivery state stays honest in both cases.
+ */
 export interface RegisterResult {
-  accountId: string;
-  handle: string;
+  accepted: true;
   emailVerified: false;
   /** Honest delivery state; "queued" only when a real mailer accepted it. */
   verificationDelivery: DeliveryState;
 }
 
+/**
+ * Resend answers with the same acceptance shape, account or not. Unlike
+ * register, its verificationDelivery is only ever "accepted" (mailer
+ * configured; the send happens later, from the job queue, and its
+ * outcome is withheld) or "not_configured" — reporting the real outcome
+ * or making the request wait for the mailer would leak whether the
+ * account exists (design 7.4).
+ */
+export type ResendVerificationResult = RegisterResult;
+
+export interface VerifyEmailResult {
+  verified: true;
+}
+
+export interface LoginOptions {
+  /**
+   * Remember-me choice (login design 2.3): only the boolean `true`
+   * earns the long sessionTtlMs; every other value (absent, string,
+   * number) means the short shortSessionTtlMs. Never an error.
+   */
+  rememberMe?: unknown;
+  /**
+   * Trusted-device token presented with the attempt (login design
+   * 7.1), e.g. from the device cookie. Only a live record belonging
+   * to this same account has any effect — the lock then does not
+   * refuse a correct password. The record is claimed atomically
+   * after the password is proven (design 8.2), so the same token
+   * presented concurrently is trusted exactly once; a wrong
+   * password claims nothing. Another account's, expired, revoked
+   * or garbage values earn nothing, are never touched, and reveal
+   * nothing: the answer keeps exactly the same shape either way.
+   * Never an error, and never a login by itself — the password is
+   * still required.
+   */
+  trustedDeviceToken?: unknown;
+}
+
 export interface LoginResult {
   accountId: string;
+  /** Explicit so pending-verification accounts are never shown as verified. */
+  emailVerified: boolean;
   sessionId: string;
   /** Opaque session token, returned once. Only its hash is stored. */
   sessionToken: string;
   expiresAt: string;
+  /**
+   * Cookie Max-Age matching expiresAt (login design 2.3): the route
+   * passes this through as sessionCookieMaxAgeSeconds so the stored
+   * session and the cookie always state the same lifetime.
+   */
+  sessionCookieMaxAgeSeconds: number;
+  /**
+   * Fresh trusted-device token (login design 7.1), issued on every
+   * successful login and returned once; only its hash is stored. The
+   * server layer sets it as the device cookie. Presenting it on a
+   * later login claims it (design 8.2): the presented record is
+   * atomically revoked exactly once and this new one replaces it.
+   */
+  trustedDeviceToken: string;
+  /**
+   * Cookie Max-Age matching the trusted-device record's expiry
+   * (trustedDeviceTtlMs), so the stored record and the cookie always
+   * state the same lifetime.
+   */
+  trustedDeviceMaxAgeSeconds: number;
 }
 
 export interface SessionView {
@@ -74,6 +154,10 @@ export class IdentityService {
   private readonly repo: IdentityDeps["repo"];
   private readonly config: IdentityConfig;
   private readonly mailer: IdentityDeps["mailer"];
+  private readonly mailQueue: IdentityMailQueue;
+  private readonly onMailJobError: IdentityDeps["onMailJobError"];
+  private readonly onLoginEvent: IdentityDeps["onLoginEvent"];
+  private readonly onLoginEventError: IdentityDeps["onLoginEventError"];
   private readonly closureBlockers: IdentityDeps["closureBlockers"];
   private readonly now: () => Date;
   private readonly newId: () => string;
@@ -82,6 +166,12 @@ export class IdentityService {
     this.repo = deps.repo;
     this.config = { ...DEFAULT_IDENTITY_CONFIG, ...deps.config };
     this.mailer = deps.mailer;
+    // In-process queue unless the coordinator injects the durable one.
+    // Either way nothing sends until a worker drains it (design 7.4).
+    this.mailQueue = deps.mailQueue ?? new InMemoryIdentityMailQueue();
+    this.onMailJobError = deps.onMailJobError;
+    this.onLoginEvent = deps.onLoginEvent;
+    this.onLoginEventError = deps.onLoginEventError;
     this.closureBlockers = deps.closureBlockers;
     this.now = deps.now ?? (() => new Date());
     this.newId = deps.newId ?? (() => randomUUID());
@@ -97,10 +187,130 @@ export class IdentityService {
     return account;
   }
 
+  /** Existence check for host wiring (e.g. before adding a tenant member). */
+  async hasAccount(accountId: string): Promise<boolean> {
+    if (typeof accountId !== "string" || accountId === "") return false;
+    const account = await this.repo.findAccountById(accountId);
+    return account !== undefined && account.status !== "closed";
+  }
+
   async checkHandleAvailable(rawHandle: unknown): Promise<{ handle: string; available: boolean }> {
     const handle = normalizeHandle(rawHandle); // throws HANDLE_RESERVED
     const existing = await this.repo.findAccountByHandle(handle);
     return { handle, available: existing === undefined };
+  }
+
+  /**
+   * Candidate verification token record (design 2.3, 7.4). Only the
+   * SHA-256 hash is stored; the plaintext token is returned once, for
+   * the mailer. It becomes the delivered token only when the mailer
+   * accepts the mail; until then the previous delivered token lives.
+   */
+  private newEmailVerification(
+    accountId: string,
+    email: string,
+    now: Date,
+  ): { record: EmailVerification; token: string } {
+    const token = newOpaqueToken();
+    return {
+      token,
+      record: {
+        id: this.newId(),
+        accountId,
+        email,
+        tokenHash: hashToken(token),
+        state: "candidate",
+        createdAt: this.iso(now),
+        expiresAt: this.iso(new Date(now.getTime() + this.config.verificationTtlMs)),
+        usedAt: undefined,
+        supersededAt: undefined,
+      },
+    };
+  }
+
+  private newRecoveryToken(
+    accountId: string,
+    now: Date,
+  ): { record: RecoveryToken; token: string } {
+    const token = newOpaqueToken();
+    return {
+      token,
+      record: {
+        id: this.newId(),
+        accountId,
+        tokenHash: hashToken(token),
+        state: "candidate",
+        createdAt: this.iso(now),
+        expiresAt: this.iso(new Date(now.getTime() + this.config.recoveryTtlMs)),
+        usedAt: undefined,
+        invalidatedAt: undefined,
+      },
+    };
+  }
+
+  private newContactClaim(
+    accountId: string,
+    kind: ContactKind,
+    value: string,
+    now: Date,
+  ): ContactChannel {
+    return {
+      id: this.newId(),
+      accountId,
+      kind,
+      value,
+      // A claim, not ownership: never used for recovery or alerts, and
+      // it blocks nobody else's registration (design 7.2).
+      verified: false,
+      createdAt: this.iso(now),
+      claimExpiresAt: this.iso(new Date(now.getTime() + this.config.contactClaimTtlMs)),
+      claimInvalidatedAt: undefined,
+    };
+  }
+
+  /**
+   * Honest delivery for the register path: queued only when a real mailer
+   * accepted the mail, failed when it threw. Safe there because a genuine
+   * send is attempted for fresh and duplicate contacts alike.
+   */
+  private async deliver(send: (() => Promise<void>) | undefined): Promise<DeliveryState> {
+    if (!send) return "not_configured";
+    try {
+      await send();
+      return "queued";
+    } catch {
+      return "failed";
+    }
+  }
+
+  /**
+   * Duplicate answer (design 2.5, 7.2): exactly the same acceptance shape
+   * as a fresh registration, no account created or changed, and no
+   * IDENTITY_DUPLICATE or field name ever reaches the requester. The
+   * "already registered" notice goes to the existing owner's mailbox,
+   * never to an address the requester supplied.
+   */
+  private async duplicateAcceptance(ownerEmail: string): Promise<RegisterResult> {
+    const verificationDelivery = await this.deliver(
+      this.mailer ? () => this.mailer!.sendExistingAccountEmail(ownerEmail) : undefined,
+    );
+    return { accepted: true, emailVerified: false, verificationDelivery };
+  }
+
+  /** The account a registration would collide with, if any (design 7.2). */
+  private async registrationBlocker(
+    email: string,
+    phone: string | undefined,
+  ): Promise<Account | undefined> {
+    const byEmail = await this.repo.findAccountByEmail(email);
+    if (byEmail) return byEmail;
+    const verifiedEmail = await this.repo.findVerifiedContact("email", email);
+    if (verifiedEmail) return this.repo.findAccountById(verifiedEmail.accountId);
+    if (phone !== undefined) {
+      const verifiedPhone = await this.repo.findVerifiedContact("phone", phone);
+      if (verifiedPhone) return this.repo.findAccountById(verifiedPhone.accountId);
+    }
+    return undefined;
   }
 
   async register(input: RegisterInput): Promise<RegisterResult> {
@@ -108,7 +318,16 @@ export class IdentityService {
     const phone = input.phone === undefined ? undefined : normalizePhone(input.phone);
     const handle = normalizeHandle(input.handle);
     const displayName = requireString(input.displayName, "displayName", 80);
-    const password = validatePassword(input.password);
+    const password = validatePassword(input.password, {
+      emailLocal: email.slice(0, email.indexOf("@")),
+      handle,
+    });
+    const termsVersion = requireTermsAccepted(input.termsAccepted, input.termsVersion);
+    // Consent must name terms the server actually issued (design 7.6):
+    // an unknown or retired version is refused before anything is stored.
+    if (!this.config.acceptedTermsVersions.includes(termsVersion)) {
+      throw new IdentityError("VALIDATION_ERROR", { field: "termsVersion" });
+    }
     const dateOfBirth = assertAgeEligible(
       input.dateOfBirth,
       this.now(),
@@ -117,13 +336,18 @@ export class IdentityService {
     );
     const locale = input.locale === "en" ? "en" : "bn";
 
-    // One person, one account: a verified contact cannot open a second one.
-    if (await this.repo.findAccountByEmail(email)) {
-      throw new IdentityError("IDENTITY_DUPLICATE", { field: "email" });
-    }
-    if (phone !== undefined && (await this.repo.findAccountByPhone(phone))) {
-      throw new IdentityError("IDENTITY_DUPLICATE", { field: "phone" });
-    }
+    // Hash before the duplicate checks so response timing does not reveal
+    // whether the contact already has an account (design 2.5).
+    const passwordHash = await hashPassword(password);
+
+    // One person, one account — but only a primary email or a VERIFIED
+    // contact blocks registration. Another account's unverified claim on
+    // this email or phone is not ownership and blocks nothing (7.2).
+    // A blocked registration gets the same acceptance as a fresh one;
+    // the handle is public identity, so HANDLE_TAKEN stays explicit,
+    // but only when no email/phone block exists.
+    const blocker = await this.registrationBlocker(email, phone);
+    if (blocker) return this.duplicateAcceptance(blocker.email);
     if (await this.repo.findAccountByHandle(handle)) {
       throw new IdentityError("HANDLE_TAKEN", { handle });
     }
@@ -134,114 +358,495 @@ export class IdentityService {
       email,
       phone,
       handle,
-      passwordHash: await hashPassword(password),
-      status: "active",
+      passwordHash,
+      // Born unverified; only a consumed verification token activates it.
+      status: "pending_verification",
       emailVerified: false,
       verificationLevel: "none",
       dateOfBirth,
+      termsVersion,
       failedLoginAttempts: 0,
       lockedUntil: undefined,
+      lockoutLevel: 0,
+      lastFailedLoginAt: undefined,
       createdAt: this.iso(now),
       updatedAt: this.iso(now),
       closedAt: undefined,
     };
-    await this.repo.insertAccount(account);
-    await this.repo.upsertProfile({
-      accountId: account.id,
-      displayName,
-      bio: "",
-      locale,
-      avatarUrl: null,
-      updatedAt: this.iso(now),
-    });
-    await this.repo.insertContact({
-      id: this.newId(),
-      accountId: account.id,
-      kind: "email",
-      value: email,
-      verified: false,
-      createdAt: this.iso(now),
-    });
+    const contacts: ContactChannel[] = [
+      this.newContactClaim(account.id, "email", email, now),
+    ];
     if (phone !== undefined) {
-      await this.repo.insertContact({
-        id: this.newId(),
-        accountId: account.id,
-        kind: "phone",
-        value: phone,
-        verified: false,
-        createdAt: this.iso(now),
+      contacts.push(this.newContactClaim(account.id, "phone", phone, now));
+    }
+    const verification = this.newEmailVerification(account.id, email, now);
+
+    try {
+      // Atomic: account, profile, contact claims and the candidate
+      // token-hash record land together or not at all (design 2.9).
+      await this.repo.insertRegistration({
+        account,
+        profile: {
+          accountId: account.id,
+          displayName,
+          bio: "",
+          locale,
+          avatarUrl: null,
+          updatedAt: this.iso(now),
+        },
+        contacts,
+        emailVerification: verification.record,
       });
+    } catch (err) {
+      // A concurrent registration won the race between the checks above
+      // and the insert. Whatever the internal duplicate was, the answer
+      // is the same acceptance; the internal error never reaches the
+      // requester (design 7.2).
+      if (err instanceof IdentityError && err.code === "IDENTITY_DUPLICATE") {
+        const existing = await this.registrationBlocker(email, phone);
+        return this.duplicateAcceptance(existing?.email ?? email);
+      }
+      throw err;
     }
 
-    // Honest state: without a configured mail provider nothing was sent,
-    // and the account is not blocked on a verification that cannot arrive
-    // (architecture doc 05).
-    let verificationDelivery: DeliveryState = "not_configured";
-    if (this.mailer) {
-      try {
-        await this.mailer.sendVerificationEmail(email, newOpaqueToken());
-        verificationDelivery = "queued";
-      } catch {
-        verificationDelivery = "failed";
-      }
+    // Register mail still goes inside the request (design 7.4): a real
+    // send is attempted for fresh and duplicate contacts alike, so the
+    // honest queued/failed/not_configured state leaks nothing. The
+    // token is a candidate until the mailer accepts; on failure or no
+    // provider it is cancelled and the account stays pending, with the
+    // resend path open — never fake success.
+    const verificationDelivery = await this.deliver(
+      this.mailer
+        ? () => this.mailer!.sendVerificationEmail(email, verification.token)
+        : undefined,
+    );
+    if (verificationDelivery === "queued") {
+      await this.repo.promoteEmailVerification(verification.record.id, this.iso(this.now()));
+    } else {
+      await this.repo.cancelEmailVerificationCandidate(
+        verification.record.id,
+        this.iso(this.now()),
+      );
     }
-    return { accountId: account.id, handle, emailVerified: false, verificationDelivery };
+    return { accepted: true, emailVerified: false, verificationDelivery };
   }
 
-  async login(emailRaw: unknown, passwordRaw: unknown, deviceLabel = "unknown"): Promise<LoginResult> {
+  /**
+   * Consume an email verification token (design 2.3-2.4, 7.3). The
+   * atomic consume is the gate: however many requests race with the
+   * same token, exactly one wins and activates the account. Every
+   * failure — unknown, expired, already used, superseded, closed
+   * account — is the same VERIFICATION_INVALID, so token state cannot
+   * be probed.
+   */
+  async verifyEmail(tokenRaw: unknown): Promise<VerifyEmailResult> {
+    if (typeof tokenRaw !== "string" || tokenRaw.length === 0) {
+      throw new IdentityError("VERIFICATION_INVALID");
+    }
+    const tokenHash = hashToken(tokenRaw);
+    const record = await this.repo.findEmailVerificationByHash(tokenHash);
+    if (!record || !tokenHashEquals(record.tokenHash, tokenHash)) {
+      throw new IdentityError("VERIFICATION_INVALID");
+    }
+    const before = await this.repo.findAccountById(record.accountId);
+    if (!before || before.email !== record.email) {
+      throw new IdentityError("VERIFICATION_INVALID");
+    }
+    const now = this.now();
+    const consumed = await this.repo.consumeEmailVerification(tokenHash, this.iso(now));
+    if (!consumed) throw new IdentityError("VERIFICATION_INVALID");
+    // The token is spent now, whatever follows. A closed account is not
+    // reactivated and still gets the same generic failure.
+    const account = await this.repo.findAccountById(record.accountId);
+    if (!account || account.status === "closed" || account.email !== record.email) {
+      throw new IdentityError("VERIFICATION_INVALID");
+    }
+    await this.repo.markEmailVerified(account.id, this.iso(now));
+    const contacts = await this.repo.listContacts(account.id);
+    const emailContact = contacts.find(
+      (c) => c.kind === "email" && c.value === record.email,
+    );
+    if (emailContact && !emailContact.verified) {
+      emailContact.verified = true;
+      emailContact.claimExpiresAt = undefined;
+      emailContact.claimInvalidatedAt = undefined;
+      await this.repo.updateContact(emailContact);
+    }
+    // Other accounts' claims on this email can never become ownership
+    // now; mark them internally, show the claimants nothing (7.2).
+    await this.repo.invalidateOtherContactClaims(
+      "email",
+      record.email,
+      account.id,
+      this.iso(now),
+    );
+    // No other verification token of this account stays live.
+    await this.repo.supersedeEmailVerifications(account.id, this.iso(now));
+    return { verified: true };
+  }
+
+  /**
+   * Queue a resend/recovery mail job and answer immediately (design
+   * 7.4). Known, unknown, verified and closed emails all take the same
+   * path — no account lookup, no token, no mailer call inside the
+   * request — so neither the answer's shape nor its timing reveals
+   * whether the account exists. Without a mailer nothing is queued and
+   * the honest "not_configured" is reported; any live token is left
+   * untouched. A queue failure still answers "accepted" (the failure
+   * itself would be an oracle) and surfaces via onMailJobError.
+   */
+  private async enqueueMailJob(
+    job: IdentityMailJob,
+  ): Promise<DeliveryState> {
+    if (!this.mailer) return "not_configured";
+    try {
+      await this.mailQueue.enqueue(job);
+    } catch (err) {
+      this.onMailJobError?.(err, job);
+    }
+    return "accepted";
+  }
+
+  async resendVerification(emailRaw: unknown): Promise<ResendVerificationResult> {
     const email = normalizeEmail(emailRaw);
+    const verificationDelivery = await this.enqueueMailJob({
+      kind: "resend_verification",
+      email,
+    });
+    return { accepted: true, emailVerified: false, verificationDelivery };
+  }
+
+  /**
+   * Always reports acceptance so the endpoint cannot enumerate accounts,
+   * in shape or in timing: the mail is queued, never sent inline.
+   */
+  async requestRecovery(emailRaw: unknown): Promise<{ accepted: true; delivery: DeliveryState }> {
+    const email = normalizeEmail(emailRaw);
+    const delivery = await this.enqueueMailJob({ kind: "recovery", email });
+    return { accepted: true, delivery };
+  }
+
+  /**
+   * Run one queued mail job (design 7.4). Exported for the coordinator's
+   * worker; tests drive it through drainMailQueue(). The token is
+   * created here, never queued. Candidate first, mail second: only when
+   * the mailer accepts is the candidate promoted (killing the previous
+   * delivered token); on failure the candidate is cancelled and the
+   * old link keeps working. Unknown or ineligible emails do nothing,
+   * silently — the requester already got the same acceptance either way.
+   */
+  async processMailJob(job: IdentityMailJob): Promise<void> {
+    if (!this.mailer) return; // provider gone: old tokens stay untouched
+    const account = await this.repo.findAccountByEmail(job.email);
+    if (!account || account.status === "closed") return;
+    const now = this.now();
+    if (job.kind === "resend_verification") {
+      if (account.emailVerified) return;
+      const verification = this.newEmailVerification(account.id, job.email, now);
+      await this.repo.insertEmailVerificationCandidate(
+        verification.record,
+        this.iso(now),
+      );
+      try {
+        await this.mailer.sendVerificationEmail(job.email, verification.token);
+      } catch (err) {
+        await this.repo.cancelEmailVerificationCandidate(
+          verification.record.id,
+          this.iso(this.now()),
+        );
+        this.onMailJobError?.(err, job);
+        return;
+      }
+      await this.repo.promoteEmailVerification(
+        verification.record.id,
+        this.iso(this.now()),
+      );
+      return;
+    }
+    const recovery = this.newRecoveryToken(account.id, now);
+    await this.repo.insertRecoveryTokenCandidate(recovery.record, this.iso(now));
+    try {
+      await this.mailer.sendRecoveryEmail(job.email, recovery.token);
+    } catch (err) {
+      await this.repo.cancelRecoveryTokenCandidate(
+        recovery.record.id,
+        this.iso(this.now()),
+      );
+      this.onMailJobError?.(err, job);
+      return;
+    }
+    await this.repo.promoteRecoveryToken(recovery.record.id, this.iso(this.now()));
+  }
+
+  /** Drain pending mail jobs through processMailJob; returns how many ran. */
+  async drainMailQueue(): Promise<number> {
+    return this.mailQueue.drain((job) => this.processMailJob(job));
+  }
+
+  /**
+   * Sanitized device label (login design, Developer 1): a non-string
+   * becomes "unknown", control characters, bidi controls
+   * (embeddings, overrides, isolates, directional marks, BOM, Arabic
+   * letter mark — login design 7.2) and the other invisible format
+   * characters (zero-width space U+200B, word joiner U+2060, the
+   * deprecated format range U+206A-U+206F, interlinear annotation
+   * marks U+FFF9-U+FFFB and tag characters U+E0000-U+E007F — login
+   * design 8.3) are stripped so a label cannot spoof its rendering
+   * on a future session/audit screen, the rest is trimmed and cut
+   * to 120 chars; nothing left also means "unknown". The joiners
+   * U+200C (ZWNJ) and U+200D (ZWJ) are deliberately kept: Bangla
+   * conjuncts and letterforms need them. The `u` flag is what makes
+   * the astral tag range expressible; the BMP ranges are unchanged
+   * by it.
+   */
+  private sanitizeDeviceLabel(raw: unknown): string {
+    if (typeof raw !== "string") return "unknown";
+    const cleaned = raw
+      .replace(
+        /[\u0000-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\u206a-\u206f\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}]/gu,
+        "",
+      )
+      .trim()
+      .slice(0, 120)
+      .trim();
+    return cleaned === "" ? "unknown" : cleaned;
+  }
+
+  /**
+   * Audit hook (login design 2.5): once per login attempt, outcome
+   * only — never password, token or email. A hook failure never
+   * changes the login answer; it goes to the internal observation
+   * path (onLoginEventError, mirroring onMailJobError). If even that
+   * throws there is nowhere left to report to, so it is contained
+   * here rather than allowed to rewrite a decided login answer.
+   */
+  private async emitLoginEvent(event: LoginEvent): Promise<void> {
+    if (!this.onLoginEvent) return;
+    try {
+      await this.onLoginEvent(event);
+    } catch (err) {
+      try {
+        this.onLoginEventError?.(err, event);
+      } catch {
+        // Contained: observation must not change the login answer.
+      }
+    }
+  }
+
+  /**
+   * Password first, status only after it matches (design 7.5, login
+   * design 2.1): unknown email, malformed email, wrong, empty or
+   * overlong password, closed-with-wrong-password and
+   * locked-with-wrong-password are all the same detail-free
+   * AUTH_INVALID. Paths that cannot check a real hash (unknown or
+   * malformed email, overlong password) still verify against the
+   * dummy hash so timing matches too, and an overlong password —
+   * which can never match, registration caps at the same length —
+   * is truncated before that dummy check so a huge input never
+   * reaches scrypt at full size, against the real hash or the dummy.
+   * ACCOUNT_CLOSED / LOGIN_LOCKED are revealed only to someone who
+   * proved the password, and lockedUntil never leaves.
+   *
+   * Trusted device (login design 7.1): a presented token matching a
+   * live record of this same account stops the lock from refusing a
+   * correct password, so someone tripping the lock cannot keep the
+   * owner out of their own device. It changes nothing else — a wrong
+   * password counts exactly as before, a closed account never enters,
+   * and another account's / expired / revoked / garbage token earns
+   * no bypass and reveals nothing. Every success issues a fresh
+   * trusted-device token.
+   *
+   * The presented record is claimed, not merely read (login design
+   * 8.2): after the password is proven and the closed check passes,
+   * before the lock decision, the record is atomically revoked and
+   * only a successful claim makes this attempt trusted. The same
+   * token presented concurrently is therefore trusted exactly once —
+   * a stolen copy racing the owner's login cannot also survive —
+   * while a wrong password never reaches the claim, so a stolen
+   * token cannot be used to burn the owner's trusted device either.
+   * If a later step fails after a successful claim, the record stays
+   * revoked (fail-closed): the owner simply logs in again once the
+   * lock no longer applies and receives a fresh token; no path
+   * reports a success that did not happen.
+   */
+  async login(
+    emailRaw: unknown,
+    passwordRaw: unknown,
+    deviceLabelRaw: unknown = "unknown",
+    options: LoginOptions = {},
+  ): Promise<LoginResult> {
+    const deviceLabel = this.sanitizeDeviceLabel(deviceLabelRaw);
     const password = typeof passwordRaw === "string" ? passwordRaw : "";
-    const account = await this.repo.findAccountByEmail(email);
+    const overlong = password.length > PASSWORD_MAX_LENGTH;
+    // A malformed email is not a validation answer here: it takes
+    // the same dummy-verify path as an unknown email (design 2.1).
+    let email: string | undefined;
+    try {
+      email = normalizeEmail(emailRaw);
+    } catch (err) {
+      if (!(err instanceof IdentityError) || err.code !== "VALIDATION_ERROR") {
+        throw err;
+      }
+      email = undefined;
+    }
+    const account =
+      email === undefined ? undefined : await this.repo.findAccountByEmail(email);
+    const candidate = overlong ? password.slice(0, PASSWORD_MAX_LENGTH) : password;
+    const hash =
+      account !== undefined && !overlong ? account.passwordHash : DUMMY_PASSWORD_HASH;
+    const verified = await verifyPassword(candidate, hash);
+    const ok = verified && account !== undefined && !overlong;
     const now = this.now();
 
-    if (!account) {
-      // Equalize timing and never reveal whether the account exists.
-      await verifyPassword(password, DUMMY_PASSWORD_HASH);
-      throw new IdentityError("AUTH_INVALID");
-    }
-    if (account.status === "closed") throw new IdentityError("ACCOUNT_CLOSED");
-    if (account.lockedUntil && new Date(account.lockedUntil) > now) {
-      throw new IdentityError("LOGIN_LOCKED", { lockedUntil: account.lockedUntil });
-    }
-
-    const ok = await verifyPassword(password, account.passwordHash);
-    if (!ok) {
-      account.failedLoginAttempts += 1;
-      if (account.failedLoginAttempts >= this.config.maxFailedLogins) {
-        account.lockedUntil = this.iso(new Date(now.getTime() + this.config.lockoutMs));
-        account.failedLoginAttempts = 0;
+    if (!account || !ok) {
+      if (account) {
+        // Atomic count; attempts inside a running lock neither count
+        // nor extend it, so nobody can keep a victim locked forever.
+        // Empty and overlong passwords count like any wrong password:
+        // the attempt is attributable to this account either way.
+        await this.repo.recordFailedLogin(account.id, this.iso(now), {
+          maxFailedLogins: this.config.maxFailedLogins,
+          lockoutMs: this.config.lockoutMs,
+          maxLockoutMs: this.config.maxLockoutMs,
+          failedLoginWindowMs: this.config.failedLoginWindowMs,
+        });
       }
-      account.updatedAt = this.iso(now);
-      await this.repo.updateAccount(account);
+      await this.emitLoginEvent({
+        outcome: "invalid_credentials",
+        ...(account ? { accountId: account.id } : {}),
+        deviceLabel,
+      });
       throw new IdentityError("AUTH_INVALID");
     }
 
-    account.failedLoginAttempts = 0;
-    account.lockedUntil = undefined;
-    account.updatedAt = this.iso(now);
-    await this.repo.updateAccount(account);
+    // Re-read: status/lock may have changed during password verification.
+    const fresh = (await this.repo.findAccountById(account.id)) ?? account;
+    if (fresh.status === "closed") {
+      // Closed never enters, trusted device or not (login design 7.1).
+      await this.emitLoginEvent({
+        outcome: "closed",
+        accountId: fresh.id,
+        deviceLabel,
+      });
+      throw new IdentityError("ACCOUNT_CLOSED");
+    }
 
+    // Trusted-device claim (login design 7.1 + 8.2), only after the
+    // password is proven and the closed check has passed, so it can
+    // never act as an oracle and a wrong password can never burn the
+    // owner's device: the presented token must match a live record
+    // of this same account, and that record is then atomically
+    // claimed (revoked) before the lock decision. Only a claim this
+    // attempt actually won makes it trusted, so concurrent
+    // presentation of the same token is trusted exactly once.
+    // Anything else — another account's token (never claimed or
+    // touched), expired, already revoked, garbage, oversized — is
+    // simply not trusted and the answer keeps the same shape.
+    const presentedRaw =
+      options !== null && typeof options === "object"
+        ? options.trustedDeviceToken
+        : undefined;
+    let presented: TrustedDevice | undefined;
+    if (
+      typeof presentedRaw === "string" &&
+      presentedRaw.length > 0 &&
+      presentedRaw.length <= 256
+    ) {
+      const presentedHash = hashToken(presentedRaw);
+      const record = await this.repo.findTrustedDeviceByTokenHash(presentedHash);
+      if (
+        record &&
+        record.accountId === fresh.id &&
+        tokenHashEquals(record.tokenHash, presentedHash)
+      ) {
+        presented = record;
+      }
+    }
+    const trusted =
+      presented !== undefined &&
+      presented.revokedAt === undefined &&
+      new Date(presented.expiresAt) > now &&
+      (await this.repo.revokeTrustedDevice(presented.id, this.iso(now)));
+
+    if (!trusted && fresh.lockedUntil && new Date(fresh.lockedUntil) > now) {
+      await this.emitLoginEvent({
+        outcome: "locked",
+        accountId: fresh.id,
+        deviceLabel,
+      });
+      throw new IdentityError("LOGIN_LOCKED");
+    }
+
+    await this.repo.clearLoginFailures(fresh.id, this.iso(now));
+
+    // Only boolean true remembers (design 2.3); anything else is the
+    // short lifetime, never an error.
+    const rememberMe =
+      options !== null && typeof options === "object"
+        ? options.rememberMe === true
+        : false;
+    const ttlMs = rememberMe ? this.config.sessionTtlMs : this.config.shortSessionTtlMs;
     const token = newOpaqueToken();
     const session: Session = {
       id: this.newId(),
-      accountId: account.id,
+      accountId: fresh.id,
       tokenHash: hashToken(token),
-      deviceLabel: deviceLabel.slice(0, 120),
+      deviceLabel,
       createdAt: this.iso(now),
-      expiresAt: this.iso(new Date(now.getTime() + this.config.sessionTtlMs)),
+      expiresAt: this.iso(new Date(now.getTime() + ttlMs)),
       revokedAt: undefined,
     };
     await this.repo.insertSession(session);
+
+    // A fresh trusted-device token is issued on every success (login
+    // design 7.1); the presented record was already claimed above
+    // (design 8.2), so there is no second revocation here. The
+    // insert prunes the oldest live records beyond the cap. Another
+    // account's presented token is never touched.
+    const trustedDeviceToken = newOpaqueToken();
+    await this.repo.insertTrustedDevice(
+      {
+        id: this.newId(),
+        accountId: fresh.id,
+        tokenHash: hashToken(trustedDeviceToken),
+        deviceLabel,
+        createdAt: this.iso(now),
+        expiresAt: this.iso(
+          new Date(now.getTime() + this.config.trustedDeviceTtlMs),
+        ),
+        revokedAt: undefined,
+      },
+      this.iso(now),
+      this.config.maxTrustedDevicesPerAccount,
+    );
+
+    await this.emitLoginEvent({
+      outcome: "success",
+      accountId: fresh.id,
+      deviceLabel,
+    });
     return {
-      accountId: account.id,
+      accountId: fresh.id,
+      emailVerified: fresh.emailVerified,
       sessionId: session.id,
       sessionToken: token,
       expiresAt: session.expiresAt,
+      sessionCookieMaxAgeSeconds: Math.floor(ttlMs / 1000),
+      trustedDeviceToken,
+      trustedDeviceMaxAgeSeconds: Math.floor(this.config.trustedDeviceTtlMs / 1000),
     };
   }
 
-  /** Resolve a session token to its account; revoked/expired fails immediately. */
-  async authenticate(sessionToken: string): Promise<{ accountId: string; sessionId: string }> {
+  /**
+   * Resolve a session token to its account; revoked/expired fails
+   * immediately. expiresAt is the stored session expiry, so the server
+   * layer can cap re-issued cookies (CSRF recovery) at the session's
+   * remaining lifetime instead of a blanket default that would outlive
+   * a short (not-remembered) session.
+   */
+  async authenticate(
+    sessionToken: string,
+  ): Promise<{ accountId: string; sessionId: string; expiresAt: string }> {
     if (typeof sessionToken !== "string" || sessionToken.length === 0) {
       throw new IdentityError("SESSION_REVOKED");
     }
@@ -251,7 +856,7 @@ export class IdentityService {
     }
     const account = await this.requireAccount(session.accountId);
     if (account.status === "closed") throw new IdentityError("ACCOUNT_CLOSED");
-    return { accountId: account.id, sessionId: session.id };
+    return { accountId: account.id, sessionId: session.id, expiresAt: session.expiresAt };
   }
 
   async listSessions(accountId: string): Promise<SessionView[]> {
@@ -293,54 +898,50 @@ export class IdentityService {
   }
 
   /**
-   * Always reports acceptance so the endpoint cannot enumerate accounts.
-   * Delivery state is honest: no mailer means nothing was sent.
+   * Single-use recovery (design 7.3): the new password is validated and
+   * hashed before the atomic consume, so a weak password never spends a
+   * live token; the consume is the gate, so exactly one racer resets
+   * the password. A completed reset kills every other recovery token,
+   * every session, every trusted device (login design 7.1), and any
+   * login lock.
    */
-  async requestRecovery(emailRaw: unknown): Promise<{ accepted: true; delivery: DeliveryState }> {
-    const email = normalizeEmail(emailRaw);
-    const account = await this.repo.findAccountByEmail(email);
-    if (!account || account.status === "closed") {
-      return { accepted: true, delivery: this.mailer ? "queued" : "not_configured" };
-    }
-    const token = newOpaqueToken();
-    const now = this.now();
-    await this.repo.insertRecoveryToken({
-      id: this.newId(),
-      accountId: account.id,
-      tokenHash: hashToken(token),
-      createdAt: this.iso(now),
-      expiresAt: this.iso(new Date(now.getTime() + this.config.recoveryTtlMs)),
-      usedAt: undefined,
-    });
-    if (!this.mailer) return { accepted: true, delivery: "not_configured" };
-    try {
-      await this.mailer.sendRecoveryEmail(email, token);
-      return { accepted: true, delivery: "queued" };
-    } catch {
-      return { accepted: true, delivery: "failed" };
-    }
-  }
-
-  /** Single-use recovery: resets the password and revokes every session. */
   async consumeRecovery(tokenRaw: unknown, newPasswordRaw: unknown): Promise<{ accountId: string }> {
-    const password = validatePassword(newPasswordRaw);
+    validatePassword(newPasswordRaw);
     if (typeof tokenRaw !== "string" || tokenRaw.length === 0) {
       throw new IdentityError("RECOVERY_INVALID");
     }
-    const record = await this.repo.findRecoveryTokenByHash(hashToken(tokenRaw));
-    if (!record || record.usedAt !== undefined || new Date(record.expiresAt) <= this.now()) {
+    const tokenHash = hashToken(tokenRaw);
+    const record = await this.repo.findRecoveryTokenByHash(tokenHash);
+    if (!record || !tokenHashEquals(record.tokenHash, tokenHash)) {
       throw new IdentityError("RECOVERY_INVALID");
     }
-    const account = await this.requireAccount(record.accountId);
-    record.usedAt = this.iso(this.now());
-    await this.repo.updateRecoveryToken(record);
-    account.passwordHash = await hashPassword(password);
-    account.failedLoginAttempts = 0;
-    account.lockedUntil = undefined;
-    account.updatedAt = this.iso(this.now());
-    await this.repo.updateAccount(account);
-    await this.revokeAllSessions(account.id);
-    return { accountId: account.id };
+    const account = await this.repo.findAccountById(record.accountId);
+    if (!account || account.status === "closed") {
+      throw new IdentityError("RECOVERY_INVALID");
+    }
+    const password = validatePassword(newPasswordRaw, {
+      emailLocal: account.email.slice(0, account.email.indexOf("@")),
+      handle: account.handle,
+    });
+    const passwordHash = await hashPassword(password);
+    const consumed = await this.repo.consumeRecoveryToken(
+      tokenHash,
+      this.iso(this.now()),
+    );
+    if (!consumed) throw new IdentityError("RECOVERY_INVALID");
+    const fresh = await this.repo.findAccountById(record.accountId);
+    if (!fresh || fresh.status === "closed") {
+      // Token spent, password unchanged, no fake success: the owner can
+      // request a fresh recovery link.
+      throw new IdentityError("RECOVERY_INVALID");
+    }
+    const nowIso = this.iso(this.now());
+    await this.repo.updatePasswordHash(fresh.id, passwordHash, nowIso);
+    await this.repo.clearLoginFailures(fresh.id, nowIso);
+    await this.repo.invalidateRecoveryTokens(fresh.id, nowIso);
+    await this.revokeAllSessions(fresh.id);
+    await this.repo.revokeAllTrustedDevices(fresh.id, nowIso);
+    return { accountId: fresh.id };
   }
 
   /** Step-up required: issuing backup codes needs the current password. */
@@ -367,17 +968,23 @@ export class IdentityService {
   async consumeBackupCode(accountId: string, codeRaw: unknown): Promise<void> {
     if (typeof codeRaw !== "string") throw new IdentityError("BACKUP_CODE_USED");
     const codeHash = hashToken(normalizeBackupCode(codeRaw));
-    const codes = await this.repo.listBackupCodes(accountId);
-    const match = codes.find((c) => c.codeHash === codeHash && c.usedAt === undefined);
-    if (!match) throw new IdentityError("BACKUP_CODE_USED");
-    match.usedAt = this.iso(this.now());
-    await this.repo.updateBackupCode(match);
+    const spent = await this.repo.consumeBackupCode(
+      accountId,
+      codeHash,
+      this.iso(this.now()),
+    );
+    if (!spent) throw new IdentityError("BACKUP_CODE_USED");
   }
 
   async getPublicProfile(handleRaw: unknown): Promise<PublicProfile> {
     const handle = typeof handleRaw === "string" ? handleRaw.trim().toLowerCase() : "";
     const account = await this.repo.findAccountByHandle(handle);
-    if (!account || account.status === "closed") throw new IdentityError("ACCOUNT_NOT_FOUND");
+    // Pending-verification accounts are not public yet (design 7.6
+    // P2-4): pending, closed and nonexistent answer identically, so an
+    // unverified squatter gets no public profile in someone's name.
+    if (!account || account.status !== "active") {
+      throw new IdentityError("ACCOUNT_NOT_FOUND");
+    }
     const profile = await this.repo.findProfile(account.id);
     return {
       accountId: account.id,
@@ -445,38 +1052,62 @@ export class IdentityService {
       profile.locale = patch.locale;
     }
     if (patch.avatarUrl !== undefined) {
-      if (patch.avatarUrl !== null && typeof patch.avatarUrl !== "string") {
-        throw new IdentityError("VALIDATION_ERROR", { field: "avatarUrl" });
-      }
-      profile.avatarUrl = patch.avatarUrl;
+      // Strict validation lives in validation.ts (Developer 2); the
+      // service only makes the call and stores the normalized result.
+      profile.avatarUrl = validateAvatarUrl(patch.avatarUrl);
     }
     await this.repo.upsertProfile(profile);
     return this.getPrivateProfile(accountId);
   }
 
+  /**
+   * Add a contact claim (design 7.2). Whatever the value's history —
+   * brand new, another account's unverified claim, another account's
+   * verified contact, another account's primary email — the caller
+   * gets their own unverified claim back in exactly the same
+   * four-field shape, so this endpoint cannot probe whether an email
+   * or phone belongs to anyone. Re-adding an own verified contact
+   * returns verified: true; that is the caller's own information.
+   */
   async addContact(
     accountId: string,
     kind: ContactKind,
     valueRaw: unknown,
-  ): Promise<ContactChannel> {
+  ): Promise<ContactView> {
+    if (kind !== "email" && kind !== "phone") {
+      throw new IdentityError("VALIDATION_ERROR", { field: "kind" });
+    }
     await this.requireAccount(accountId);
     const value = kind === "email" ? normalizeEmail(valueRaw) : normalizePhone(valueRaw);
-    const existing = await this.repo.findContact(kind, value);
-    if (existing && existing.accountId !== accountId) {
-      throw new IdentityError("CONTACT_IN_USE", { kind });
+    const now = this.now();
+    const own = (await this.repo.listContacts(accountId)).find(
+      (c) => c.kind === kind && c.value === value,
+    );
+    if (own) {
+      // Renew an expired own claim silently; an internally invalidated
+      // claim stays invalidated and still answers the same shape.
+      if (
+        !own.verified &&
+        own.claimInvalidatedAt === undefined &&
+        own.claimExpiresAt !== undefined &&
+        new Date(own.claimExpiresAt) <= now
+      ) {
+        own.claimExpiresAt = this.iso(
+          new Date(now.getTime() + this.config.contactClaimTtlMs),
+        );
+        await this.repo.updateContact(own);
+      }
+      return { id: own.id, kind: own.kind, value: own.value, verified: own.verified };
     }
-    if (existing) return existing;
-    const contact: ContactChannel = {
-      id: this.newId(),
-      accountId,
-      kind,
-      value,
-      // Unverified contacts are never used for recovery or security alerts.
-      verified: false,
-      createdAt: this.iso(this.now()),
+    const stored = await this.repo.insertContact(
+      this.newContactClaim(accountId, kind, value, now),
+    );
+    return {
+      id: stored.id,
+      kind: stored.kind,
+      value: stored.value,
+      verified: stored.verified,
     };
-    await this.repo.insertContact(contact);
-    return contact;
   }
 
   /**
@@ -527,7 +1158,12 @@ export class IdentityService {
     account.closedAt = this.iso(this.now());
     account.updatedAt = this.iso(this.now());
     await this.repo.updateAccount(account);
+    const nowIso = this.iso(this.now());
+    await this.repo.supersedeEmailVerifications(accountId, nowIso);
+    await this.repo.invalidateRecoveryTokens(accountId, nowIso);
     await this.revokeAllSessions(accountId);
+    // No trusted device survives closure (login design 7.1).
+    await this.repo.revokeAllTrustedDevices(accountId, nowIso);
     return { closed: true };
   }
 }
