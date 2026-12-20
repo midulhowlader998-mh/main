@@ -172,6 +172,12 @@ CSRF/Origin → body guards → handler**.
 
 Built-in: `GET /` (public signpost only), `GET /api/v1` (route index
 with permissions — ops-only, `platform.audit.read`; SEC-19),
+`GET /api/v1/openapi.json` (Wave 20 Dev3: OpenAPI 3.1 generated from
+the live route table by `openapi.js`, same ops-only gate; committed
+copy `docs/api/openapi.json` via `npm run openapi:generate`,
+drift-checked by `npm run openapi:check` + `tests/openapi.test.js`;
+per-endpoint bodies are envelope-only, never invented — see
+`docs/api/README.md`),
 `GET /health`, `GET /health/ready`, `GET /health/modules?limit&offset`
 (public answers minimal: status/ok-flags/module state+counts; full
 detail only for a verified ops caller),

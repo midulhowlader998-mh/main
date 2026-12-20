@@ -132,7 +132,20 @@ test("every route declares a rate-limit policy (counted)", () => {
     declared++;
   }
   assert.equal(declared, routes.length);
-  assert.equal(Object.keys(DEFAULT_IDENTITY_RATE_LIMITS).length, routes.length);
+  // 22 default policies for 19 routes: the three session routes
+  // (GET /auth/session, POST /auth/session/refresh,
+  // POST /auth/sessions/revoke-all, session design 2.2/2.3/2.6) have
+  // their policies pre-declared in DEFAULT_IDENTITY_RATE_LIMITS ahead
+  // of their handlers. Counted exactly both ways, and every live
+  // route must have a default — a new route or policy without its
+  // counterpart fails here.
+  assert.equal(Object.keys(DEFAULT_IDENTITY_RATE_LIMITS).length, 22);
+  for (const route of routes) {
+    assert.ok(
+      DEFAULT_IDENTITY_RATE_LIMITS[`${route.method} ${route.path}`],
+      `${route.method} ${route.path} has a default policy`,
+    );
+  }
 });
 
 test("bucket review (P2-5): no email bucket an attacker can fill against the victim", () => {

@@ -1,0 +1,111 @@
+/** Module catalog for mobile navigation (Wave 20 Dev2).
+ *
+ * Slugs mirror apps/api/src/modules/* and titles/bodies mirror the web
+ * catalog (apps/web/src/modules.js); a test reads both and fails on any
+ * drift, so mobile navigation can never silently omit a module, link to
+ * one that does not exist, or show a different name than the web.
+ *
+ * Honesty: this catalog claims NOTHING about whether a module is wired
+ * or usable. Live state comes from the server (GET /health/modules via
+ * the API client) and moduleState() below renders it; without a server
+ * answer the state is "unknown", never assumed wired, and no sample
+ * data is ever shown in place of a real answer.
+ */
+import { normalizeLocale } from "./i18n.js";
+
+export const MODULE_GROUPS = Object.freeze(["account","education","money","market","community","platform"]);
+
+/** slug -> [group, bn title, en title, bn body, en body] */
+const CATALOG = {
+  "identity": ["account", "পরিচয় ও অ্যাকাউন্ট", "Identity & account", "অ্যাকাউন্ট, প্রোফাইল, লগইন ও যাচাই।", "Accounts, profile, sign-in and verification."],
+  "tenant": ["account", "প্রতিষ্ঠান (টেন্যান্ট)", "Tenant", "প্রতিষ্ঠানের সদস্য, সেটিংস ও প্রসঙ্গ।", "Institution membership, settings and context."],
+  "rbac": ["account", "ভূমিকা ও অনুমতি", "Roles & permissions", "কে কী করতে পারবে তার নিয়ম।", "Who may do what, by role and permission."],
+  "sso": ["account", "একক লগইন (SSO)", "Single sign-on", "অন্য অ্যাপে একই অ্যাকাউন্ট দিয়ে লগইন।", "Sign in to other apps with the same account."],
+  "institution": ["education", "শিক্ষাপ্রতিষ্ঠান", "Institution", "প্রতিষ্ঠানের কাঠামো, ক্লাস ও সদস্য ব্যবস্থাপনা।", "Institution structure, classes and members."],
+  "admission": ["education", "ভর্তি", "Admission", "ভর্তির আবেদন, চক্র ও অফার।", "Admission applications, cycles and offers."],
+  "attendance": ["education", "হাজিরা", "Attendance", "উপস্থিতি ও ছুটির হিসাব।", "Attendance and leave records."],
+  "exam": ["education", "পরীক্ষা", "Exam", "পরীক্ষা, উত্তর দেওয়া ও ফলাফল।", "Exams, attempts and results."],
+  "fees": ["education", "ফি", "Fees", "ফির পরিকল্পনা, চালান ও রসিদ।", "Fee plans, invoices and receipts."],
+  "learning": ["education", "শেখা", "Learning", "পাঠ, অনুশীলন ও অগ্রগতি।", "Lessons, practice and progress."],
+  "courses": ["education", "কোর্স", "Courses", "কোর্সের তালিকা, ভর্তি ও সার্টিফিকেট।", "Course catalog, enrolment and certificates."],
+  "books": ["education", "বই", "Books", "বইয়ের তালিকা, পড়া ও লাইব্রেরি।", "Book catalog, reading and library."],
+  "language": ["education", "ভাষা শেখা", "Language learning", "ভাষার প্যাক, অনুশীলন ও পুনরাবৃত্তি।", "Language packs, drills and spaced repetition."],
+  "wallet": ["money", "ওয়ালেট", "Wallet", "ব্যালান্স, পয়েন্ট ও অর্থ লেনদেনের হিসাব।", "Balance, points and money records."],
+  "billing": ["money", "বিলিং", "Billing", "সাবস্ক্রিপশন, চালান ও পেমেন্ট গেটওয়ে।", "Subscriptions, invoices and payment gateways."],
+  "payments": ["money", "পেমেন্ট", "Payments", "পেমেন্ট করা, যাচাই ও ফেরত।", "Making, verifying and refunding payments."],
+  "earning": ["money", "আয়", "Earning", "ডিজিটাল পণ্য বিক্রি ও আয়ের হিসাব।", "Selling digital products and earnings records."],
+  "ads": ["money", "বিজ্ঞাপন", "Ads", "বিজ্ঞাপনদাতার অ্যাকাউন্ট ও প্রচার।", "Advertiser accounts and campaigns."],
+  "shop": ["market", "দোকান", "Shop", "ডিজিটাল পণ্যের দোকান ও অর্ডার।", "Digital-goods storefront and orders."],
+  "freelance": ["market", "ফ্রিল্যান্স কাজ", "Freelance", "ডিজিটাল কাজের অফার ও অর্ডার।", "Digital-work gigs and orders."],
+  "creator": ["market", "ক্রিয়েটর", "Creator", "কনটেন্ট প্রকাশ ও দর্শক।", "Publishing content and audience."],
+  "portfolio": ["market", "পোর্টফোলিও", "Portfolio", "কাজ ও দক্ষতার প্রকাশ্য প্রোফাইল।", "A public profile of work and skills."],
+  "jobs": ["market", "চাকরি", "Jobs", "চাকরির বিজ্ঞপ্তি ও আবেদন।", "Job listings and applications."],
+  "booking": ["market", "বুকিং", "Booking", "অনলাইন সেবার সময় বুকিং।", "Booking time for online services."],
+  "community": ["community", "কমিউনিটি", "Community", "গ্রুপ, পোস্ট ও প্রশ্নোত্তর।", "Groups, posts and questions."],
+  "chat": ["community", "চ্যাট", "Chat", "বার্তা আদান-প্রদান।", "Messaging between accounts."],
+  "support": ["community", "সহায়তা", "Support", "সহায়তার অনুরোধ ও উত্তর।", "Support requests and replies."],
+  "notifications": ["community", "বিজ্ঞপ্তি", "Notifications", "আপনার জন্য বিজ্ঞপ্তি।", "Notifications for your account."],
+  "site-builder": ["platform", "ওয়েবসাইট তৈরি", "Site builder", "প্রতিষ্ঠানের ওয়েবসাইট ও থিম।", "Institution websites and themes."],
+  "miniapps": ["platform", "মিনি অ্যাপ", "Mini apps", "ছোট অ্যাপের দোকান ও ইনস্টল।", "Mini-app store and installs."],
+  "developer": ["platform", "ডেভেলপার", "Developer", "থিম/প্লাগইন প্রকাশ ও API কী।", "Publishing themes/plugins and API keys."],
+  "domains": ["platform", "ডোমেইন", "Domains", "সাবডোমেইন ও নিজস্ব ডোমেইন।", "Subdomains and custom domains."],
+  "search": ["platform", "খোঁজ", "Search", "প্ল্যাটফর্মজুড়ে খোঁজ।", "Search across the platform."],
+  "reputation": ["platform", "সুনাম", "Reputation", "বিশ্বাস ও সুনামের হিসাব।", "Trust and reputation records."],
+  "files": ["platform", "ফাইল", "Files", "ফাইল আপলোড ও সংরক্ষণ।", "File upload and storage."],
+  "automation": ["platform", "অটোমেশন", "Automation", "স্বয়ংক্রিয় কাজের ধাপ।", "Automated workflows."],
+  "analytics": ["platform", "বিশ্লেষণ", "Analytics", "ব্যবহারের হিসাব ও প্রতিবেদন।", "Usage records and reports."],
+  "audit": ["platform", "নিরীক্ষা লগ", "Audit log", "কার্যকলাপের প্রমাণ-লগ।", "Tamper-evident activity log."],
+  "ai": ["platform", "কৃত্রিম বুদ্ধিমত্তা", "AI", "AI সহায়তা ও শিক্ষক।", "AI assistance and tutoring."],
+};
+
+export const MODULES = Object.freeze(Object.entries(CATALOG).map(
+  ([slug, [group, bnTitle, enTitle, bnBody, enBody]]) => Object.freeze({
+    slug, group,
+    title: Object.freeze({ bn: bnTitle, en: enTitle }),
+    body: Object.freeze({ bn: bnBody, en: enBody }),
+  })));
+
+export const MODULE_SLUGS = Object.freeze(MODULES.map((m) => m.slug));
+
+export function moduleBySlug(slug) {
+  return MODULES.find((m) => m.slug === slug) ?? null;
+}
+
+export function modulesInGroup(group) {
+  return MODULES.filter((m) => m.group === group);
+}
+
+export function moduleTitle(locale, mod) {
+  return mod.title[normalizeLocale(locale)];
+}
+export function moduleBody(locale, mod) {
+  return mod.body[normalizeLocale(locale)];
+}
+
+/** Live module state, same contract as web: { status, records, error }
+ * where records is a Map<slug, serverRecord> from /health/modules.
+ * Only a literal wired:true from the server counts as wired. */
+export const MODULE_STATE_UNKNOWN = Object.freeze(
+  { status: "unknown", records: null, error: null });
+
+export function moduleState(modulesState, slug) {
+  if (!modulesState || modulesState.status !== "ready" || !modulesState.records) {
+    return { kind: "unknown", routes: null, loadErrorCode: null };
+  }
+  const record = modulesState.records.get(slug);
+  if (!record) return { kind: "not-reported", routes: null, loadErrorCode: null };
+  if (record.wired === true) {
+    return {
+      kind: "wired",
+      routes: Number.isInteger(record.routes) && record.routes >= 0 ? record.routes : null,
+      loadErrorCode: null,
+    };
+  }
+  if (record.status === "load-failed" || record.status === "no-entry") {
+    return {
+      kind: "load-failed", routes: null,
+      loadErrorCode: typeof record.loadError?.code === "string" ? record.loadError.code : null,
+    };
+  }
+  return { kind: "not-wired", routes: null, loadErrorCode: null };
+}

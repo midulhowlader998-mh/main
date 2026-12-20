@@ -327,6 +327,36 @@ export class InMemoryIdentityRepository implements IdentityRepository {
     };
   }
   /**
+   * Persist a session copy the service mutated (today: revokedAt on
+   * revoke/logout/recovery/closure), matching the port's
+   * updateSession and the PostgreSQL adapter's upsert. Two safety
+   * rules the raw upsert lacks, identical in spirit to
+   * revokeSessionById/insertSession above: a session already revoked
+   * keeps its original revokedAt — a stale copy can never revive it
+   * or rewrite when it died — and a tokenHash already held by
+   * another session is IDENTITY_DUPLICATE, storing nothing. Tenant
+   * binding and rotation stamp survive a copy that predates them.
+   * Check-and-store has no await, so it lands in one event-loop turn.
+   */
+  async updateSession(session: Session): Promise<void> {
+    for (const other of this.sessions.values()) {
+      if (other.id !== session.id && other.tokenHash === session.tokenHash) {
+        throw new IdentityError("IDENTITY_DUPLICATE", { field: "session" });
+      }
+    }
+    const existing = this.sessions.get(session.id);
+    const stored = structuredClone(session);
+    if (existing) {
+      if (existing.revokedAt !== undefined) stored.revokedAt = existing.revokedAt;
+      stored.tenantId = stored.tenantId ?? existing.tenantId ?? null;
+      stored.lastRotatedAt = stored.lastRotatedAt ?? existing.lastRotatedAt ?? null;
+    } else {
+      stored.tenantId = stored.tenantId ?? null;
+      stored.lastRotatedAt = stored.lastRotatedAt ?? null;
+    }
+    this.sessions.set(stored.id, stored);
+  }
+  /**
    * Atomic token rotation (session design 2.2): check and swap in one
    * synchronous step, so parallel refreshes of one token yield
    * exactly one true. Only a live session whose stored hash still

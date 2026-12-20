@@ -1,0 +1,481 @@
+/**
+ * OpenAPI 3.1 generation from the live route table (Wave 20 Dev3).
+ *
+ * Source of truth is `router.list()` — the routes actually mounted,
+ * with the permission each was registered under (wiring may override
+ * a module's own declared permission, so static parsing of routes.*
+ * files would document a system that is not the one running).
+ * Developer-docs rule (volume-01, V1-API-08): the document is
+ * generated from the implementation, never hand-maintained, and
+ * drift between document and implementation blocks release —
+ * `tools/generate-openapi.mjs --check` plus the drift test in
+ * tests/openapi.test.js enforce that against docs/api/openapi.json.
+ *
+ * Honest limit, stated in the document itself: the route table
+ * carries method + path + permission + module only, so per-endpoint
+ * request/response body schemas are NOT invented here. Every
+ * operation is marked `x-schema-status: "envelope-only"` and bodies
+ * are the proven envelope from app.js/errors.js
+ * ({ data, requestId } / { error: { code, message: {en,bn},
+ * details? }, requestId }) with free-form `data`. A module that
+ * knows its real schema passes it via `overrides` (keyed
+ * "METHOD /path"); an override naming a route that no longer
+ * exists throws, so stale documentation cannot survive silently.
+ *
+ * Output is deterministic (paths, methods, tags and operations
+ * sorted; no timestamps) so --check is a byte comparison.
+ */
+import { assertValidPermission, isDottedPermission, isPublicPermission } from "./permissions.js";
+import { HTTP_METHODS } from "./router.js";
+import { CSRF_HEADER } from "./session.js";
+
+export const OPENAPI_VERSION = "3.1.0";
+export const OPENAPI_INFO = Object.freeze({
+  title: "MAIN API",
+  version: "1.0.0",
+  description:
+    "Generated from the live route table (router.list()) by " +
+    "apps/api/src/server/openapi.js — do not hand-edit; regenerate " +
+    "with `npm run openapi:generate` and verify with " +
+    "`npm run openapi:check`. Every response uses the envelope " +
+    "{ data, requestId } on success and { error: { code, " +
+    "message: { en, bn }, details? }, requestId } on error. " +
+    "Per-endpoint body schemas are envelope-only today " +
+    "(x-schema-status on each operation): the route table does not " +
+    "carry body schemas, so none are invented. Authentication is " +
+    "the session cookie only (no bearer tokens in the wired app); " +
+    "cookie-authenticated writes must also send the x-csrf-token " +
+    "header. x-permission is the exact gate the server enforces: " +
+    "\"public\" needs no session, \"public:signature-verified\" is a " +
+    "webhook whose handler verifies the provider signature, " +
+    "\"authenticated\" needs any verified session, and a dotted " +
+    "code additionally needs that RBAC grant (deny-by-default).",
+});
+
+const UNSAFE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+// Canonical operation order inside a path item (OpenAPI field order).
+const METHOD_ORDER = ["get", "post", "put", "patch", "delete", "head", "options"];
+
+/** Router pattern "/api/v1/wallet/:id/confirm" -> "/api/v1/wallet/{id}/confirm". */
+export function toOpenApiPath(pattern) {
+  if (typeof pattern !== "string" || !pattern.startsWith("/")) {
+    throw new TypeError(`route pattern must start with "/": ${pattern}`);
+  }
+  const segments = pattern.split("/").filter(Boolean);
+  const out = segments.map((seg, i) => {
+    if (seg === "*") {
+      if (i !== segments.length - 1) throw new TypeError(`"*" is only allowed as the last segment: ${pattern}`);
+      return "{wildcard}";
+    }
+    if (seg.startsWith(":")) {
+      const name = seg.slice(1);
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new TypeError(`bad param name in ${pattern}`);
+      return `{${name}}`;
+    }
+    return seg;
+  });
+  return `/${out.join("/")}`;
+}
+
+function pathParams(pattern) {
+  const params = [];
+  for (const seg of pattern.split("/").filter(Boolean)) {
+    if (seg === "*") {
+      params.push({
+        name: "wildcard",
+        in: "path",
+        required: true,
+        description:
+          "Function-style handler mount: the module dispatches on the " +
+          "remaining path internally, so sub-paths are not separate " +
+          "operations in this document.",
+        schema: { type: "string" },
+      });
+    } else if (seg.startsWith(":")) {
+      params.push({
+        name: seg.slice(1),
+        in: "path",
+        required: true,
+        schema: { type: "string" },
+      });
+    }
+  }
+  return params;
+}
+
+/**
+ * Deterministic operationId: module_method_path-segments, params as
+ * "by-<name>", wildcard as "wildcard". Collisions are a hard error
+ * in buildOpenApiDocument (two routes must never share an id — SDK
+ * generators key on it).
+ */
+export function operationIdFor({ method, path: pattern, module: moduleName }) {
+  const parts = [moduleName ?? "server", String(method).toLowerCase()];
+  for (const seg of String(pattern).split("/").filter(Boolean)) {
+    if (seg === "*") parts.push("wildcard");
+    else if (seg.startsWith(":")) parts.push(`by-${seg.slice(1)}`);
+    else parts.push(seg);
+  }
+  if (parts.length === 2) parts.push("root");
+  return parts.join("_").replace(/[^A-Za-z0-9_]+/g, "_");
+}
+
+function permissionDescription(permission) {
+  if (permission === "public") return "Public: no session required.";
+  if (permission === "public:signature-verified") {
+    return "Signed webhook: no session; the handler verifies the provider signature before acting.";
+  }
+  if (permission === "authenticated") return "Any verified session.";
+  return `Verified session plus the RBAC grant \`${permission}\` (deny-by-default; tenant.* codes also need a session-bound tenant).`;
+}
+
+function operationFor(route, override) {
+  const method = String(route.method).toUpperCase();
+  const { path: pattern, permission } = route;
+  const moduleName = route.module ?? "server";
+  const unsafe = UNSAFE_METHODS.has(method);
+  const gated = !isPublicPermission(permission);
+
+  const parameters = [...pathParams(pattern)];
+  if (unsafe && gated) {
+    // app.js checkCsrf: cookie-authenticated writes on non-public
+    // routes must echo the session-bound token. Public writes get
+    // the Origin check only; signed webhooks are exempt.
+    parameters.push({ $ref: "#/components/parameters/CsrfToken" });
+  }
+
+  const responses = { "2XX": { $ref: "#/components/responses/Success" } };
+  if (unsafe) {
+    responses["400"] = { $ref: "#/components/responses/BadRequest" };
+    responses["413"] = { $ref: "#/components/responses/PayloadTooLarge" };
+    responses["415"] = { $ref: "#/components/responses/UnsupportedMediaType" };
+  }
+  if (gated) {
+    responses["401"] = { $ref: "#/components/responses/Unauthenticated" };
+    responses["403"] = { $ref: "#/components/responses/Forbidden" };
+  }
+  // Rate limiting is global (app.js); GET /health is the one exempt
+  // liveness probe, so it must not claim a 429 it never returns.
+  if (!(method === "GET" && pattern === "/health")) {
+    responses["429"] = { $ref: "#/components/responses/RateLimited" };
+  }
+  responses["500"] = { $ref: "#/components/responses/InternalError" };
+
+  const operation = {
+    operationId: operationIdFor(route),
+    summary: `${method} ${pattern}`,
+    description: permissionDescription(permission),
+    tags: [moduleName],
+    "x-module": moduleName,
+    "x-permission": permission,
+    "x-schema-status": "envelope-only",
+    // Public operations explicitly opt out of the document-level
+    // security requirement; gated ones inherit the session cookie.
+    ...(gated ? {} : { security: [] }),
+    ...(parameters.length ? { parameters } : {}),
+    ...(unsafe ? { requestBody: { $ref: "#/components/requestBodies/JsonObjectBody" } } : {}),
+    responses,
+  };
+  if (pattern.endsWith("/*")) operation["x-wildcard-handler"] = true;
+
+  if (override) {
+    // A real schema replaces the envelope-only marker; anything the
+    // override does not name stays generated. operationId, tags and
+    // x-permission are facts of the route table, never overridable.
+    const { summary, description, requestBody, responses: extraResponses, parameters: extraParameters } = override;
+    if (summary !== undefined) operation.summary = summary;
+    if (description !== undefined) operation.description = description;
+    if (requestBody !== undefined) operation.requestBody = requestBody;
+    if (extraParameters !== undefined) {
+      operation.parameters = [...(operation.parameters ?? []), ...extraParameters];
+    }
+    if (extraResponses !== undefined) Object.assign(operation.responses, extraResponses);
+    operation["x-schema-status"] = "documented";
+  }
+  return operation;
+}
+
+function components() {
+  const errorResponse = (description) => ({
+    description,
+    content: {
+      "application/json": { schema: { $ref: "#/components/schemas/ErrorEnvelope" } },
+    },
+  });
+  return {
+    securitySchemes: {
+      sessionCookie: {
+        type: "apiKey",
+        in: "cookie",
+        name: "__Host-session",
+        description:
+          "HttpOnly session cookie issued at login (name is `session` " +
+          "only in the insecure dev opt-out SESSION_COOKIE_SECURE=false). " +
+          "The wired app accepts no bearer token and ignores identity " +
+          "headers (x-user-id, x-tenant-id, ...).",
+      },
+    },
+    parameters: {
+      CsrfToken: {
+        name: CSRF_HEADER,
+        in: "header",
+        required: false,
+        description:
+          "Session-bound CSRF token (readable __Host-csrf cookie, or " +
+          "GET /api/v1/auth/csrf). Required on cookie-authenticated " +
+          "writes to non-public routes; missing/mismatched is 403 " +
+          "CSRF_FORBIDDEN.",
+        schema: { type: "string" },
+      },
+    },
+    requestBodies: {
+      JsonObjectBody: {
+        required: false,
+        description:
+          "JSON object body (empty body is accepted by the pipeline " +
+          "and treated as {}). Fields are module-specific and not yet " +
+          "schema-described — see x-schema-status. Non-JSON content " +
+          "types are 415; bodies over the server cap are 413.",
+        content: {
+          "application/json": { schema: { $ref: "#/components/schemas/JsonObject" } },
+        },
+      },
+    },
+    schemas: {
+      JsonObject: {
+        type: "object",
+        additionalProperties: true,
+        description: "Free-form JSON object; per-endpoint fields are not yet schema-described.",
+      },
+      SuccessEnvelope: {
+        type: "object",
+        required: ["data", "requestId"],
+        properties: {
+          data: {
+            description: "Module-specific payload (free-form until per-endpoint schemas land).",
+          },
+          requestId: { type: "string", format: "uuid" },
+        },
+        additionalProperties: false,
+      },
+      BilingualMessage: {
+        type: "object",
+        required: ["en", "bn"],
+        properties: {
+          en: { type: "string" },
+          bn: { type: "string" },
+        },
+        additionalProperties: false,
+      },
+      ErrorEnvelope: {
+        type: "object",
+        required: ["error", "requestId"],
+        properties: {
+          error: {
+            type: "object",
+            required: ["code", "message"],
+            properties: {
+              code: { type: "string", description: "Machine-readable error code, e.g. PERMISSION_DENIED." },
+              message: { $ref: "#/components/schemas/BilingualMessage" },
+              details: {
+                type: "object",
+                additionalProperties: true,
+                description: "Scrubbed machine detail (never secrets/PII); absent when none.",
+              },
+            },
+            additionalProperties: false,
+          },
+          requestId: { type: "string", format: "uuid" },
+        },
+        additionalProperties: false,
+      },
+    },
+    responses: {
+      Success: {
+        description:
+          "Success envelope. The exact 2xx status is module-specific " +
+          "(200 reads, 201 creates, 202 accepted) and not carried by " +
+          "the route table, so it is documented as 2XX, not guessed.",
+        content: {
+          "application/json": { schema: { $ref: "#/components/schemas/SuccessEnvelope" } },
+        },
+      },
+      BadRequest: errorResponse("400 BAD_REQUEST / INVALID_JSON — malformed JSON or a body that is not a JSON object, or module validation failure."),
+      Unauthenticated: errorResponse("401 UNAUTHENTICATED — no verified session (501 AUTH_NOT_CONFIGURED on a server with no verifier wired)."),
+      Forbidden: errorResponse("403 PERMISSION_DENIED (missing RBAC grant / tenant context) or CSRF_FORBIDDEN (origin or x-csrf-token mismatch)."),
+      PayloadTooLarge: errorResponse("413 PAYLOAD_TOO_LARGE — body over the server cap (1 MB by default)."),
+      UnsupportedMediaType: errorResponse("415 UNSUPPORTED_MEDIA_TYPE — writes must be application/json."),
+      RateLimited: {
+        ...errorResponse("429 RATE_LIMITED — per-IP (and per-account) fixed-window limit; retry after the stated delay."),
+        headers: {
+          "Retry-After": { description: "Seconds to wait before retrying.", schema: { type: "integer" } },
+          "RateLimit-Limit": { schema: { type: "integer" } },
+          "RateLimit-Remaining": { schema: { type: "integer" } },
+          "RateLimit-Reset": { schema: { type: "integer" } },
+        },
+      },
+      InternalError: errorResponse("500 INTERNAL — internals are never leaked in the body; quote the requestId when reporting."),
+    },
+  };
+}
+
+/**
+ * Build the document from route-table rows
+ * ({ method, path, permission, module } — router.list() shape).
+ * Throws on duplicate routes, duplicate operationIds, invalid
+ * methods/permissions, and stale overrides: a document that cannot
+ * be generated truthfully must fail loudly, not drift quietly.
+ */
+export function buildOpenApiDocument(routes, { info = OPENAPI_INFO, overrides = {} } = {}) {
+  if (!Array.isArray(routes)) throw new TypeError("routes must be an array (router.list())");
+  const seenRoutes = new Set();
+  const seenOperationIds = new Map();
+  const paths = {};
+  const tagCounts = new Map();
+
+  const sorted = [...routes].sort((a, b) =>
+    String(a.path).localeCompare(String(b.path)) ||
+    METHOD_ORDER.indexOf(String(a.method).toLowerCase()) -
+      METHOD_ORDER.indexOf(String(b.method).toLowerCase()));
+
+  for (const route of sorted) {
+    const method = String(route?.method ?? "").toUpperCase();
+    if (!HTTP_METHODS.includes(method)) throw new TypeError(`unsupported method: ${route?.method}`);
+    assertValidPermission(route.permission, `${method} ${route.path}`);
+    const key = `${method} ${route.path}`;
+    if (seenRoutes.has(key)) throw new Error(`duplicate route ${key} in route table`);
+    seenRoutes.add(key);
+
+    const operation = operationFor({ ...route, method }, overrides[key]);
+    const clash = seenOperationIds.get(operation.operationId);
+    if (clash) {
+      throw new Error(`operationId collision "${operation.operationId}" for ${clash} and ${key}`);
+    }
+    seenOperationIds.set(operation.operationId, key);
+
+    const openApiPath = toOpenApiPath(route.path);
+    paths[openApiPath] ??= {};
+    paths[openApiPath][method.toLowerCase()] = operation;
+    const moduleName = route.module ?? "server";
+    tagCounts.set(moduleName, (tagCounts.get(moduleName) ?? 0) + 1);
+  }
+
+  for (const key of Object.keys(overrides)) {
+    if (!seenRoutes.has(key)) {
+      throw new Error(`stale OpenAPI override for "${key}": no such route in the route table (SPEC_DRIFT)`);
+    }
+  }
+
+  // Re-emit paths in sorted order with canonical method order, so
+  // shuffled input still produces byte-identical output.
+  const orderedPaths = {};
+  for (const p of Object.keys(paths).sort()) {
+    orderedPaths[p] = {};
+    for (const m of METHOD_ORDER) {
+      if (paths[p][m]) orderedPaths[p][m] = paths[p][m];
+    }
+  }
+
+  return {
+    openapi: OPENAPI_VERSION,
+    info: { ...info },
+    servers: [{ url: "/", description: "Same origin as the API server; no public domain is claimed." }],
+    security: [{ sessionCookie: [] }],
+    tags: [...tagCounts.keys()].sort().map((name) => ({
+      name,
+      description: `${tagCounts.get(name)} operation(s) registered by the "${name}" module.`,
+    })),
+    paths: orderedPaths,
+    components: components(),
+  };
+}
+
+/** Canonical serialization: the exact bytes docs/api/openapi.json must hold. */
+export function serializeOpenApiDocument(doc) {
+  return `${JSON.stringify(doc, null, 2)}\n`;
+}
+
+/**
+ * Structural self-check (no external validator dependency): every
+ * operationId unique, every templated path param declared, every
+ * $ref resolvable inside the document, every tag declared, every
+ * operation has responses, dotted x-permission implies security.
+ * Returns a list of problems ([] = structurally sound). This is a
+ * consistency check, not a full OpenAPI schema validation — stated
+ * as such wherever it is used.
+ */
+export function validateOpenApiDocument(doc) {
+  const problems = [];
+  if (doc?.openapi !== OPENAPI_VERSION) problems.push(`openapi must be ${OPENAPI_VERSION}`);
+  if (!doc?.info?.title || !doc?.info?.version) problems.push("info.title/info.version required");
+  const declaredTags = new Set((doc?.tags ?? []).map((t) => t.name));
+  const operationIds = new Set();
+  let operations = 0;
+
+  const resolveRef = (ref) => {
+    if (!ref.startsWith("#/")) return false;
+    let node = doc;
+    for (const part of ref.slice(2).split("/")) {
+      node = node?.[part.replace(/~1/g, "/").replace(/~0/g, "~")];
+      if (node === undefined) return false;
+    }
+    return true;
+  };
+  const checkRefs = (node, where) => {
+    if (!node || typeof node !== "object") return;
+    if (typeof node.$ref === "string" && !resolveRef(node.$ref)) {
+      problems.push(`unresolvable $ref ${node.$ref} at ${where}`);
+    }
+    for (const [k, v] of Object.entries(node)) checkRefs(v, `${where}.${k}`);
+  };
+  checkRefs(doc?.paths ?? {}, "paths");
+  checkRefs(doc?.components ?? {}, "components");
+
+  for (const [p, item] of Object.entries(doc?.paths ?? {})) {
+    const templated = [...p.matchAll(/\{([^}]+)\}/g)].map((m) => m[1]);
+    for (const [method, operation] of Object.entries(item)) {
+      if (!METHOD_ORDER.includes(method)) {
+        problems.push(`unknown method "${method}" at ${p}`);
+        continue;
+      }
+      operations += 1;
+      const where = `${method.toUpperCase()} ${p}`;
+      if (!operation.operationId) problems.push(`${where}: missing operationId`);
+      else if (operationIds.has(operation.operationId)) problems.push(`${where}: duplicate operationId ${operation.operationId}`);
+      else operationIds.add(operation.operationId);
+      if (!operation.responses || Object.keys(operation.responses).length === 0) {
+        problems.push(`${where}: no responses`);
+      }
+      for (const tag of operation.tags ?? []) {
+        if (!declaredTags.has(tag)) problems.push(`${where}: undeclared tag "${tag}"`);
+      }
+      const declaredParams = new Set(
+        (operation.parameters ?? []).filter((x) => x.in === "path").map((x) => x.name));
+      for (const name of templated) {
+        if (!declaredParams.has(name)) problems.push(`${where}: path param {${name}} not declared`);
+      }
+      for (const name of declaredParams) {
+        if (!templated.includes(name)) problems.push(`${where}: declared path param "${name}" not in path`);
+      }
+      if (isDottedPermission(operation["x-permission"]) &&
+          Array.isArray(operation.security) && operation.security.length === 0) {
+        problems.push(`${where}: dotted permission but security opted out`);
+      }
+      if (isPublicPermission(operation["x-permission"]) &&
+          !(Array.isArray(operation.security) && operation.security.length === 0)) {
+        problems.push(`${where}: public permission but security not opted out`);
+      }
+    }
+  }
+  if (operations === 0) problems.push("document has no operations");
+  return problems;
+}
+
+/** Operation keys "METHOD /path" in a document, for drift summaries. */
+export function operationKeys(doc) {
+  const keys = [];
+  for (const [p, item] of Object.entries(doc?.paths ?? {})) {
+    for (const method of Object.keys(item)) keys.push(`${method.toUpperCase()} ${p}`);
+  }
+  return keys.sort();
+}

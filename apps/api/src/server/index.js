@@ -16,6 +16,10 @@ export { registerAiEarningModules, aiHttpError } from "./ai-earning-wiring.js";
 export { registerInfraModules, infraHttpError } from "./infra-wiring.js";
 export { healthRoutes, readiness, readinessAsync } from "./health.js";
 export {
+  buildOpenApiDocument, serializeOpenApiDocument, validateOpenApiDocument,
+  operationKeys, operationIdFor, toOpenApiPath, OPENAPI_VERSION, OPENAPI_INFO,
+} from "./openapi.js";
+export {
   createPostgresWiring,
   POSTGRES_DURABLE_MODULES, POSTGRES_SNAPSHOT_MODULES, POSTGRES_IN_MEMORY_MODULES,
 } from "./postgres-wiring.js";
