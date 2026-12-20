@@ -2,8 +2,9 @@
  * Contract: management is scoped to the bound tenant context, manage
  * controls follow the server-reported own role (owner/admin), list
  * sections show the server's answer or refusal verbatim, invite is
- * pending-only (no membership until accept), accept/decline work by
- * invite id (no my-invites endpoint exists), and no request body ever
+ * pending-only (no membership until accept), Wave 26 my-invites
+ * list (GET /tenants/my-invites) with per-row accept/decline plus
+ * the paste-an-id fallback, and no request body ever
  * carries a tenantId. Real-server proof lives in real-api-e2e. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -40,9 +41,9 @@ const ready = (data, errors = {}, extra = {}) =>
 const render = (locale, a, state) => renderApp({
   hash: "#/tenants", locale, auth: a, pageState: { tenants: state } });
 
-test("i18n parity: 32 members keys both locales, one toggle, roles counted", () => {
+test("i18n parity: 37 members keys both locales, one toggle, roles counted", () => {
   const keys = Object.keys(DICT.bn).filter((k) => k.startsWith("members."));
-  assert.equal(keys.length, 32, `counted ${keys.length} members keys`);
+  assert.equal(keys.length, 37, `counted ${keys.length} members keys`);
   for (const key of keys) {
     assert.ok(DICT.bn[key]?.length > 0, `bn ${key}`);
     assert.ok(DICT.en[key]?.length > 0, `en ${key}`);
@@ -81,7 +82,9 @@ test("owner: list, invite form, role forms, remove, revoke, leave, respond", () 
     assert.ok(html.includes('name="intent" value="accept"'));
     assert.ok(html.includes('name="intent" value="decline"'));
     assert.ok(html.includes(escapeHtml(t(locale, "members.respondLead"))),
-      "no-my-invites honesty stated");
+      "id fallback stated");
+    assert.ok(html.includes(escapeHtml(t(locale, "members.myInvitesTitle"))),
+      "my-invites section present");
     for (const role of TENANT_ROLES) {
       assert.ok(html.includes(`<option value="${role}"`), `role ${role} offered`);
     }
@@ -130,6 +133,49 @@ test("no context: pick-first, no member state claimed, respond still offered", (
     "signed out: no respond form");
 });
 
+test("my invites: server rows, accept/decline per row, suspended note, empty/error", () => {
+  const MY = [
+    { id: "my-<i>1</i>", tenantId: "tn-9", tenantSlug: "college",
+      tenantName: "College <b>X</b>", tenantStatus: "active",
+      role: "manager", status: "pending",
+      expiresAt: "2026-12-27T00:00:00Z", createdAt: "2026-12-20T00:00:00Z" },
+    { id: "my-2", tenantId: "tn-8", tenantSlug: "madrasa",
+      tenantName: "Madrasa", tenantStatus: "suspended",
+      role: "viewer", status: "pending",
+      expiresAt: "2026-12-28T00:00:00Z", createdAt: "2026-12-20T00:00:00Z" },
+  ];
+  for (const locale of LOCALES) {
+    // No bound context: an invited non-member still sees the list.
+    const html = render(locale, auth(null),
+      ready({ tenants: [], myInvites: MY }));
+    assert.ok(html.includes(escapeHtml(t(locale, "members.myInvitesLead"))), locale);
+    assert.ok(html.includes("College &lt;b&gt;X&lt;/b&gt;"), "tenant name escaped");
+    assert.ok(!html.includes("<b>X</b>"), "no injected markup");
+    assert.ok(html.includes("<code>college</code>"));
+    assert.equal((html.match(/data-action="tenant-my-invite-accept"/g) ?? []).length, 2,
+      "one accept per invite");
+    assert.equal((html.match(/data-action="tenant-my-invite-decline"/g) ?? []).length, 2,
+      "one decline per invite");
+    assert.ok(html.includes('data-id="my-&lt;i&gt;1&lt;/i&gt;"'),
+      "invite id escaped in attribute");
+    assert.ok(html.includes(escapeHtml(t(locale, "members.myInviteSuspended"))),
+      "suspended tenant explained");
+    assert.ok(html.includes('data-page-form="tenant-invite-respond"'),
+      "id fallback kept");
+    assert.equal((html.match(/data-action="lang"/g) ?? []).length, 1,
+      "exactly one toggle");
+  }
+  const empty = render("bn", auth(null), ready({ tenants: [], myInvites: [] }));
+  assert.ok(empty.includes(escapeHtml(t("bn", "members.myInvitesNone"))),
+    "server empty list stated, not invented");
+  const failed = render("en", auth(null), ready({ tenants: [] },
+    { myInvites: { message: "invites down <b>now</b>", code: "INTERNAL" } }));
+  assert.ok(failed.includes("invites down &lt;b&gt;now&lt;/b&gt;"),
+    "list refusal verbatim and escaped");
+  assert.ok(!failed.includes('data-action="tenant-my-invite-accept"'),
+    "no control invented on failure");
+});
+
 test("validators: account/role/invite-id/intent", () => {
   assert.deepEqual(validateMemberInvite({ accountId: " a-1 ", role: "admin" }),
     { values: { accountId: "a-1", role: "admin" }, errors: {} });
@@ -155,6 +201,7 @@ test("api client: paths, methods, bodies carry no tenantId, bad shapes refused",
     "POST /api/v1/tenants/tn-1/members":
       { id: "inv-9", status: "pending", accountId: "new-3", role: "member" },
     "GET /api/v1/tenants/tn-1/invites": { invites: INVITES },
+    "GET /api/v1/tenants/my-invites": { invites: INVITES },
     "POST /api/v1/tenants/invites/inv-9/accept":
       { accountId: "me-1", role: "member", tenantId: "tn-1" },
     "POST /api/v1/tenants/invites/inv-9/decline": { declined: true },
@@ -171,6 +218,7 @@ test("api client: paths, methods, bodies carry no tenantId, bad shapes refused",
   assert.equal((await api.tenantInviteMember("tn-1",
     { accountId: "new-3", role: "member" })).status, "pending");
   assert.equal((await api.tenantInvites("tn-1")).length, 1);
+  assert.equal((await api.tenantMyInvites()).length, 1);
   assert.equal((await api.tenantAcceptInvite("inv-9")).role, "member");
   assert.equal((await api.tenantDeclineInvite("inv-9")).declined, true);
   assert.equal((await api.tenantRevokeInvite("tn-1", "inv-9")).revoked, true);
@@ -191,13 +239,14 @@ test("api client: paths, methods, bodies carry no tenantId, bad shapes refused",
   }
   assert.deepEqual(JSON.parse(calls[1].opts.body),
     { accountId: "new-3", role: "member" });
-  assert.deepEqual(JSON.parse(calls[6].opts.body), { role: "admin" });
+  assert.deepEqual(JSON.parse(calls[7].opts.body), { role: "admin" });
 
   const bad = createApiClient({ cookieReader: () => "",
     fetchImpl: async () => ({ ok: true, status: 200,
       json: async () => ({ data: { nope: true }, requestId: "r" }) }) });
   for (const run of [
     () => bad.tenantMembers("tn-1"),
+    () => bad.tenantMyInvites(),
     () => bad.tenantInviteMember("tn-1", { accountId: "a", role: "member" }),
     () => bad.tenantAcceptInvite("inv-9"),
     () => bad.tenantDeclineInvite("inv-9"),
@@ -213,6 +262,11 @@ test("main wiring + mobile CSS: context-only tenant, actions wired", () => {
   assert.match(main, /api\.tenantMembers\(auth\.me\.tenantId\)/,
     "members fetched for the bound context only");
   assert.match(main, /api\.tenantInvites\(auth\.me\.tenantId\)/);
+  assert.ok(main.includes('["myInvites", () => api.tenantMyInvites()]'),
+    "my invites load without a tenant context");
+  for (const needle of ["tenant-my-invite-accept", "tenant-my-invite-decline"]) {
+    assert.ok(main.includes(needle), needle);
+  }
   for (const needle of ["tenant-member-invite", "tenant-member-role",
     "tenant-invite-respond", "tenant-member-remove",
     "tenant-invite-revoke", "tenant-member-leave",

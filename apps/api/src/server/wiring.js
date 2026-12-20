@@ -226,6 +226,7 @@ export const TENANT_ROUTE_PERMISSIONS = Object.freeze({
   "PATCH /api/v1/tenants/:id/settings": "tenant.settings.update",
   "GET /api/v1/tenants/:id/members": "tenant.member.read",
   "POST /api/v1/tenants/:id/members": "tenant.member.invite",
+  "POST /api/v1/tenants/:id/members/invite": "tenant.member.invite",
   "PATCH /api/v1/tenants/:id/members/:accountId/role": "tenant.rbac.assign",
   "POST /api/v1/tenants/:id/submit-review": "tenant.settings.update",
   "POST /api/v1/tenants/:id/exports": "tenant.data.export",
@@ -564,6 +565,13 @@ export async function createWiredApp({
   });
   const tenant = new TenantService({
     repo: new InMemoryTenantRepository(),
+    // Wave 26: invite-by-email/handle resolution. Host-only; the
+    // tenant endpoint answers one uniform shape either way, so this
+    // never becomes an existence oracle. Works in PG mode too: only
+    // the repo is injected there, the service is built here where
+    // the (possibly PG-backed) identity service exists.
+    resolveInviteTarget: ({ kind, value }) =>
+      identity.resolveAccountIdForInvite(kind, value),
     ...(now ? { now } : {}),
     ...tenantDeps,
   });

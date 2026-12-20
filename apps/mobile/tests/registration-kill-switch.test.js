@@ -36,13 +36,16 @@ test("registration: consent version is the server's fresh answer, input spoof ig
     async currentTerms() {
       calls.push("terms");
       return { version: "v9-server", placeholder: false,
-        contentRef: "terms/v9", acceptedVersions: ["v9-server"] };
+        consentKind: "terms-consent", contentRef: "terms/v9",
+        contentHash: "sha256:v9", acceptedVersions: ["v9-server"] };
     },
     async register(values) {
       calls.push("register");
       assert.equal(values.termsVersion, "v9-server");
       assert.equal(values.termsAccepted, true);
-      return { accepted: true, emailVerified: false };
+      return { accepted: true, emailVerified: false,
+        terms: { version: "v9-server", placeholder: false,
+          consentKind: "terms-consent", contentHash: "sha256:v9" } };
     },
   };
   const done = await submitRegistration(api, TERMS_UNKNOWN,
@@ -51,6 +54,9 @@ test("registration: consent version is the server's fresh answer, input spoof ig
   assert.equal(done.result.accepted, true);
   assert.equal(done.state.current.version, "v9-server");
   assert.equal(done.state.acceptanceStatus, "consent-submitted");
+  assert.equal(done.state.current.consentKind, "terms-consent");
+  assert.equal(done.state.acceptedConsentKind, "terms-consent");
+  assert.equal(done.state.requiresReconsent, null); // until /terms/me
   assert.deepEqual(calls, ["terms", "register"]); // terms first, always
   assert.doesNotMatch(JSON.stringify(done.state), /correct-horse-9/);
 });
@@ -83,8 +89,9 @@ test("registration: terms load failure is honest and register is never attempted
   let registerCalls = 0;
   const api = {
     async currentTerms() {
-      return { version: "v9-server", placeholder: true, contentRef: null,
-        acceptedVersions: ["v9-server"] };
+      return { version: "v9-server", placeholder: true,
+        consentKind: "placeholder-consent", contentRef: null,
+        contentHash: null, acceptedVersions: ["v9-server"] };
     },
     async register() { registerCalls++; },
   };
@@ -116,13 +123,17 @@ test("register screen: version unknown/error disables submit, ready shows server
   assert.equal(errored.submit.enabled, false);
 
   const readyState = toggleTermsConsent({ ...TERMS_UNKNOWN,
-    current: { version: "v9-server", placeholder: true, contentRef: null } }, true);
+    current: { version: "v9-server", placeholder: true,
+      consentKind: "placeholder-consent", contentRef: null,
+      contentHash: null } }, true);
   const ready = registerScreen({ locale: "bn", session: signedOut,
     termsState: readyState });
   assert.equal(ready.terms.state, "ready");
   assert.equal(ready.terms.version, "v9-server");
   assert.match(ready.terms.versionLabel, /v9-server/);
   assert.ok(ready.terms.placeholderNotice);
+  assert.equal(ready.terms.consentKind, "placeholder-consent");
+  assert.match(ready.terms.consentKindLabel, /placeholder-consent/);
   assert.equal(ready.submit.enabled, true);
   const consent = ready.fields.find((f) => f.name === "termsAccepted");
   assert.equal(consent.checked, true);

@@ -1,6 +1,7 @@
-/** Wave 25 Dev5: tenant member management model + client + screen.
- * Server state/refusals verbatim, cache dropped on switch, my
- * invite by handed-in id only (no my-invites list endpoint). */
+/** Wave 25/26 Dev5: tenant member management model + client +
+ * screen. Server state/refusals verbatim, cache dropped on
+ * switch, my-invites list (GET /tenants/my-invites) with
+ * accept/decline from the list, handed-in id as fallback. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -10,7 +11,8 @@ import {
 import {
   MEMBERS_UNKNOWN, acceptMyTenantInvite, canManageMembers,
   canReadMembers, changeTenantMemberRole, declineMyTenantInvite,
-  inviteTenantMember, loadTenantMembers, membersReducer,
+  inviteTenantMember, loadMyTenantInvites, loadTenantMembers,
+  membersReducer,
   presentMyInvite, removeTenantMember, revokeTenantInvite,
 } from "../src/tenant-members.js";
 import { createTenantCache, switchTenant, TENANT_UNKNOWN } from "../src/tenant.js";
@@ -24,6 +26,13 @@ const member = (accountId, role) => ({
 const invite = (id, accountId, role = "member") => ({
   id, tenantId: "t1", accountId, role, status: "pending",
   expiresAt: "2026-12-27T00:00:00Z", createdAt: "2026-12-20T00:00:00Z",
+});
+const myInviteRow = (id, over = {}) => ({
+  id, tenantId: "t7", tenantSlug: "shop-seven",
+  tenantName: "Shop Seven", tenantStatus: "active",
+  role: "member", status: "pending",
+  expiresAt: "2026-12-27T00:00:00Z", createdAt: "2026-12-20T00:00:00Z",
+  ...over,
 });
 const httpError = (status, code, bn = "সার্ভারের বার্তা", en = "server message") =>
   new ApiError({ kind: "http", status, code, messageBn: bn, messageEn: en });
@@ -359,6 +368,151 @@ test("my invite: presented unknown, accept/decline from server, refusal verbatim
     MEMBERS_UNKNOWN, " ");
   assert.equal(calls, 0);
   assert.equal(bad.fieldErrors.inviteId, "err.inviteId");
+});
+
+test("client: my-invites exact path, picked fields, malformed is bad_response", async () => {
+  const row = myInviteRow("i9");
+  const { calls, fetchImpl } = fakeFetch([
+    { status: 200, data: { invites: [
+      { ...row, accountId: "drop", invitedByAccountId: "drop" }] } },
+  ]);
+  assert.deepEqual(await client(fetchImpl).myTenantInvites(),
+    { invites: [row] });
+  assert.deepEqual(calls.map((c) => [c.method,
+    c.url.replace("http://127.0.0.1:9", "")]),
+    [["GET", "/api/v1/tenants/my-invites"]]);
+  // Empty list is a real server answer, distinct from not loaded.
+  const empty = fakeFetch([{ status: 200, data: { invites: [] } }]);
+  assert.deepEqual(await client(empty.fetchImpl).myTenantInvites(),
+    { invites: [] });
+  const bad = [
+    { invites: "nope" },
+    { invites: [{ ...row, status: "accepted" }] },
+    { invites: [{ ...row, tenantStatus: "gone" }] },
+    { invites: [{ ...row, role: "superuser" }] },
+    { invites: [{ ...row, tenantName: "" }] },
+    { invites: [row, row] }, // duplicate ids
+  ];
+  for (const data of bad) {
+    const { fetchImpl: impl } = fakeFetch([{ status: 200, data }]);
+    await assert.rejects(client(impl).myTenantInvites(),
+      (err) => err.kind === "bad_response", JSON.stringify(data));
+  }
+});
+
+test("my invites: load verbatim, accept/decline from list, refusal keeps row", async () => {
+  const rows = [myInviteRow("i9"),
+    myInviteRow("i10", { tenantId: "t8", tenantSlug: "school-eight",
+      tenantName: "School Eight", tenantStatus: "suspended",
+      role: "viewer" })];
+  const api = {
+    myTenantInvites: async () => ({ invites: rows }),
+    acceptTenantInvite: async (id) => {
+      assert.equal(id, "i9");
+      return { accountId: "me", role: "member", tenantId: "t7" };
+    },
+    declineTenantInvite: async (id) => {
+      assert.equal(id, "i10");
+      return { declined: true };
+    },
+  };
+  assert.equal(MEMBERS_UNKNOWN.myInvites, null); // not loaded, not []
+  const loaded = await loadMyTenantInvites(api, MEMBERS_UNKNOWN);
+  assert.equal(loaded.error, null);
+  assert.deepEqual(loaded.state.myInvites, rows); // server order/fields
+  assert.equal(loaded.state.myInvitesStatus, "ready");
+
+  const accepted = await acceptMyTenantInvite(api, loaded.state, "i9");
+  assert.equal(accepted.error, null);
+  assert.deepEqual(accepted.state.myInvites.map((i) => i.id), ["i10"]);
+  assert.equal(accepted.state.myInvite.status, "accepted");
+  assert.equal(accepted.state.notice, "member.acceptedNotice");
+  assert.equal(accepted.state.busyInviteId, null);
+
+  const declined = await declineMyTenantInvite(api, accepted.state, "i10");
+  assert.deepEqual(declined.state.myInvites, []);
+  assert.equal(declined.state.notice, "member.declinedNotice");
+
+  // Refusal: row stands, server error verbatim, nothing claimed.
+  const invalid = httpError(409, "INVITE_INVALID",
+    "এই আমন্ত্রণ আর বৈধ নয়।", "This invitation is no longer valid.");
+  const refusing = { acceptTenantInvite: async () => { throw invalid; } };
+  const refused = await acceptMyTenantInvite(refusing, loaded.state, "i9");
+  assert.equal(refused.error, invalid);
+  assert.deepEqual(refused.state.myInvites, rows);
+  assert.equal(refused.state.busyInviteId, null);
+
+  // List load refusal: unknown stays null; loaded rows stand.
+  const unauth = httpError(401, "UNAUTHENTICATED", "লগইন করুন", "sign in");
+  const down = { myTenantInvites: async () => { throw unauth; } };
+  const failedFirst = await loadMyTenantInvites(down, MEMBERS_UNKNOWN);
+  assert.equal(failedFirst.error, unauth);
+  assert.equal(failedFirst.state.myInvites, null);
+  assert.equal(failedFirst.state.myInvitesStatus, "error");
+  assert.equal(failedFirst.state.myInvitesError, unauth);
+  const failedRefresh = await loadMyTenantInvites(down, loaded.state);
+  assert.deepEqual(failedRefresh.state.myInvites, rows);
+
+  // Account-scoped: tenant-context events never drop the list.
+  for (const event of [{ type: "no-tenant" },
+    { type: "context-mismatch", tenantId: "t2" }, { type: "left" }]) {
+    assert.deepEqual(
+      membersReducer(loaded.state, event).myInvites, rows, event.type);
+  }
+  assert.equal(membersReducer(loaded.state, { type: "reset" }).myInvites,
+    null);
+});
+
+test("screen: my-invites rows bn/en, suspended accept blocked, empty/unknown honest", async () => {
+  const session = { status: "signedIn", accountId: "me" };
+  const rows = [myInviteRow("i9"),
+    myInviteRow("i10", { tenantStatus: "suspended", role: "viewer" })];
+  const loaded = await loadMyTenantInvites(
+    { myTenantInvites: async () => ({ invites: rows }) },
+    MEMBERS_UNKNOWN);
+  const bn = tenantMembersScreen(
+    { locale: "bn", session, membersState: loaded.state });
+  assert.equal(bn.header.toggle.id, "language-toggle");
+  assert.equal(bn.myInvite.listState, "ready");
+  assert.equal(bn.myInvite.items.length, 2);
+  assert.equal(bn.myInvite.items[0].tenantName, "Shop Seven");
+  assert.equal(bn.myInvite.items[0].tenantSlug, "shop-seven");
+  assert.equal(bn.myInvite.items[0].tenantStatusLabel, "চালু");
+  assert.equal(bn.myInvite.items[0].statusLabel, "গ্রহণের অপেক্ষায়");
+  assert.deepEqual(
+    [bn.myInvite.items[0].acceptAction.inviteId,
+     bn.myInvite.items[0].declineAction.inviteId], ["i9", "i9"]);
+  assert.equal(bn.myInvite.emptyLabel, null);
+  // Suspended tenant: listed with status, accept withheld with
+  // the reason, decline still offered (server allows decline).
+  assert.equal(bn.myInvite.items[1].tenantStatusLabel, "স্থগিত");
+  assert.equal(bn.myInvite.items[1].acceptAction, null);
+  assert.match(bn.myInvite.items[1].acceptBlockedLabel, /স্থগিত/);
+  assert.equal(bn.myInvite.items[1].declineAction.inviteId, "i10");
+  assert.match(bn.myInvite.lead, /তালিকা থেকে/);
+
+  const en = tenantMembersScreen(
+    { locale: "en", session, membersState: loaded.state });
+  assert.equal(en.header.toggle.label, "বাংলা");
+  assert.equal(en.myInvite.items[1].tenantStatusLabel, "Suspended");
+  assert.match(en.myInvite.items[1].acceptBlockedLabel, /suspended/);
+
+  const empty = tenantMembersScreen({ locale: "bn", session,
+    membersState: { ...MEMBERS_UNKNOWN, myInvites: [],
+      myInvitesStatus: "ready" } });
+  assert.deepEqual(empty.myInvite.items, []);
+  assert.match(empty.myInvite.emptyLabel, /কোনো অপেক্ষমাণ আমন্ত্রণ নেই/);
+  const unknown = tenantMembersScreen({ locale: "en", session,
+    membersState: MEMBERS_UNKNOWN });
+  assert.deepEqual(unknown.myInvite.items, []);
+  assert.equal(unknown.myInvite.emptyLabel, null); // not claimed empty
+  assert.match(unknown.myInvite.unknownLabel, /not loaded yet/);
+  const errored = tenantMembersScreen({ locale: "en", session,
+    membersState: { ...MEMBERS_UNKNOWN, myInvitesStatus: "error",
+      myInvitesError: httpError(401, "UNAUTHENTICATED",
+        "লগইন করুন", "Please sign in.") } });
+  assert.equal(errored.myInvite.listError, "Please sign in.");
+  assert.ok(errored.myInvite.retryLabel);
 });
 
 test("screen: owner controls, admin rank cap, manager read-only, forbidden, one toggle bn/en", async () => {

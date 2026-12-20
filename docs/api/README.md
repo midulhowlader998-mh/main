@@ -51,7 +51,7 @@ envelope; the raw document is this directory's `openapi.json`.
   writes to non-public routes, and the pipeline error responses
   (400/401/403/413/415/429/500 as applicable; `GET /health` is
   rate-limit-exempt and claims no 429).
-- **Real body schemas on core routes (135 operations):** auth
+- **Real body schemas on core routes (197 operations):** auth
   register/login/step-up/MFA (9), tenant create/context (2), wallet
   payout-destinations (5), wallet account/balance/top-up/payout/
   points (10), billing checkout/payment-intent/subscription/
@@ -64,8 +64,13 @@ envelope; the raw document is this directory's `openapi.json`.
   process-queue/cancel (9 — every notifications route), learning
   courses/lessons/enrol/progress (11), courses catalog/authoring/
   lessons/enrol (11), books catalog/shelf/bookmarks/authoring/
-  chapter-read (11) and shop catalog/shops/products/checkout/
-  orders (12) carry
+  chapter-read (11), shop catalog/shops/products/checkout/
+  orders (12), freelance gigs/proposals/contract/milestone
+  fund/submit/approve (12), creator profiles/tiers/content/
+  access/follow/payout-request (13), portfolio profile/publish/
+  projects/skills/CV/public snapshot+CV (12), jobs board/employers/
+  job/application pipeline (12) and booking offerings/availability/
+  blackouts/slots/book/cancel/confirm-payment (13) carry
   request/response schemas read
   out of the handlers/services/validation code
   (`apps/api/src/server/openapi-overrides.js`), marked
@@ -77,7 +82,12 @@ envelope; the raw document is this directory's `openapi.json`.
   default", courses `Boolean()` flags, books clamped
   `Number()`/truncated paging and exact-`"true"` query flags, shop
   currency uppercasing and `new Date()` sale dates, learning/books/
-  shop slug lowercasing vs courses' exact slug)
+  shop slug lowercasing vs courses' exact slug, freelance/creator/
+  jobs currency uppercasing vs booking's exact-uppercase currency,
+  gig kind/category and job enum lowercasing, portfolio ""/null
+  clearing and slug derivation, booking absent-only defaults where
+  an explicit null is refused, Number()-truncated list paging with
+  non-numeric values ignored)
   or answers malformed credentials with the generic `AUTH_INVALID`,
   the schema description says so. Query/header parameters are
   documented only where the handler actually reads them
@@ -87,7 +97,18 @@ envelope; the raw document is this directory's `openapi.json`.
   `unreadOnly`/`limit`, learning paging/status/level/search and
   enrol `Idempotency-Key`, courses `includeDrafts`, books catalog/
   shelf filters, shop product filters, checkout `Idempotency-Key`
-  and orders `as`).
+  and orders `as`, freelance gig filters, creator/profile/content
+  paging and payout `Idempotency-Key`, portfolio public
+  skill/q/theme/paging, jobs board/employer filters, booking
+  hostId, slot from/to/onlyAvailable and book `Idempotency-Key`).
+  Paid/escrow honesty is in the schemas: the wired app injects no
+  freelance escrow verifier (fund is 503, milestone stays
+  pending_funding; approve records ledger instructions, not a
+  payment), no creator entitlement lookup (paid/members bodies stay
+  locked, payout requests are `requested`, never paid), no
+  portfolio institution resolver (owner claims stay self_reported)
+  and no booking paymentVerifier/refundProcessor (paid bookings
+  stay pending_payment, refunds stay pending).
 - **Envelope-only bodies everywhere else:** the
   route table carries no body schemas, so none are invented. Those
   operations are marked `x-schema-status: "envelope-only"`; success

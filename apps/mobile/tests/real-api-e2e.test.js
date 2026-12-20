@@ -34,7 +34,8 @@ import {
 } from "../src/terms.js";
 import {
   MEMBERS_UNKNOWN, acceptMyTenantInvite, changeTenantMemberRole,
-  declineMyTenantInvite, inviteTenantMember, loadTenantMembers,
+  declineMyTenantInvite, inviteTenantMember, loadMyTenantInvites,
+  loadTenantMembers,
   presentMyInvite, removeTenantMember, revokeTenantInvite,
 } from "../src/tenant-members.js";
 import { checkSession } from "../src/session.js";
@@ -216,8 +217,11 @@ test("real API: register->login->tenant->destination pending->payout refusal->te
     let terms = (await loadTerms(api, TERMS_UNKNOWN)).state;
     assert.equal(terms.current.version, "v1");
     assert.equal(terms.current.placeholder, true);
+    assert.equal(terms.current.consentKind, "placeholder-consent");
     assert.equal(terms.current.contentRef, null);
+    assert.equal(terms.current.contentHash, null);
     assert.equal(terms.acceptanceStatus, "unknown");
+    assert.equal(terms.requiresReconsent, null); // not reported yet
 
     // Register with consent for the server-issued version, then login.
     terms = toggleTermsConsent(terms, true);
@@ -230,6 +234,12 @@ test("real API: register->login->tenant->destination pending->payout refusal->te
     assert.deepEqual(reg.fieldErrors, {});
     assert.equal(reg.state.current.version, terms.current.version);
     assert.equal(reg.result.accepted, true);
+    // Register answer's consent summary, verbatim: placeholder
+    // consent is named as such, never dressed as terms consent.
+    assert.equal(reg.result.terms.consentKind, "placeholder-consent");
+    assert.equal(reg.result.terms.placeholder, true);
+    assert.equal(reg.state.acceptedConsentKind, "placeholder-consent");
+    assert.equal(reg.state.requiresReconsent, null);
     terms = reg.state;
     const login = await submitLogin(api, LOGIN_UNKNOWN,
       { email: "mobile_payout@example.com", password: PASSWORD });
@@ -243,11 +253,17 @@ test("real API: register->login->tenant->destination pending->payout refusal->te
     terms = (await loadTerms(api, terms, { signedIn: true })).state;
     assert.equal(terms.acceptanceStatus, "accepted-current",
       JSON.stringify(terms));
+    assert.equal(terms.acceptedConsentKind, "placeholder-consent");
+    assert.equal(terms.acceptedPlaceholder, true);
+    assert.equal(terms.hasAcceptedCurrent, true);
+    assert.equal(terms.requiresReconsent, false);
     assert.equal(hasAcceptedCurrentTerms(terms), true);
     // Accept action re-records and re-reads; still accepted-current.
     const accepted = await acceptCurrentTerms(api, terms);
     assert.equal(accepted.error, null, JSON.stringify(accepted.error));
+    assert.equal(accepted.result.consentKind, "placeholder-consent");
     assert.equal(accepted.state.acceptanceStatus, "accepted-current");
+    assert.equal(accepted.state.requiresReconsent, false);
 
     // Tenant-less payout list: zero-network no-tenant state.
     let payout = (await loadPayoutDestinations(api, PAYOUT_UNKNOWN, null)).state;
@@ -640,15 +656,34 @@ test("real API: tenant members invite/accept/decline/revoke/role/remove/leave", 
       JSON.stringify(stale.error));
     assert.equal(stale.state.myInvite.status, "unknown");
 
-    // Wrong accepter sees INVITE_NOT_FOUND; the invitee accepts.
+    // My-invites list (Wave 26): only the live invite, addressed
+    // to the invitee, tenant named by the server; the owner's own
+    // list is empty (invites are not addressed to the inviter).
+    const myList = await loadMyTenantInvites(inviteeApi, MEMBERS_UNKNOWN);
+    assert.equal(myList.error, null, JSON.stringify(myList.error));
+    assert.equal(myList.state.myInvites.length, 1);
+    assert.equal(myList.state.myInvites[0].id, second.invite.id);
+    assert.equal(myList.state.myInvites[0].tenantId, tenantId);
+    assert.equal(myList.state.myInvites[0].tenantName,
+      "Mobile Members School");
+    assert.equal(myList.state.myInvites[0].tenantSlug, created.tenant.slug);
+    assert.equal(myList.state.myInvites[0].tenantStatus, "draft");
+    assert.equal(myList.state.myInvites[0].role, "member");
+    assert.equal(myList.state.myInvites[0].status, "pending");
+    const ownerList = await loadMyTenantInvites(ownerApi, MEMBERS_UNKNOWN);
+    assert.deepEqual(ownerList.state.myInvites, []);
+
+    // Wrong accepter sees INVITE_NOT_FOUND; the invitee accepts
+    // from the list row, which then leaves the list.
     const wrong = await acceptMyTenantInvite(ownerApi,
       presentMyInvite(MEMBERS_UNKNOWN, second.invite.id).state);
     assert.equal(wrong.error?.code, "INVITE_NOT_FOUND");
     const accepted = await acceptMyTenantInvite(inviteeApi,
-      presentMyInvite(MEMBERS_UNKNOWN, second.invite.id).state);
+      myList.state, myList.state.myInvites[0].id);
     assert.equal(accepted.error, null, JSON.stringify(accepted.error));
     assert.deepEqual(accepted.result,
       { accountId: inviteeId, role: "member", tenantId });
+    assert.deepEqual(accepted.state.myInvites, []);
 
     // Invitee binds context (me-confirmed), then the member list
     // honestly refuses a plain member: model forbidden + raw 403.
@@ -677,10 +712,17 @@ test("real API: tenant members invite/accept/decline/revoke/role/remove/leave", 
       { accountId: logins.member_decliner.accountId, role: "member" });
     assert.equal(toDecliner.error, null, JSON.stringify(toDecliner.error));
     owner = toDecliner.state;
+    const declinerList = await loadMyTenantInvites(
+      declinerApi, MEMBERS_UNKNOWN);
+    assert.deepEqual(declinerList.state.myInvites.map((i) => i.id),
+      [toDecliner.invite.id]);
     const declined = await declineMyTenantInvite(declinerApi,
-      presentMyInvite(MEMBERS_UNKNOWN, toDecliner.invite.id).state);
+      declinerList.state, declinerList.state.myInvites[0].id);
     assert.equal(declined.error, null, JSON.stringify(declined.error));
     assert.equal(declined.state.myInvite.status, "declined");
+    assert.deepEqual(declined.state.myInvites, []);
+    assert.deepEqual((await loadMyTenantInvites(
+      declinerApi, MEMBERS_UNKNOWN)).state.myInvites, []);
     owner = (await loadOwner(owner, true)).state;
     assert.ok(!owner.invites.some((i) => i.id === toDecliner.invite.id));
     assert.equal(owner.members.length, 2);
@@ -694,6 +736,8 @@ test("real API: tenant members invite/accept/decline/revoke/role/remove/leave", 
     assert.equal(revoked.error, null, JSON.stringify(revoked.error));
     assert.deepEqual(revoked.state.invites, []);
     owner = revoked.state;
+    assert.deepEqual((await loadMyTenantInvites(
+      revokeeApi, MEMBERS_UNKNOWN)).state.myInvites, []);
     const deadAccept = await acceptMyTenantInvite(revokeeApi,
       presentMyInvite(MEMBERS_UNKNOWN, toRevokee.invite.id).state);
     assert.equal(deadAccept.error?.code, "INVITE_INVALID");
@@ -745,8 +789,12 @@ test("real API: tenant members invite/accept/decline/revoke/role/remove/leave", 
       { accountId: inviteeId, role: "member" });
     assert.equal(reinvited.error, null, JSON.stringify(reinvited.error));
     owner = reinvited.state;
+    const reinviteList = await loadMyTenantInvites(
+      inviteeApi, MEMBERS_UNKNOWN);
+    assert.deepEqual(reinviteList.state.myInvites.map((i) => i.id),
+      [reinvited.invite.id]);
     const reaccepted = await acceptMyTenantInvite(inviteeApi,
-      presentMyInvite(MEMBERS_UNKNOWN, reinvited.invite.id).state);
+      reinviteList.state, reinviteList.state.myInvites[0].id);
     assert.equal(reaccepted.error, null, JSON.stringify(reaccepted.error));
     inviteeTenants = await loadTenants(inviteeApi, TENANT_UNKNOWN, null);
     const reswitched = await switchTenant(

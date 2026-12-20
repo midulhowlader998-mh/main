@@ -103,7 +103,7 @@
     },
     {
       "name": "identity",
-      "description": "30 operation(s) registered by the \"identity\" module."
+      "description": "33 operation(s) registered by the \"identity\" module."
     },
     {
       "name": "institution",
@@ -171,7 +171,7 @@
     },
     {
       "name": "tenant",
-      "description": "20 operation(s) registered by the \"tenant\" module."
+      "description": "22 operation(s) registered by the \"tenant\" module."
     },
     {
       "name": "wallet",
@@ -10349,14 +10349,14 @@
     "/api/v1/booking/bookings/{id}": {
       "get": {
         "operationId": "booking_get_api_v1_booking_bookings_by_id",
-        "summary": "GET /api/v1/booking/bookings/:id",
+        "summary": "Get a booking (client, host or admin)",
         "description": "Any verified session.",
         "tags": [
           "booking"
         ],
         "x-module": "booking",
         "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
+        "x-schema-status": "documented",
         "parameters": [
           {
             "name": "id",
@@ -10368,20 +10368,258 @@
           }
         ],
         "responses": {
+          "200": {
+            "description": "The booking; an unpaid hold past its deadline reads as expired, and meetingRef is present only for a confirmed/completed booking.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "slotId",
+                        "offeringId",
+                        "clientId",
+                        "status",
+                        "priceMinor",
+                        "currency",
+                        "policy",
+                        "paymentId",
+                        "paidAt",
+                        "holdExpiresAt",
+                        "refundStatus",
+                        "refundAmountMinor",
+                        "refundId",
+                        "refundedAt",
+                        "refundReason",
+                        "cancelledAt",
+                        "cancelReason",
+                        "notes",
+                        "createdAt",
+                        "updatedAt",
+                        "startAt",
+                        "endAt",
+                        "hostId",
+                        "meetingRef"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "slotId": {
+                          "type": "string"
+                        },
+                        "offeringId": {
+                          "type": "string"
+                        },
+                        "clientId": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "pending_payment",
+                            "confirmed",
+                            "cancelled_by_client",
+                            "cancelled_by_host",
+                            "completed",
+                            "no_show_client",
+                            "no_show_host",
+                            "expired"
+                          ],
+                          "description": "A paid booking starts pending_payment (a time-boxed hold, default 15 minutes) and is confirmed only by host-verified payment; a free booking is confirmed at once. An unpaid hold past holdExpiresAt reads as expired."
+                        },
+                        "priceMinor": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "currency": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "pattern": "^[A-Z]{3}$"
+                        },
+                        "policy": {
+                          "type": "object",
+                          "required": [
+                            "fullRefundBeforeHours",
+                            "partialRefundBeforeHours",
+                            "partialRefundPercent"
+                          ],
+                          "properties": {
+                            "fullRefundBeforeHours": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 8760
+                            },
+                            "partialRefundBeforeHours": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ],
+                              "minimum": 0,
+                              "maximum": 8760
+                            },
+                            "partialRefundPercent": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ],
+                              "minimum": 1,
+                              "maximum": 99
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "paymentId": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "paidAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "holdExpiresAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "refundStatus": {
+                          "type": "string",
+                          "enum": [
+                            "none",
+                            "not_eligible",
+                            "pending",
+                            "failed",
+                            "refunded"
+                          ],
+                          "description": "pending means a refund is owed but NOT yet paid — only an exact-echo refund processor confirmation may set refunded; the wired app injects none, so refunds stay pending today."
+                        },
+                        "refundAmountMinor": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "refundId": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "refundedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "refundReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "cancelledAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "cancelReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "notes": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "startAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "endAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "hostId": {
+                          "type": "string"
+                        },
+                        "meetingRef": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Revealed only to the client/host/admin of a confirmed or completed booking; null otherwise."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
           },
           "403": {
-            "$ref": "#/components/responses/Forbidden"
+            "description": "403 FORBIDDEN — only the client, host or an admin can view it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404 BOOKING_NOT_FOUND — unknown booking id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "429": {
             "$ref": "#/components/responses/RateLimited"
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
           }
         }
       }
@@ -10389,14 +10627,14 @@
     "/api/v1/booking/bookings/{id}/cancel": {
       "post": {
         "operationId": "booking_post_api_v1_booking_bookings_by_id_cancel",
-        "summary": "POST /api/v1/booking/bookings/:id/cancel",
+        "summary": "Cancel a booking (refund owed is pending, never claimed paid)",
         "description": "Any verified session.",
         "tags": [
           "booking"
         ],
         "x-module": "booking",
         "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
+        "x-schema-status": "documented",
         "parameters": [
           {
             "name": "id",
@@ -10411,17 +10649,293 @@
           }
         ],
         "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
+          "required": true,
+          "description": "Host/admin cancel owes 100% of a paid price; client cancel follows the booking's policy snapshot (full/partial/none). The refund is recorded as refundStatus pending — no money moves in this call, and with no refund processor wired it stays pending. Cancellation is never kill-switch gated.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 500,
+                    "description": "Absent or null means none; a string is stored as sent (empty allowed). On an already-cancelled booking the call is idempotent and the reason is not even validated."
+                  }
+                }
+              }
+            }
+          }
         },
         "responses": {
+          "200": {
+            "description": "The cancelled booking (or the unchanged already-cancelled one) with its refund state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "slotId",
+                        "offeringId",
+                        "clientId",
+                        "status",
+                        "priceMinor",
+                        "currency",
+                        "policy",
+                        "paymentId",
+                        "paidAt",
+                        "holdExpiresAt",
+                        "refundStatus",
+                        "refundAmountMinor",
+                        "refundId",
+                        "refundedAt",
+                        "refundReason",
+                        "cancelledAt",
+                        "cancelReason",
+                        "notes",
+                        "createdAt",
+                        "updatedAt",
+                        "startAt",
+                        "endAt",
+                        "hostId",
+                        "meetingRef"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "slotId": {
+                          "type": "string"
+                        },
+                        "offeringId": {
+                          "type": "string"
+                        },
+                        "clientId": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "pending_payment",
+                            "confirmed",
+                            "cancelled_by_client",
+                            "cancelled_by_host",
+                            "completed",
+                            "no_show_client",
+                            "no_show_host",
+                            "expired"
+                          ],
+                          "description": "A paid booking starts pending_payment (a time-boxed hold, default 15 minutes) and is confirmed only by host-verified payment; a free booking is confirmed at once. An unpaid hold past holdExpiresAt reads as expired."
+                        },
+                        "priceMinor": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "currency": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "pattern": "^[A-Z]{3}$"
+                        },
+                        "policy": {
+                          "type": "object",
+                          "required": [
+                            "fullRefundBeforeHours",
+                            "partialRefundBeforeHours",
+                            "partialRefundPercent"
+                          ],
+                          "properties": {
+                            "fullRefundBeforeHours": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 8760
+                            },
+                            "partialRefundBeforeHours": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ],
+                              "minimum": 0,
+                              "maximum": 8760
+                            },
+                            "partialRefundPercent": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ],
+                              "minimum": 1,
+                              "maximum": 99
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "paymentId": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "paidAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "holdExpiresAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "refundStatus": {
+                          "type": "string",
+                          "enum": [
+                            "none",
+                            "not_eligible",
+                            "pending",
+                            "failed",
+                            "refunded"
+                          ],
+                          "description": "pending means a refund is owed but NOT yet paid — only an exact-echo refund processor confirmation may set refunded; the wired app injects none, so refunds stay pending today."
+                        },
+                        "refundAmountMinor": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "refundId": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "refundedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "refundReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "cancelledAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "cancelReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "notes": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "startAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "endAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "hostId": {
+                          "type": "string"
+                        },
+                        "meetingRef": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Revealed only to the client/host/admin of a confirmed or completed booking; null otherwise."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "description": "400 VALIDATION_FAILED — reason over 500 chars.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
           },
           "403": {
-            "$ref": "#/components/responses/Forbidden"
+            "description": "403 FORBIDDEN — only the client, host or an admin can cancel.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404 BOOKING_NOT_FOUND — unknown booking id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409 INVALID_STATE — completed/no-show/expired bookings cannot be cancelled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -10429,14 +10943,21 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "422": {
+            "description": "422 SESSION_ALREADY_STARTED — mark completed/no-show instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "429": {
             "$ref": "#/components/responses/RateLimited"
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
           }
         }
       }
@@ -10499,14 +11020,14 @@
     "/api/v1/booking/bookings/{id}/confirm-payment": {
       "post": {
         "operationId": "booking_post_api_v1_booking_bookings_by_id_confirm_payment",
-        "summary": "POST /api/v1/booking/bookings/:id/confirm-payment",
+        "summary": "Confirm a paid booking by verified payment id",
         "description": "Any verified session.",
         "tags": [
           "booking"
         ],
         "x-module": "booking",
         "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
+        "x-schema-status": "documented",
         "parameters": [
           {
             "name": "id",
@@ -10521,864 +11042,107 @@
           }
         ],
         "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
+          "required": true,
+          "description": "Confirmation needs the injected paymentVerifier to report succeeded with the exact price/currency/client/offering snapshot. The wired app injects no verifier, so today a pending_payment booking answers 503 and stays pending_payment — it is never confirmed on a client claim.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "paymentId"
+                ],
+                "properties": {
+                  "paymentId": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "description": "Non-blank payment reference <= 200 chars (stored as sent, not trimmed). One paymentId confirms exactly one booking, ever; replaying it on its own confirmed booking returns the booking unchanged."
+                  }
+                }
+              }
+            }
+          }
         },
         "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/bookings/{id}/no-show": {
-      "post": {
-        "operationId": "booking_post_api_v1_booking_bookings_by_id_no_show",
-        "summary": "POST /api/v1/booking/bookings/:id/no-show",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/bookings/{id}/process-refund": {
-      "post": {
-        "operationId": "booking_post_api_v1_booking_bookings_by_id_process_refund",
-        "summary": "POST /api/v1/booking/bookings/:id/process-refund",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/bookings/{id}/reschedule": {
-      "post": {
-        "operationId": "booking_post_api_v1_booking_bookings_by_id_reschedule",
-        "summary": "POST /api/v1/booking/bookings/:id/reschedule",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/my-bookings": {
-      "get": {
-        "operationId": "booking_get_api_v1_booking_my_bookings",
-        "summary": "GET /api/v1/booking/my-bookings",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/my-offerings": {
-      "get": {
-        "operationId": "booking_get_api_v1_booking_my_offerings",
-        "summary": "GET /api/v1/booking/my-offerings",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/my-offerings/{id}": {
-      "get": {
-        "operationId": "booking_get_api_v1_booking_my_offerings_by_id",
-        "summary": "GET /api/v1/booking/my-offerings/:id",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/my-slots": {
-      "get": {
-        "operationId": "booking_get_api_v1_booking_my_slots",
-        "summary": "GET /api/v1/booking/my-slots",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/offerings": {
-      "get": {
-        "operationId": "booking_get_api_v1_booking_offerings",
-        "summary": "GET /api/v1/booking/offerings",
-        "description": "Public: no session required.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "public",
-        "x-schema-status": "envelope-only",
-        "security": [],
-        "responses": {
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      },
-      "post": {
-        "operationId": "booking_post_api_v1_booking_offerings",
-        "summary": "POST /api/v1/booking/offerings",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/offerings/{id}": {
-      "get": {
-        "operationId": "booking_get_api_v1_booking_offerings_by_id",
-        "summary": "GET /api/v1/booking/offerings/:id",
-        "description": "Public: no session required.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "public",
-        "x-schema-status": "envelope-only",
-        "security": [],
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      },
-      "patch": {
-        "operationId": "booking_patch_api_v1_booking_offerings_by_id",
-        "summary": "PATCH /api/v1/booking/offerings/:id",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/offerings/{id}/archive": {
-      "post": {
-        "operationId": "booking_post_api_v1_booking_offerings_by_id_archive",
-        "summary": "POST /api/v1/booking/offerings/:id/archive",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/offerings/{id}/availability": {
-      "get": {
-        "operationId": "booking_get_api_v1_booking_offerings_by_id_availability",
-        "summary": "GET /api/v1/booking/offerings/:id/availability",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      },
-      "post": {
-        "operationId": "booking_post_api_v1_booking_offerings_by_id_availability",
-        "summary": "POST /api/v1/booking/offerings/:id/availability",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/offerings/{id}/blackouts": {
-      "get": {
-        "operationId": "booking_get_api_v1_booking_offerings_by_id_blackouts",
-        "summary": "GET /api/v1/booking/offerings/:id/blackouts",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      },
-      "post": {
-        "operationId": "booking_post_api_v1_booking_offerings_by_id_blackouts",
-        "summary": "POST /api/v1/booking/offerings/:id/blackouts",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/offerings/{id}/publish": {
-      "post": {
-        "operationId": "booking_post_api_v1_booking_offerings_by_id_publish",
-        "summary": "POST /api/v1/booking/offerings/:id/publish",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/offerings/{id}/slots": {
-      "get": {
-        "operationId": "booking_get_api_v1_booking_offerings_by_id_slots",
-        "summary": "GET /api/v1/booking/offerings/:id/slots",
-        "description": "Public: no session required.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "public",
-        "x-schema-status": "envelope-only",
-        "security": [],
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      },
-      "post": {
-        "operationId": "booking_post_api_v1_booking_offerings_by_id_slots",
-        "summary": "POST /api/v1/booking/offerings/:id/slots",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
+          "200": {
+            "description": "The confirmed booking, meetingRef now revealed to the client.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "slotId",
+                        "offeringId",
+                        "clientId",
+                        "status",
+                        "priceMinor",
+                        "currency",
+                        "policy",
+                        "paymentId",
+                        "paidAt",
+                        "holdExpiresAt",
+                        "refundStatus",
+                        "refundAmountMinor",
+                        "refundId",
+                        "refundedAt",
+                        "refundReason",
+                        "cancelledAt",
+                        "cancelReason",
+                        "notes",
+                        "createdAt",
+                        "updatedAt",
+                        "startAt",
+                        "endAt",
+                        "hostId",
+                        "meetingRef"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "slotId": {
+                          "type": "string"
+                        },
+                        "offeringId": {
+                          "type": "string"
+                        },
+                        "clientId": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "pending_payment",
+                            "confirmed",
+                            "cancelled_by_client",
+                            "cancelled_by_host",
+                            "completed",
+                            "no_show_client",
+                            "no_show_host",
+                            "expired"
+                          ],
+                          "description": "A paid booking starts pending_payment (a time-boxed hold, default 15 minutes) and is confirmed only by host-verified payment; a free booking is confirmed at once. An unpaid hold past holdExpiresAt reads as expired."
+                        },
+                        "priceMinor": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "currency": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "pattern": "^[A-Z]{3}$"
+                        },
+                        "policy": {
+                          "type": "object",
+                          "required": [
+                            "fullRefundBeforeHours",

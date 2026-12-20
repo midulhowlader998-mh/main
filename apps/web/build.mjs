@@ -26,7 +26,7 @@ for (const locale of ["bn", "en"]) {
       "#/attendance", "#/admission", "#/books", "#/courses", "#/language",
       "#/ai", "#/ads", "#/automation", "#/analytics", "#/domains",
       "#/files", "#/audit", "#/miniapps", "#/sso", "#/billing",
-      "#/payments", "#/earning", "#/rbac", "#/terms", "#/ops/kill-switch",
+      "#/payments", "#/earning", "#/rbac", "#/terms", "#/ops/kill-switch", "#/ops/terms",
       "#/modules", ...MODULE_SLUGS.map((slug) => `#/modules/${slug}`)]) {
     const html = renderApp({ hash, locale });
     for (const pattern of FAKE) {

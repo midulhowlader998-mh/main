@@ -328,6 +328,49 @@ export function createApiClient({ base = "", fetchImpl = null, cookieReader = nu
     termsAccept(version) {
       return write("POST", "/api/v1/identity/terms/accept", { termsVersion: version });
     },
+    /** Terms admin (Wave 26): GET versions (platform.audit.read)
+     * -> { versions, current, acceptedVersions, readiness };
+     * POST versions (platform.terms.manage) registers a real draft
+     * { version, contentRef, contentHash, content?, effectiveFrom? };
+     * POST versions/:version/effective { content?,
+     * acceptPreviousUntil? } makes it effective. Malformed success
+     * shapes are bad_response; refusals (TERMS_CONTENT_REJECTED,
+     * TERMS_CONFLICT, PERMISSION_DENIED, …) pass through verbatim.
+     * Optional fields are sent only when present — never as nulls
+     * the server would have to guess at. */
+    async termsVersions() {
+      const data = await request("GET", "/api/v1/identity/terms/versions");
+      if (!data || !Array.isArray(data.versions)
+          || !Array.isArray(data.acceptedVersions)) {
+        throw new ApiError({ kind: "bad_response", status: 200 });
+      }
+      return data;
+    },
+    async termsRegisterVersion({ version, contentRef, contentHash,
+        content = null, effectiveFrom = null }) {
+      const data = await write("POST", "/api/v1/identity/terms/versions", {
+        version, contentRef, contentHash,
+        ...(content ? { content } : {}),
+        ...(effectiveFrom ? { effectiveFrom } : {}),
+      });
+      if (!data || data.version !== version || data.status !== "draft") {
+        throw new ApiError({ kind: "bad_response", status: 201 });
+      }
+      return data;
+    },
+    async termsMakeEffective(version,
+        { content = null, acceptPreviousUntil = null } = {}) {
+      const data = await write("POST",
+        `/api/v1/identity/terms/versions/${encodeURIComponent(version)}/effective`, {
+          ...(content ? { content } : {}),
+          ...(acceptPreviousUntil ? { acceptPreviousUntil } : {}),
+        });
+      if (!data || data.version?.version !== version
+          || data.version?.status !== "effective") {
+        throw new ApiError({ kind: "bad_response", status: 200 });
+      }
+      return data;
+    },
     /** POST /api/v1/identity/accounts — 201 { accountId, handle,
      * emailVerified: false, verificationDelivery }. No session is issued;
      * the user logs in next. */
@@ -561,6 +604,16 @@ export function createApiClient({ base = "", fetchImpl = null, cookieReader = nu
     },
     tenantInvites(tenantId) {
       return request("GET", `/api/v1/tenants/${encodeURIComponent(tenantId)}/invites`)
+        .then((d) => expectField(d, "invites"));
+    },
+    /** GET /api/v1/tenants/my-invites (Wave 26) — pending invites
+     * addressed to the authenticated account only:
+     * { invites: [{ id, tenantId, tenantSlug, tenantName,
+     * tenantStatus, role, status, expiresAt, createdAt }] }.
+     * No parameter names an account; expired/accepted/declined/
+     * revoked and closed-tenant invites are excluded server-side. */
+    tenantMyInvites() {
+      return request("GET", "/api/v1/tenants/my-invites")
         .then((d) => expectField(d, "invites"));
     },
     async tenantAcceptInvite(inviteId) {

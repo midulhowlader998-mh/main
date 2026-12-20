@@ -1,4 +1,4 @@
-# MAIN Mobile (Wave 20 Dev2, Wave 22 Dev3, Wave 23 Dev5, Wave 24 Dev5, Wave 25 Dev5) — code only, no APK
+# MAIN Mobile (Wave 20 Dev2, Wave 22 Dev3, Wave 23 Dev5, Wave 24 Dev5, Wave 25 Dev5, Wave 26 Dev5) — code only, no APK
 
 Mobile app **code structure** for the MAIN platform. This folder contains
 **no APK, AAB or IPA**, no `android/`/`ios/` native projects, no signing
@@ -20,7 +20,7 @@ apps/mobile/
     navigation.js       5 tabs, routes, auth guard, deep-link allowlist
     session.js          session state reducer (+ server tenantId) + preference allowlist
     tenant.js           tenant picker state/flows, switch confirmation, scoped cache/loaders
-    tenant-members.js   tenant member/invite management state/flows (Wave 25)
+    tenant-members.js   tenant member/invite + my-invites state/flows (Wave 25/26)
     security.js         step-up/MFA state/flows (secret + backup codes shown once)
                         + MFA login challenge flow (SEC-35)
     payout.js           payout destination state/flows (SEC-03, step-up prompt)
@@ -62,8 +62,8 @@ Root `npm test` already covers this folder (`apps/**/*.test.js`).
   logout, recovery (+consume), `/health/modules` (paginated),
   notifications inbox/mark-read, learning courses/my-enrollments,
   tenants (list/create-draft/context-switch/submit-review),
-  tenant members (list/invite/pending-invites/accept/decline/revoke/
-  role-change/remove incl. self-leave),
+  tenant members (list/invite/pending-invites/my-invites/accept/
+  decline/revoke/role-change/remove incl. self-leave),
   step-up/MFA (status/enroll/confirm/disable/backup-codes),
   payout destinations (list/register/verify/reject/disable) +
   wallet open/payout request, terms (current/me/accept), the
@@ -211,12 +211,13 @@ toggle whose label is the target language (`EN` ⇄ `বাংলা`).
   cached per tenant in memory and dropped on every switch
   attempt, and self-leave drops the cache (the server unbinds
   the session context too). `refresh: true` re-reads past cache.
-- Honest server limits, not papered over: there is NO
-  "my invites" list endpoint and NO account lookup by
-  email/handle, so invites are sent to an accountId and my-invite
-  accept/decline take an inviteId the shell was handed
-  (notification/link/manual entry); tenant/role are claimed only
+- Honest server limits, not papered over (Wave 25): there was
+  NO "my invites" list endpoint and NO account lookup by
+  email/handle, so invites were sent to an accountId and my-invite
+  accept/decline took an inviteId the shell was handed
+  (notification/link/manual entry); tenant/role were claimed only
   from the accept answer, and accepting does not switch context.
+  Wave 26 below supersedes the my-invites part.
 - `tests/real-api-e2e.test.js` proves the whole chain against
   the real wired server with four mobile-registered accounts
   (invite → supersede → stale/wrong-accepter refusals → accept →
@@ -246,3 +247,51 @@ toggle whose label is the target language (`EN` ⇄ `বাংলা`).
 ```bash
 cd apps/mobile && npm test   # Node >= 22.18, no install needed
 ```
+
+## My invites + terms consent kind (Wave 26)
+
+- `GET /api/v1/tenants/my-invites` is wired end to end:
+  `api.myTenantInvites()` validates each row as the server's
+  `MyTenantInviteView` (`id, tenantId, tenantSlug, tenantName,
+  tenantStatus, role, status:"pending", expiresAt, createdAt`;
+  a non-pending status, unknown tenant status/role, empty tenant
+  name or duplicate id is `bad_response`, never rendered), and
+  `tenant-members.loadMyTenantInvites()` keeps the rows verbatim
+  in server order. The list is account-scoped: no tenant context
+  is needed or sent, it is not tenant-cached, and tenant
+  switch/self-leave do not drop it. Not-loaded is `null`, an
+  empty server list is `[]`, and a load refusal keeps loaded rows
+  standing with the server error verbatim.
+- Accept/decline work from a list row
+  (`acceptMyTenantInvite(api, state, row.id)`): a server-confirmed
+  answer removes exactly that row; a refusal keeps the row and
+  shows the server error. Suspended/closed tenants stay listed
+  with their status — the screen withholds accept with the reason
+  and still offers decline (the server refuses accept there,
+  decline works). A handed-in inviteId (notification/link/manual)
+  remains a fallback. Accepting still does not switch tenant
+  context. Invite *sending* here is still by accountId; the
+  server's invite-by-identifier endpoint is not wired in mobile
+  yet.
+- Terms state now carries the server's `consentKind`,
+  `acceptedConsentKind`, `acceptedPlaceholder`,
+  `hasAcceptedCurrent` and `requiresReconsent` verbatim
+  (SEC-36), on current/status/accept and the register answer's
+  terms summary. `placeholder` is the server boolean exactly —
+  never inferred from a missing `contentRef` — and a
+  contradictory placeholder/kind pair, a missing kind, or
+  `requiresReconsent` agreeing with `hasAcceptedCurrent` is
+  `bad_response` (client) / not-reported (model), never rendered
+  half-true. Same version string consented as placeholder with
+  real terms now current is `reconsent-required` (acceptance
+  follows the server's `hasAcceptedCurrent`, not version-string
+  equality), and the terms/register screens label placeholder
+  consent as placeholder consent. Today the server still seeds
+  placeholder `v1`, so no approved legal text is shown.
+- `tests/real-api-e2e.test.js` proves both against the real wired
+  server: my-invites lists only the live invite addressed to the
+  invitee (superseded/declined/revoked rows absent, inviter's own
+  list empty), accept/decline run from list rows, and terms
+  answers carry `placeholder-consent` + `requiresReconsent:false`
+  after acceptance. That proves the client contract, not device
+  behaviour.

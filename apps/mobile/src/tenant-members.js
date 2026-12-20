@@ -1,4 +1,5 @@
-/** Tenant member management state + flows (Wave 25 Dev5).
+/** Tenant member management state + flows (Wave 25 Dev5;
+ * Wave 26 my-invites list).
  *
  * Honesty rules baked into the state machine:
  *  - Members/invites are only ever the server's rows, verbatim:
@@ -21,12 +22,22 @@
  *    ESCALATION_BLOCKED, LAST_OWNER, QUOTA_EXCEEDED,
  *    INVITE_INVALID…) is stored as the server's error and shown
  *    verbatim, with the previously loaded rows left standing.
- *  - "My invite": the server has NO my-invites list endpoint, so
- *    no list is fetched or guessed. The shell hands in an
- *    inviteId (notification / link / manual entry); its tenant
- *    and role are unknown here until accept answers with them.
- *    Accepting does NOT switch tenant context — entering the
- *    tenant stays the separate me-confirmed switch flow.
+ *  - "My invites" (Wave 26): GET /tenants/my-invites lists the
+ *    pending invites addressed to the authenticated account,
+ *    across tenants, each naming its tenant slug/name/status and
+ *    role verbatim. The list is account-scoped, not tenant-scoped:
+ *    it needs no tenant context, is not in the tenant cache, and
+ *    a tenant switch / self-leave does not drop it. Accept/decline
+ *    work from a list row by its invite id; a server-confirmed
+ *    accept/decline removes exactly that row, a refusal keeps the
+ *    row standing with the server error verbatim. Suspended/closed
+ *    tenants stay listed with their status — accept would be
+ *    refused server-side, so the screen offers decline only.
+ *    A handed-in inviteId (notification / link / manual entry)
+ *    still works as a fallback; its tenant and role are unknown
+ *    until accept answers with them. Accepting does NOT switch
+ *    tenant context — entering the tenant stays the separate
+ *    me-confirmed switch flow.
  *  - Removing yourself is leaving: on the server's { removed }
  *    the model drops the tenant cache and clears the rows,
  *    because the server unbinds the session context too.
@@ -60,6 +71,12 @@ export const MEMBERS_UNKNOWN = Object.freeze({
   members: null, // server rows, null = not loaded (never a fake [])
   invites: null, // pending invites (manage roles), null = not loaded/none offered
   invitesError: null, // invite-list refusal; member list still stands
+  // My invites (account-scoped): null = not loaded (never a fake
+  // []), rows are the server's MyTenantInviteView verbatim.
+  myInvites: null,
+  myInvitesStatus: "unknown", // unknown|loading|ready|error
+  myInvitesError: null, // list refusal, verbatim; rows stand
+  busyInviteId: null, // invite id with an accept/decline in flight
   myInvite: null, // { inviteId, status, tenantId?, role?, accountId? }
   notice: null, // i18n key for a server-confirmed outcome
   error: null, // server error, verbatim
@@ -103,7 +120,20 @@ export function membersReducer(state, event) {
         error: event.error ?? null };
     case "busy":
       return { ...state, phase: "busy", notice: null, error: null,
-        fieldErrors: {} };
+        busyInviteId: event.inviteId ?? null, fieldErrors: {} };
+    case "my-invites-loading":
+      // Refresh keeps the rows on hand standing until the server
+      // answers again; first load stays null (not a fake []).
+      return { ...state, myInvitesStatus: "loading",
+        myInvitesError: null };
+    case "my-invites-ok":
+      return { ...state, myInvites: event.invites,
+        myInvitesStatus: "ready", myInvitesError: null };
+    case "my-invites-error":
+      // Refusal verbatim; previously loaded rows stand, and with
+      // none loaded the list stays honestly unknown (null).
+      return { ...state, myInvitesStatus: "error",
+        myInvitesError: event.error ?? null };
     case "invite-upserted": {
       // A fresh invite supersedes the account's older pending one
       // server-side; mirror that, and never touch the member rows.
@@ -151,6 +181,9 @@ export function membersReducer(state, event) {
     case "my-invite-accepted":
       return { ...state,
         phase: state.members !== null ? "ready" : "unknown",
+        busyInviteId: null,
+        myInvites: state.myInvites === null ? null
+          : state.myInvites.filter((i) => i.id !== event.inviteId),
         myInvite: { inviteId: event.inviteId, status: "accepted",
           tenantId: event.result.tenantId, role: event.result.role,
           accountId: event.result.accountId },
@@ -158,6 +191,9 @@ export function membersReducer(state, event) {
     case "my-invite-declined":
       return { ...state,
         phase: state.members !== null ? "ready" : "unknown",
+        busyInviteId: null,
+        myInvites: state.myInvites === null ? null
+          : state.myInvites.filter((i) => i.id !== event.inviteId),
         myInvite: { ...(state.myInvite ?? { inviteId: event.inviteId }),
           inviteId: event.inviteId, status: "declined" },
         notice: "member.declinedNotice", error: null, fieldErrors: {} };
@@ -169,6 +205,7 @@ export function membersReducer(state, event) {
       // load with nothing on hand falls to the bare error phase.
       return { ...state,
         phase: state.members !== null ? "ready" : "error",
+        busyInviteId: null,
         notice: null, error: event.error ?? null, fieldErrors: {} };
     case "reset":
       return { ...MEMBERS_UNKNOWN };
@@ -254,8 +291,8 @@ function localRefusal(state, fieldErrors) {
     invite: null, member: null, result: null, error: null, fieldErrors };
 }
 
-async function runWrite(api, state, cache, fn, eventOf, pick) {
-  const busy = membersReducer(state, { type: "busy" });
+async function runWrite(api, state, cache, fn, eventOf, pick, inviteId = null) {
+  const busy = membersReducer(state, { type: "busy", inviteId });
   try {
     const answer = await fn();
     const next = membersReducer(busy, eventOf(answer));
@@ -333,10 +370,31 @@ export async function removeTenantMember(api, state, cache, accountId) {
   }
 }
 
-/** Hand an inviteId to the model (notification/link/manual).
- * Nothing about its tenant/role is claimed — the server has no
- * my-invites read, so status stays "unknown" until accept or
- * decline answers. */
+/** Load my pending invites (GET /tenants/my-invites). No tenant
+ * context is needed or sent — the invitee is not a member yet —
+ * and the rows are account-scoped, so they are not tenant-cached
+ * and survive a tenant switch. A refusal (401 signed out, kill
+ * switch, transport) is stored verbatim; rows already on hand
+ * stand, and with none loaded the list stays null, never a
+ * guessed empty list. */
+export async function loadMyTenantInvites(api, state = MEMBERS_UNKNOWN) {
+  const loading = membersReducer(state, { type: "my-invites-loading" });
+  try {
+    const { invites } = await api.myTenantInvites();
+    return { state: membersReducer(loading,
+        { type: "my-invites-ok", invites }),
+      invites, error: null };
+  } catch (error) {
+    return { state: membersReducer(loading,
+        { type: "my-invites-error", error }),
+      invites: null, error };
+  }
+}
+
+/** Hand an inviteId to the model (notification/link/manual) as a
+ * fallback to the my-invites list. Nothing about its tenant/role
+ * is claimed — status stays "unknown" until accept or decline
+ * answers. */
 export function presentMyInvite(state, inviteId) {
   const { values, errors } = validateTenantInviteId({ inviteId });
   if (Object.keys(errors).length) {
@@ -349,8 +407,9 @@ export function presentMyInvite(state, inviteId) {
     fieldErrors: {} };
 }
 
-/** Accept my invite. Success is the server's
- * { accountId, role, tenantId }; tenant context is NOT switched
+/** Accept my invite — from a my-invites list row or a handed-in
+ * id. Success is the server's { accountId, role, tenantId } and
+ * removes that row from the list; tenant context is NOT switched
  * here — the shell runs the me-confirmed switch next. */
 export function acceptMyTenantInvite(api, state, inviteId) {
   const { values, errors } = validateTenantInviteId(
@@ -362,10 +421,12 @@ export function acceptMyTenantInvite(api, state, inviteId) {
     () => api.acceptTenantInvite(values.inviteId),
     (result) => ({ type: "my-invite-accepted",
       inviteId: values.inviteId, result }),
-    (result) => ({ invite: null, member: null, result }));
+    (result) => ({ invite: null, member: null, result }),
+    values.inviteId);
 }
 
-/** Decline my invite; success is the server's { declined: true }. */
+/** Decline my invite — from a list row or a handed-in id;
+ * success is the server's { declined: true } and removes the row. */
 export function declineMyTenantInvite(api, state, inviteId) {
   const { values, errors } = validateTenantInviteId(
     { inviteId: inviteId ?? state.myInvite?.inviteId });
@@ -375,5 +436,6 @@ export function declineMyTenantInvite(api, state, inviteId) {
   return runWrite(api, state, null,
     () => api.declineTenantInvite(values.inviteId),
     () => ({ type: "my-invite-declined", inviteId: values.inviteId }),
-    (result) => ({ invite: null, member: null, result }));
+    (result) => ({ invite: null, member: null, result }),
+    values.inviteId);
 }

@@ -513,7 +513,7 @@ test("platform scope stays separate; host bootstrap enables platform assignment"
     app.services.rbac.bootstrapPlatformSuperAdmin(root.accountId,
       { by: "host", reason: "first platform operator" });
     const effective = await root.client.get("/api/v1/rbac/me/effective?scope=platform");
-    assert.equal(effective.data.permissions.length, 24);
+    assert.equal(effective.data.permissions.length, 25);
     assert.ok(effective.data.permissions.includes("platform.tenant.review"));
     const granted = await root.client.post("/api/v1/rbac/assignments",
       { userId: staff.accountId, roleCode: "platform_ops", reason: "staff" });

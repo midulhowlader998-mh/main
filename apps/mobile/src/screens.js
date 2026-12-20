@@ -30,6 +30,19 @@ function header(locale) {
   return { brand: t(locale, "brand"), toggle: languageToggle(locale) };
 }
 
+/** Consent-kind label from the server's kind verbatim; an absent
+ * or unknown kind is null (not labelled), never guessed from the
+ * placeholder flag. */
+function consentKindLabel(locale, kind) {
+  if (kind === "placeholder-consent") {
+    return t(locale, "terms.consentKind.placeholderConsent");
+  }
+  if (kind === "terms-consent") {
+    return t(locale, "terms.consentKind.termsConsent");
+  }
+  return null;
+}
+
 function tabBar(locale, activeRoute, sessionStatus) {
   return TABS.map((tab) => ({
     id: tab.id,
@@ -198,9 +211,14 @@ export function registerScreen({ locale, session, submitting = false, error = nu
     versionLabel: versionKnown
       ? `${t(loc, "terms.currentVersion")}: ${terms.current.version}`
       : t(loc, "terms.versionUnknown"),
-    placeholder: terms.current?.placeholder === true,
+    // Server boolean/kind verbatim; unknown stays null, and the
+    // placeholder notice shows only on the server's true.
+    placeholder: typeof terms.current?.placeholder === "boolean"
+      ? terms.current.placeholder : null,
     placeholderNotice: terms.current?.placeholder === true
       ? t(loc, "terms.placeholder") : null,
+    consentKind: terms.current?.consentKind ?? null,
+    consentKindLabel: consentKindLabel(loc, terms.current?.consentKind),
     consentChecked: terms.consentChecked === true,
     error: !versionKnown && terms.error ? errorText(loc, terms.error)
       : fieldErrors?.termsVersion ? t(loc, fieldErrors.termsVersion) : null,
@@ -482,10 +500,12 @@ export function tenantCreateScreen({
  * no invented names). Manage controls render only for owner/
  * admin and never above the viewer's own rank or on the viewer
  * themself (self gets leave instead); the server still gates
- * every write and its refusal is shown verbatim. The my-invite
- * section is always present for a signed-in user: the server
- * has no my-invites list, so an inviteId is entered/handed in
- * and nothing about it is claimed until accept/decline answers. */
+ * every write and its refusal is shown verbatim. The my-invites
+ * section is always present for a signed-in user: pending invites
+ * addressed to them load from GET /tenants/my-invites (Wave 26)
+ * with tenant name/slug/status and role verbatim, accept/decline
+ * work from each row, and a handed-in inviteId remains a fallback
+ * about which nothing is claimed until accept/decline answers. */
 export function tenantMembersScreen({
   locale, session, membersState, fieldErrors = {},
 }) {
@@ -548,6 +568,39 @@ export function tenantMembersScreen({
   }));
 
   const myInvite = state.myInvite ?? null;
+  const myInviteItems = (state.myInvites ?? []).map((invite) => {
+    const rowBusy = busy && state.busyInviteId === invite.id;
+    const acceptBlocked = invite.tenantStatus === "suspended"
+      ? t(loc, "member.acceptBlockedSuspended")
+      : invite.tenantStatus === "closed"
+        ? t(loc, "member.acceptBlockedClosed") : null;
+    return {
+      id: invite.id,
+      tenantId: invite.tenantId,
+      tenantSlug: invite.tenantSlug,
+      tenantName: invite.tenantName,
+      tenantStatus: invite.tenantStatus,
+      tenantStatusLabel: t(loc,
+        TENANT_STATUS_KEYS[invite.tenantStatus] ?? "tenant.status.draft"),
+      tenantStatusFieldLabel: t(loc, "member.tenantStatus"),
+      role: invite.role,
+      roleLabel: roleLabel(invite.role),
+      status: invite.status,
+      statusLabel: invite.status === "pending"
+        ? t(loc, "member.invitePending") : invite.status,
+      expiresAt: invite.expiresAt,
+      expiresLabel: t(loc, "member.inviteExpires"),
+      createdAt: invite.createdAt,
+      createdLabel: t(loc, "member.inviteCreated"),
+      busy: rowBusy,
+      acceptBlockedLabel: acceptBlocked,
+      acceptAction: acceptBlocked === null
+        ? { label: t(loc, "member.accept"), inviteId: invite.id,
+            busy: rowBusy } : null,
+      declineAction: { label: t(loc, "member.decline"),
+        inviteId: invite.id, busy: rowBusy },
+    };
+  });
   return {
     name: "tenant-members",
     header: header(loc),
@@ -595,6 +648,20 @@ export function tenantMembersScreen({
     myInvite: {
       title: t(loc, "member.myInviteTitle"),
       lead: t(loc, "member.myInviteLead"),
+      listState: state.myInvitesStatus ?? "unknown",
+      items: myInviteItems,
+      loadingLabel: state.myInvitesStatus === "loading"
+          && state.myInvites === null ? t(loc, "common.loading") : null,
+      unknownLabel: state.myInvites === null
+          && state.myInvitesStatus !== "loading"
+          && state.myInvitesStatus !== "error"
+        ? t(loc, "member.myInvitesUnknown") : null,
+      emptyLabel: state.myInvites !== null && myInviteItems.length === 0
+        ? t(loc, "member.myInvitesEmpty") : null,
+      listError: state.myInvitesError
+        ? errorText(loc, state.myInvitesError) : null,
+      retryLabel: state.myInvitesStatus === "error"
+        ? t(loc, "common.retry") : null,
       field: { name: "inviteId", label: t(loc, "field.inviteId"),
         kind: "text", value: myInvite?.inviteId ?? "",
         error: fieldError("inviteId") },
@@ -884,13 +951,16 @@ const TERMS_ACCEPTANCE_KEYS = {
   "consent-submitted": "terms.acceptance.consentSubmitted",
   "accepted-current": "terms.acceptance.acceptedCurrent",
   "accepted-older": "terms.acceptance.acceptedOlder",
+  "reconsent-required": "terms.acceptance.reconsentRequired",
   "not-accepted": "terms.acceptance.notAccepted",
 };
 
-/** Terms from terms.js state: current version, placeholder stated
- * plainly, acceptance exactly as known, and the consent checkbox
- * (the accept action registration sends). No legal text is shown
- * because none is published — contentRef is named, never invented. */
+/** Terms from terms.js state: current version, placeholder and
+ * consent kind stated plainly exactly as the server sent them,
+ * acceptance and requiresReconsent verbatim, and the consent
+ * checkbox (the accept action registration sends). No legal text
+ * is shown because none is published — contentRef is named,
+ * never invented. */
 export function termsScreen({ locale, session, termsState, fieldErrors = {} }) {
   const loc = normalizeLocale(locale);
   const state = termsState ?? TERMS_UNKNOWN;
@@ -903,10 +973,16 @@ export function termsScreen({ locale, session, termsState, fieldErrors = {} }) {
     currentVersion: state.current?.version ?? null,
     currentVersionLabel: state.current?.version
       ? t(loc, "terms.currentVersion") : t(loc, "terms.versionUnknown"),
-    placeholder: state.current?.placeholder === true,
+    placeholder: typeof state.current?.placeholder === "boolean"
+      ? state.current.placeholder : null,
     placeholderNotice: state.current?.placeholder === true
       ? t(loc, "terms.placeholder") : null,
+    consentKind: state.current?.consentKind ?? null,
+    consentKindFieldLabel: state.current?.consentKind
+      ? t(loc, "terms.consentKind") : null,
+    consentKindLabel: consentKindLabel(loc, state.current?.consentKind),
     contentRef: state.current?.contentRef ?? null,
+    contentHash: state.current?.contentHash ?? null,
     contentRefLabel: state.current?.contentRef
       ? t(loc, "terms.contentRef") : null,
     legalText: null, // never invented; published text loads via contentRef later
@@ -916,6 +992,19 @@ export function termsScreen({ locale, session, termsState, fieldErrors = {} }) {
     acceptedVersion: state.acceptedVersion ?? null,
     acceptedVersionLabel: state.acceptedVersion
       ? t(loc, "terms.acceptedVersion") : null,
+    acceptedPlaceholder: typeof state.acceptedPlaceholder === "boolean"
+      ? state.acceptedPlaceholder : null,
+    acceptedConsentKind: state.acceptedConsentKind ?? null,
+    acceptedConsentKindFieldLabel: state.acceptedConsentKind
+      ? t(loc, "terms.acceptedConsentKind") : null,
+    acceptedConsentKindLabel: consentKindLabel(
+      loc, state.acceptedConsentKind),
+    hasAcceptedCurrent: typeof state.hasAcceptedCurrent === "boolean"
+      ? state.hasAcceptedCurrent : null,
+    requiresReconsent: typeof state.requiresReconsent === "boolean"
+      ? state.requiresReconsent : null,
+    reconsentNotice: state.requiresReconsent === true
+      ? t(loc, "terms.reconsent") : null,
     acceptedAt: state.acceptedAt ?? null,
     consent: {
       name: "termsAccepted",

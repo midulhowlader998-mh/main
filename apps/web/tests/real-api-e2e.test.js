@@ -41,10 +41,18 @@
  *     invited account accepts/declines, revoke kills an invite,
  *     role change + above-rank/self/last-owner refusals are the
  *     server's own codes, a manager reads members but cannot manage,
- *     and removal really removes. */
+ *     and removal really removes. Wave 26: GET /tenants/my-invites
+ *     lists exactly the caller's pending invites (tenant name/slug/
+ *     status/role), rendered with accept/decline; accept, decline
+ *     and revoke each remove the invite from that list.
+ *  7. Terms admin (Wave 26): member refused list + register;
+ *     super-admin lists the placeholder v1, a hash mismatch is
+ *     refused (TERMS_CONTENT_REJECTED, nothing registered),
+ *     registering v2 with verified content then making it
+ *     effective really changes GET /identity/terms. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { createWiredApp } from "../../api/src/server/wiring.js";
 import { createApiClient } from "../src/api.js";
 import { renderApp } from "../src/app.js";
@@ -420,6 +428,24 @@ test("real API: kill-switch admin gate, freeze registration, reason required, re
       assert.ok(!memberHtml.includes('data-page-form="kill-switch-toggle"'),
         "member is offered no toggle control");
 
+      // Wave 26 terms admin: the server itself refuses the member
+      // both the list and registration; the page claims nothing.
+      const memberList = await member.api.termsVersions()
+        .then(() => null, (err) => err);
+      assert.equal(memberList?.status, 403, "member cannot list versions");
+      const memberRegister = await member.api.termsRegisterVersion({
+        version: "v-member", contentRef: "doc:x",
+        contentHash: `sha256:${"0".repeat(64)}`,
+      }).then(() => null, (err) => err);
+      assert.equal(memberRegister?.status, 403, "member cannot register");
+      const memberTermsHtml = renderApp({ hash: "#/ops/terms", locale: "bn",
+        auth: await authOf(member),
+        termsAdminState: { status: "ready", permissions: memberPermissions,
+          permissionsError: null, versions: null, versionsError: null } });
+      assert.ok(memberTermsHtml.includes(t("bn", "tadmin.noPermission")));
+      assert.ok(!memberTermsHtml.includes("<form"),
+        "member is offered no terms-admin form");
+
       // Ops: gate answer + all fifteen real snapshots.
       const opsPermissions = await ops.api.rbacEffective("platform");
       assert.ok(opsPermissions.permissions.includes("platform.audit.read"));
@@ -445,6 +471,62 @@ test("real API: kill-switch admin gate, freeze registration, reason required, re
         totalFlags, "one toggle form per server-reported flag, counted");
       assert.equal((opsHtml.match(/name="reason"[^>]*required/g) ?? []).length,
         totalFlags, "every toggle demands a reason");
+
+      // Wave 26 terms admin for ops: real list, hash-mismatch
+      // refusal, register with verified content, make effective.
+      assert.ok(opsPermissions.permissions.includes("platform.terms.manage"));
+      const before = await ops.api.termsVersions();
+      assert.equal(before.versions.length, 1, "only the placeholder exists");
+      assert.equal(before.versions[0].placeholder, true);
+      assert.equal(before.current.version, before.versions[0].version);
+      assert.equal(before.readiness.ok, false,
+        "placeholder readiness is honestly not ok");
+      const termsContent = "E2E approved terms text v2";
+      const termsHash = `sha256:${createHash("sha256")
+        .update(termsContent).digest("hex")}`;
+      const mismatch = await ops.api.termsRegisterVersion({
+        version: "v2", contentRef: "doc:e2e-terms",
+        contentHash: `sha256:${"0".repeat(64)}`, content: termsContent,
+      }).then(() => null, (err) => err);
+      assert.equal(mismatch?.code, "TERMS_CONTENT_REJECTED",
+        "hash mismatch refused by the server");
+      assert.equal((await ops.api.termsVersions()).versions.length, 1,
+        "mismatch registered nothing");
+      const registered = await ops.api.termsRegisterVersion({
+        version: "v2", contentRef: "doc:e2e-terms",
+        contentHash: termsHash, content: termsContent,
+      });
+      assert.equal(registered.status, "draft");
+      assert.equal(registered.contentVerified, true,
+        "supplied content verified against the hash");
+      assert.equal(registered.placeholder, false);
+      const listed = await ops.api.termsVersions();
+      assert.deepEqual(listed.versions.map((v) => v.version).sort(),
+        ["v1", "v2"].sort(), "draft listed beside the placeholder");
+      const opsTermsHtml = renderApp({ hash: "#/ops/terms", locale: "en",
+        auth: await authOf(ops),
+        termsAdminState: { status: "ready", permissions: opsPermissions,
+          permissionsError: null, versions: listed, versionsError: null } });
+      assert.ok(opsTermsHtml.includes(t("en", "tadmin.listTitle")));
+      assert.ok(opsTermsHtml.includes(termsHash), "real hash rendered");
+      assert.equal((opsTermsHtml.match(
+        /data-page-form="terms-admin-effective"/g) ?? []).length, 1,
+        "effective form only for the draft");
+      assert.ok(opsTermsHtml.includes('data-page-form="terms-admin-register"'));
+      const made = await ops.api.termsMakeEffective("v2", {});
+      assert.equal(made.version.status, "effective");
+      assert.equal(made.current.version, "v2");
+      assert.deepEqual(made.acceptedVersions, ["v2"],
+        "placeholder gets no grace window");
+      const currentTerms = await ops.api.termsCurrent();
+      assert.equal(currentTerms.version, "v2",
+        "public terms really changed");
+      assert.equal(currentTerms.placeholder, false);
+      assert.equal(currentTerms.contentHash, termsHash);
+      const afterList = await ops.api.termsVersions();
+      assert.equal(afterList.versions.find((v) => v.version === "v1").status,
+        "retired", "previous version retired by the server");
+      assert.equal(afterList.readiness.ok, true);
 
       // Reason-less disable: server refuses, flag unchanged.
       const noReason = await ops.api.killSwitchToggle(
@@ -559,6 +641,28 @@ test("real API: tenant members invite/accept/decline/revoke/role/remove + refusa
       assert.deepEqual(invites.map((i) => i.id), [invite.id],
         "pending invite listed for the manager");
 
+      // Wave 26 my-invites: exactly the caller's pending invites.
+      const myInvites = await joiner.api.tenantMyInvites();
+      assert.equal(myInvites.length, 1, "joiner sees their one invite");
+      assert.equal(myInvites[0].id, invite.id);
+      assert.equal(myInvites[0].tenantId, tid);
+      assert.equal(myInvites[0].tenantSlug, "e2e-members");
+      assert.equal(myInvites[0].tenantName, "Members");
+      assert.equal(myInvites[0].role, "member");
+      assert.equal(myInvites[0].status, "pending");
+      assert.ok(myInvites[0].tenantStatus, "tenant status reported");
+      assert.deepEqual(await decliner.api.tenantMyInvites(), [],
+        "another account's invites are unreachable");
+      const joinerHtml = renderApp({ hash: "#/tenants", locale: "bn",
+        auth: await authOf(joiner),
+        pageState: { tenants: ready({
+          tenants: await joiner.api.tenants(), myInvites }) } });
+      assert.ok(joinerHtml.includes(t("bn", "members.myInvitesTitle")));
+      assert.equal((joinerHtml.match(
+        /data-action="tenant-my-invite-accept"/g) ?? []).length, 1,
+        "one accept control for the real invite");
+      assert.ok(joinerHtml.includes(`data-id="${invite.id}"`));
+
       // Only the invited account may accept.
       const wrong = await decliner.api.tenantAcceptInvite(invite.id)
         .then(() => null, (err) => err);
@@ -571,16 +675,26 @@ test("real API: tenant members invite/accept/decline/revoke/role/remove + refusa
       assert.equal(members.length, 2, "accept really created the membership");
       assert.equal((await owner.api.tenantInvites(tid)).length, 0,
         "accepted invite leaves the pending list");
+      assert.deepEqual(await joiner.api.tenantMyInvites(), [],
+        "accepted invite leaves my-invites");
 
       // Decline and revoke are real, and a revoked invite cannot accept.
       const declineInvite = await owner.api.tenantInviteMember(tid,
         { accountId: decliner.accountId, role: "viewer" });
+      assert.deepEqual((await decliner.api.tenantMyInvites()).map((i) => i.id),
+        [declineInvite.id], "decliner sees their invite before declining");
       assert.equal((await decliner.api.tenantDeclineInvite(declineInvite.id))
         .declined, true);
+      assert.deepEqual(await decliner.api.tenantMyInvites(), [],
+        "declined invite leaves my-invites");
       const revokeInvite = await owner.api.tenantInviteMember(tid,
         { accountId: revoked.accountId, role: "viewer" });
+      assert.deepEqual((await revoked.api.tenantMyInvites()).map((i) => i.id),
+        [revokeInvite.id], "revoked-to-be sees their invite first");
       assert.equal((await owner.api.tenantRevokeInvite(tid, revokeInvite.id))
         .revoked, true);
+      assert.deepEqual(await revoked.api.tenantMyInvites(), [],
+        "revoked invite leaves my-invites");
       const lateAccept = await revoked.api.tenantAcceptInvite(revokeInvite.id)
         .then(() => null, (err) => err);
       assert.equal(lateAccept?.code, "INVITE_INVALID",

@@ -240,3 +240,5 @@ h3 { font-size: 19px; margin: 0 0 8px; }
 .member-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0; overflow-wrap: anywhere; }
 .member-form { max-width: none; margin: 12px 0 0; }
 .member-form .btn, .member-card .btn { min-height: 48px; }
+/* Wave 26: terms-admin hashes/refs wrap on mobile, never overflow. */
+.member-card code { overflow-wrap: anywhere; word-break: break-all; }

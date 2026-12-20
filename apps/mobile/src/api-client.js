@@ -140,6 +140,27 @@ export function isTermsVersion(v) {
     && v.length > 0 && v.length <= 64 && ![...v].some((c) => c.charCodeAt(0) <= 0x20 || c.charCodeAt(0) === 0x7f);
 }
 
+/** Consent kinds (identity types.ts TermsConsentKind, SEC-36):
+ * "placeholder-consent" is consent to a version with NO approved
+ * legal text yet; "terms-consent" is consent to published terms.
+ * The server sends the kind verbatim on every terms answer — this
+ * client never derives or relabels it. */
+export const TERMS_CONSENT_KINDS = Object.freeze(
+  ["placeholder-consent", "terms-consent"]);
+
+export function isTermsConsentKind(v) {
+  return TERMS_CONSENT_KINDS.includes(v);
+}
+
+/** The server's own pairing: placeholder:true is always
+ * placeholder-consent, placeholder:false always terms-consent.
+ * A contradictory pair is a broken answer, never rendered. */
+export function termsConsentKindMatches(placeholder, consentKind) {
+  return typeof placeholder === "boolean"
+    && consentKind === (placeholder
+      ? "placeholder-consent" : "terms-consent");
+}
+
 function assertRelativeApiPath(path) {
   if (typeof path !== "string"
       || !(path.startsWith("/api/") || path.startsWith("/health/"))
@@ -299,6 +320,28 @@ export function createMobileApiClient({ base = "", dev = false, fetchImpl = null
     return { id: data.id, tenantId: data.tenantId, accountId: data.accountId,
       role: data.role, status: data.status,
       expiresAt: data.expiresAt, createdAt: data.createdAt };
+  }
+
+  /** My-invite view (tenant service MyTenantInviteView, Wave 26):
+   * a pending invite addressed to the caller, with the tenant's
+   * slug/name/status named by the server. Status is only ever
+   * "pending" here (accepted/declined/revoked/expired rows are
+   * excluded server-side); anything else is a bad_response, never
+   * rendered as actionable. Picked fields only — no inviter or
+   * account detail rides along. */
+  function expectMyInvite(data) {
+    if (!data || typeof data !== "object"
+        || !isStr(data.id) || !isStr(data.tenantId)
+        || !isStr(data.tenantSlug) || !isStr(data.tenantName)
+        || !TENANT_STATUSES.includes(data.tenantStatus)
+        || !TENANT_ROLES.includes(data.role)
+        || data.status !== "pending"
+        || !isStr(data.expiresAt) || !isStr(data.createdAt)) badResponse();
+    return { id: data.id, tenantId: data.tenantId,
+      tenantSlug: data.tenantSlug, tenantName: data.tenantName,
+      tenantStatus: data.tenantStatus, role: data.role,
+      status: data.status, expiresAt: data.expiresAt,
+      createdAt: data.createdAt };
   }
 
   const DESTINATION_STATUSES = ["pending_verification", "verified", "rejected", "disabled"];
@@ -467,7 +510,7 @@ export function createMobileApiClient({ base = "", dev = false, fetchImpl = null
         `/api/v1/tenants/${encodeURIComponent(tenantId)}/submit-review`, {});
       return expectTenant(data);
     },
-    /* ---- Tenant members + invites (Wave 25, tenant routes.ts) ----
+    /* ---- Tenant members + invites (Wave 25/26, tenant routes.ts) ----
      * Server gates, exactly as wired: member list needs
      * tenant.member.read AND the service's manager+ rule (member/
      * viewer get the service's 403 PERMISSION_DENIED verbatim);
@@ -475,11 +518,12 @@ export function createMobileApiClient({ base = "", dev = false, fetchImpl = null
      * service, answers 202 pending — NO membership exists until
      * the invited account accepts for itself. Role change needs
      * tenant.rbac.assign + owner/admin; removal is authenticated
-     * (self-leave works without a manage grant). The server has
-     * NO "my invites" list endpoint: accept/decline take an
-     * inviteId the shell was handed, nothing is listed or guessed.
-     * Invite targets are accountIds — there is no account lookup
-     * by email/handle endpoint, so none is invented here. */
+     * (self-leave works without a manage grant). "My invites"
+     * (Wave 26) is GET /tenants/my-invites: pending invites
+     * addressed to the authenticated account only, across tenants,
+     * no tenant context needed (the invitee is not a member yet);
+     * accept/decline then work from that list by invite id.
+     * Invite targets here are accountIds. */
     async tenantMembers(tenantId) {
       const data = await request("GET",
         `/api/v1/tenants/${encodeURIComponent(tenantId)}/members`);
@@ -503,6 +547,19 @@ export function createMobileApiClient({ base = "", dev = false, fetchImpl = null
         `/api/v1/tenants/${encodeURIComponent(tenantId)}/invites`);
       if (!data || !Array.isArray(data.invites)) badResponse();
       return { invites: data.invites.map(expectInvite) };
+    },
+    /** GET /api/v1/tenants/my-invites — pending invites addressed
+     * to me, server order verbatim (soonest expiry first). A
+     * non-array answer or a malformed/duplicate row is a
+     * bad_response, never a guessed empty list. */
+    async myTenantInvites() {
+      const data = await request("GET", "/api/v1/tenants/my-invites");
+      if (!data || !Array.isArray(data.invites)) badResponse();
+      const invites = data.invites.map(expectMyInvite);
+      if (new Set(invites.map((i) => i.id)).size !== invites.length) {
+        badResponse();
+      }
+      return { invites };
     },
     async acceptTenantInvite(inviteId) {
       if (!isStr(inviteId) || inviteId.trim() !== inviteId) {
@@ -658,40 +715,78 @@ export function createMobileApiClient({ base = "", dev = false, fetchImpl = null
         failureReason: typeof data.failureReason === "string"
           ? data.failureReason : null };
     },
-    /* ---- Terms (Wave 23 identity routes) ----
+    /* ---- Terms (Wave 23/26 identity routes) ----
      * Current version is public; placeholder:true means no approved
      * legal text exists yet and none may be invented client-side.
-     * Acceptance state and the accept action are the server's word. */
+     * consentKind / acceptedConsentKind / requiresReconsent are
+     * the server's words verbatim (SEC-36): a placeholder consent
+     * is never relabelled terms consent here, and reconsent is
+     * never derived locally. A missing field or a contradictory
+     * placeholder/kind pair is a bad_response. */
     async currentTerms() {
       const data = await request("GET", "/api/v1/identity/terms");
       if (!data || !isTermsVersion(data.version)
-          || typeof data.placeholder !== "boolean"
+          || !termsConsentKindMatches(data.placeholder, data.consentKind)
           || !(data.contentRef === null || typeof data.contentRef === "string")
+          || !(data.contentHash === null || typeof data.contentHash === "string")
           || !Array.isArray(data.acceptedVersions)
           || !data.acceptedVersions.every((v) => isTermsVersion(v))) badResponse();
       return { version: data.version, placeholder: data.placeholder,
+        consentKind: data.consentKind,
         contentRef: data.contentRef ?? null,
+        contentHash: data.contentHash ?? null,
         acceptedVersions: [...data.acceptedVersions] };
     },
     async termsStatus() {
       const data = await request("GET", "/api/v1/identity/terms/me");
-      if (!data || !isStr(data.currentVersion)
-          || typeof data.placeholder !== "boolean"
+      if (!data || !isTermsVersion(data.currentVersion)
+          || !termsConsentKindMatches(data.placeholder, data.consentKind)
           || !(data.contentRef === null || typeof data.contentRef === "string")
-          || !(data.acceptedVersion === null || isStr(data.acceptedVersion))
-          || typeof data.hasAcceptedCurrent !== "boolean") badResponse();
+          || !(data.contentHash === null || typeof data.contentHash === "string")
+          || !Array.isArray(data.acceptedVersions)
+          || !data.acceptedVersions.every((v) => isTermsVersion(v))
+          || !(data.acceptedVersion === null
+            || isTermsVersion(data.acceptedVersion))
+          || !(data.acceptedPlaceholder === null
+            || typeof data.acceptedPlaceholder === "boolean")
+          || !(data.acceptedConsentKind === null
+            || isTermsConsentKind(data.acceptedConsentKind))
+          || typeof data.hasAcceptedCurrent !== "boolean"
+          || typeof data.requiresReconsent !== "boolean"
+          // The server's pairing, checked not assumed: reconsent
+          // is owed exactly when current is not accepted, and an
+          // accepted kind exists exactly with an accepted version.
+          || data.requiresReconsent === data.hasAcceptedCurrent
+          || (data.acceptedVersion === null)
+            !== (data.acceptedConsentKind === null)
+          || (data.acceptedVersion === null)
+            !== (data.acceptedPlaceholder === null)
+          || (data.acceptedVersion !== null
+            && !termsConsentKindMatches(
+              data.acceptedPlaceholder, data.acceptedConsentKind))) {
+        badResponse();
+      }
       return { currentVersion: data.currentVersion,
-        placeholder: data.placeholder, contentRef: data.contentRef ?? null,
+        placeholder: data.placeholder, consentKind: data.consentKind,
+        contentRef: data.contentRef ?? null,
+        contentHash: data.contentHash ?? null,
+        acceptedVersions: [...data.acceptedVersions],
         acceptedVersion: data.acceptedVersion ?? null,
-        hasAcceptedCurrent: data.hasAcceptedCurrent };
+        acceptedPlaceholder: data.acceptedPlaceholder ?? null,
+        acceptedConsentKind: data.acceptedConsentKind ?? null,
+        hasAcceptedCurrent: data.hasAcceptedCurrent,
+        requiresReconsent: data.requiresReconsent };
     },
     async acceptTerms(termsVersion) {
       const data = await write("POST", "/api/v1/identity/terms/accept",
         { termsVersion });
-      if (!data || data.accepted !== true || !isStr(data.version)
+      if (!data || data.accepted !== true || !isTermsVersion(data.version)
+          || !termsConsentKindMatches(data.placeholder, data.consentKind)
+          || !(data.contentHash === null || typeof data.contentHash === "string")
           || typeof data.hasAcceptedCurrent !== "boolean") badResponse();
       return { accepted: true, version: data.version,
-        placeholder: data.placeholder === true,
+        placeholder: data.placeholder, consentKind: data.consentKind,
+        contentHash: data.contentHash ?? null,
         hasAcceptedCurrent: data.hasAcceptedCurrent };
     },
     /** Own effective platform permissions — the only signal that may

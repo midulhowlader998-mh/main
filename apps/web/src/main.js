@@ -31,6 +31,10 @@ import {
   killSwitchModule, validateKillSwitchToggle,
 } from "./kill-switch-page.js";
 import {
+  canManageTermsAdmin, canViewTermsAdmin,
+  validateTermsEffective, validateTermsRegister,
+} from "./terms-admin-page.js";
+import {
   PAGE_NAMES, REPUTATION_VISIBILITIES, buildExamAnswers,
   buildNotificationPreferences, validateApiKeyCreate, validateCsat,
   validateListingCreate, validateSearch, validateSiteCreate,
@@ -79,12 +83,14 @@ let registerTermsState = null; // #/register consent: {status,version,placeholde
 let registerTermsSeq = 0;
 let killSwitchState = null; // #/ops/kill-switch: {status,permissions,permissionsError,modules,busy,noticeKey,actionError,formErrors,reasons}
 let killSwitchSeq = 0;
+let termsAdminState = null; // #/ops/terms: {status,permissions,permissionsError,versions,versionsError,busy,noticeKey,actionError,formErrors,values}
+let termsAdminSeq = 0;
 const submitGuard = createSubmitGuard();
 
 function paint({ focusError = false } = {}) {
   document.documentElement.lang = locale === "bn" ? "bn" : "en";
   document.documentElement.dataset.theme = theme;
-  root.innerHTML = renderApp({ hash: location.hash, locale, theme, auth, form, verifyState, modulesState, pageState, termsState, registerTermsState, killSwitchState });
+  root.innerHTML = renderApp({ hash: location.hash, locale, theme, auth, form, verifyState, modulesState, pageState, termsState, registerTermsState, killSwitchState, termsAdminState });
   if (focusError) root.querySelector("[data-error-summary]")?.focus();
 }
 
@@ -120,6 +126,7 @@ async function checkSession() {
   }
   paint();
   if (parseRoute(location.hash).name === "kill-switch") void loadKillSwitch();
+  if (parseRoute(location.hash).name === "terms-admin") void loadTermsAdmin();
 }
 
 
@@ -215,6 +222,46 @@ async function loadKillSwitch() {
   paint();
 }
 
+/** Terms admin page data (Wave 26): platform gate first; the
+ * version list is fetched only with platform.audit.read. Without
+ * it nothing is fetched and no state is claimed. */
+async function loadTermsAdmin() {
+  const seq = ++termsAdminSeq;
+  if (auth.status !== "authenticated") {
+    termsAdminState = null;
+    paint();
+    return;
+  }
+  termsAdminState = { status: "checking", permissions: null,
+    permissionsError: null, versions: null, versionsError: null,
+    busy: null, noticeKey: null, actionError: null, formErrors: {},
+    values: {} };
+  paint();
+  let permissions;
+  try {
+    permissions = await api.rbacEffective("platform");
+  } catch (err) {
+    if (seq !== termsAdminSeq) return;
+    termsAdminState = { ...termsAdminState, status: "ready",
+      permissionsError: toDisplayError(err) };
+    paint();
+    return;
+  }
+  if (seq !== termsAdminSeq) return;
+  if (!canViewTermsAdmin(permissions)) {
+    termsAdminState = { ...termsAdminState, status: "ready", permissions };
+    paint();
+    return;
+  }
+  const versions = await api.termsVersions()
+    .then((data) => ({ data }), (err) => ({ error: toDisplayError(err) }));
+  if (seq !== termsAdminSeq) return;
+  termsAdminState = { ...termsAdminState, status: "ready", permissions,
+    versions: versions.data ?? null,
+    versionsError: versions.error ?? null };
+  paint();
+}
+
 /** Wave 15 page data: each section fetched independently so one
  * failing endpoint shows its own error and never hides the sections
  * that did load (or fakes them empty). Learning/wallet need a
@@ -263,6 +310,9 @@ async function loadPage(name, { force = false } = {}) {
     // context; without one only the tenant list (and the invite
     // respond form, which needs no context) is offered.
     tenants: [["tenants", () => api.tenants()],
+      // Wave 26: my invites need no tenant context (the invitee is
+      // not a member yet), so they load for every signed-in account.
+      ["myInvites", () => api.tenantMyInvites()],
       ...(auth.me?.tenantId
         ? [["members", () => api.tenantMembers(auth.me.tenantId)],
            ["invites", () => api.tenantInvites(auth.me.tenantId)]]
@@ -572,6 +622,64 @@ async function submitPageForm(kind, formEl, submitter = null) {
       paint();
     } catch (err) {
       termsState = { ...termsState, busy: null, actionError: toDisplayError(err) };
+      paint({ focusError: true });
+    }
+    return;
+  }
+  if (kind === "terms-admin-register" || kind === "terms-admin-effective") {
+    // Wave 26 terms admin: gate re-checked at submit; success is
+    // claimed only on the server's 2xx, then the list is re-read.
+    // The terms content is sent once and never kept in state.
+    if (termsAdminState?.busy) return;
+    if (!canManageTermsAdmin(termsAdminState?.permissions)) {
+      termsAdminState = { ...termsAdminState,
+        actionError: { message: t(locale, "tadmin.noPermission"), code: null } };
+      paint({ focusError: true });
+      return;
+    }
+    const version = kind === "terms-admin-effective"
+      ? formEl.dataset.version : null;
+    const { values, errors } = kind === "terms-admin-register"
+      ? validateTermsRegister(raw) : validateTermsEffective(raw);
+    const key = kind === "terms-admin-register"
+      ? "register" : `effective:${version}`;
+    if (Object.keys(errors).length) {
+      termsAdminState = { ...termsAdminState,
+        formErrors: { ...termsAdminState.formErrors, [key]: errors },
+        values: kind === "terms-admin-register"
+          ? { version: values.version, contentRef: values.contentRef,
+              contentHash: values.contentHash,
+              effectiveFrom: values.effectiveFrom ?? "" }
+          : termsAdminState.values };
+      paint();
+      return;
+    }
+    termsAdminState = { ...termsAdminState, busy: key,
+      actionError: null, noticeKey: null,
+      formErrors: { ...termsAdminState.formErrors, [key]: undefined } };
+    paint();
+    try {
+      if (kind === "terms-admin-register") {
+        await api.termsRegisterVersion(values);
+      } else {
+        await api.termsMakeEffective(version, values);
+      }
+      const noticeKey = kind === "terms-admin-register"
+        ? "tadmin.registered" : "tadmin.effectiveDone";
+      termsAdminState = { ...termsAdminState, busy: null, noticeKey,
+        values: {} };
+      paint();
+      await loadTermsAdmin();
+      termsAdminState = { ...termsAdminState, noticeKey };
+      paint();
+    } catch (err) {
+      termsAdminState = { ...termsAdminState, busy: null,
+        actionError: toDisplayError(err),
+        values: kind === "terms-admin-register"
+          ? { version: values.version, contentRef: values.contentRef,
+              contentHash: values.contentHash,
+              effectiveFrom: values.effectiveFrom ?? "" }
+          : termsAdminState.values };
       paint({ focusError: true });
     }
     return;
@@ -1419,6 +1527,7 @@ async function logout() {
     pageState = {};
     termsState = null;
     killSwitchState = null;
+    termsAdminState = null;
     pageLoadedKey = null;
     try { localStorage.removeItem("main.walletId"); } catch { /* private mode */ }
     auth = { ...ANONYMOUS };
@@ -1462,6 +1571,8 @@ root.addEventListener("click", (event) => {
     void loadRegisterTerms();
   } else if (el.dataset.action === "retry-kill-switch") {
     void loadKillSwitch();
+  } else if (el.dataset.action === "retry-terms-admin") {
+    void loadTermsAdmin();
   } else if (el.dataset.action === "mfa-cancel") {
     // Drop the in-memory challenge and return to the password form;
     // no session was ever issued for it.
@@ -1492,6 +1603,17 @@ root.addEventListener("click", (event) => {
   } else if (el.dataset.action === "submit-review") {
     void pageAction("tenants", `review:${el.dataset.id}`,
       () => api.tenantSubmitReview(el.dataset.id), "tenants.submitted");
+  } else if (el.dataset.action === "tenant-my-invite-accept"
+      || el.dataset.action === "tenant-my-invite-decline") {
+    // Wave 26: accept/decline straight from the my-invites list; no
+    // bound tenant context is involved, the server checks the
+    // invite is addressed to this account.
+    const accept = el.dataset.action === "tenant-my-invite-accept";
+    void pageAction("tenants",
+      `my-invite-${accept ? "accept" : "decline"}:${el.dataset.id}`,
+      () => (accept ? api.tenantAcceptInvite(el.dataset.id)
+        : api.tenantDeclineInvite(el.dataset.id)),
+      accept ? "members.accepted" : "members.declined");
   } else if (el.dataset.action === "tenant-member-remove"
       || el.dataset.action === "tenant-invite-revoke"
       || el.dataset.action === "tenant-member-leave") {
@@ -1730,6 +1852,7 @@ addEventListener("hashchange", () => {
   if (routeName === "terms") void loadTerms();
   if (routeName === "register") void loadRegisterTerms();
   if (routeName === "kill-switch") void loadKillSwitch();
+  if (routeName === "terms-admin") void loadTermsAdmin();
   if (routeName === "dashboard" && auth.status !== "authenticated") {
     void checkSession();
   }
@@ -1742,5 +1865,6 @@ void checkSession().then(() => {
   if (PAGE_NAMES.includes(routeName)) void loadPage(routeName, { force: true });
   if (routeName === "terms") void loadTerms();
   if (routeName === "kill-switch") void loadKillSwitch();
+  if (routeName === "terms-admin") void loadTermsAdmin();
 });
 void checkModules();

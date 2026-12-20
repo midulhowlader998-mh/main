@@ -1,4 +1,5 @@
-/** Wave 23 Dev5: payout destination model, terms model, MFA login
+/** Wave 23/26 Dev5: payout destination model, terms model
+ * (consentKind/requiresReconsent verbatim), MFA login
  * challenge model. Fake fetch / fake api only — the real-server
  * proof lives in real-api-e2e.test.js. */
 import { test } from "node:test";
@@ -315,9 +316,12 @@ test("terms: version only from server, consent payload, acceptance never assumed
   assert.deepEqual(termsConsentPayload(toggleTermsConsent(TERMS_UNKNOWN, true)),
     { payload: null, errorKey: "err.termsVersion" });
   const loaded = acceptanceFromServer(TERMS_UNKNOWN,
-    { version: "v1", placeholder: true, contentRef: null, acceptedVersions: ["v1"] });
+    { version: "v1", placeholder: true, consentKind: "placeholder-consent",
+      contentRef: null, contentHash: null, acceptedVersions: ["v1"] });
   assert.deepEqual(loaded.current,
-    { version: "v1", placeholder: true, contentRef: null });
+    { version: "v1", placeholder: true, consentKind: "placeholder-consent",
+      contentRef: null, contentHash: null });
+  assert.equal(loaded.requiresReconsent, null); // not reported, not derived
   // Unchecked consent yields no payload.
   assert.deepEqual(termsConsentPayload(loaded),
     { payload: null, errorKey: "err.terms" });
@@ -335,25 +339,85 @@ test("terms: version only from server, consent payload, acceptance never assumed
     "not-reported");
   // Current-version answer alone does not invent acceptance.
   const currentOnly = acceptanceFromServer(TERMS_UNKNOWN,
-    { version: "v1", placeholder: true, contentRef: null, acceptedVersions: ["v1"] });
+    { version: "v1", placeholder: true, consentKind: "placeholder-consent",
+      contentRef: null, contentHash: null, acceptedVersions: ["v1"] });
   assert.equal(currentOnly.current.version, "v1");
   assert.equal(currentOnly.acceptanceStatus, "unknown");
   // Server-reported acceptance is read exactly (terms/me shape).
   const current = acceptanceFromServer(TERMS_UNKNOWN,
-    { currentVersion: "v1", placeholder: true, contentRef: null,
-      acceptedVersion: "v1", hasAcceptedCurrent: true });
+    { currentVersion: "v1", placeholder: true,
+      consentKind: "placeholder-consent", contentRef: null,
+      contentHash: null, acceptedVersions: ["v1"],
+      acceptedVersion: "v1", acceptedPlaceholder: true,
+      acceptedConsentKind: "placeholder-consent",
+      hasAcceptedCurrent: true, requiresReconsent: false });
   assert.equal(current.acceptanceStatus, "accepted-current");
+  assert.equal(current.acceptedConsentKind, "placeholder-consent");
+  assert.equal(current.requiresReconsent, false);
   assert.equal(hasAcceptedCurrentTerms(current), true);
   const older = acceptanceFromServer(TERMS_UNKNOWN,
-    { currentVersion: "v2", placeholder: false, contentRef: "terms/v2",
-      acceptedVersion: "v1", hasAcceptedCurrent: false });
+    { currentVersion: "v2", placeholder: false,
+      consentKind: "terms-consent", contentRef: "terms/v2",
+      contentHash: "sha256:abc", acceptedVersions: ["v2"],
+      acceptedVersion: "v1", acceptedPlaceholder: true,
+      acceptedConsentKind: "placeholder-consent",
+      hasAcceptedCurrent: false, requiresReconsent: true });
   assert.equal(older.acceptanceStatus, "accepted-older");
   assert.equal(older.current.placeholder, false);
+  assert.equal(older.current.consentKind, "terms-consent");
+  assert.equal(older.acceptedConsentKind, "placeholder-consent");
+  assert.equal(older.requiresReconsent, true);
   assert.equal(hasAcceptedCurrentTerms(older), false);
+  // Same version string, placeholder consent, real terms now
+  // current: SEC-36 reconsent, never accepted-current/older.
+  const reconsent = acceptanceFromServer(TERMS_UNKNOWN,
+    { currentVersion: "v1", placeholder: false,
+      consentKind: "terms-consent", contentRef: "terms/v1",
+      contentHash: "sha256:def", acceptedVersions: ["v1"],
+      acceptedVersion: "v1", acceptedPlaceholder: true,
+      acceptedConsentKind: "placeholder-consent",
+      hasAcceptedCurrent: false, requiresReconsent: true });
+  assert.equal(reconsent.acceptanceStatus, "reconsent-required");
+  assert.equal(hasAcceptedCurrentTerms(reconsent), false);
   const none = acceptanceFromServer(TERMS_UNKNOWN,
-    { currentVersion: "v1", placeholder: true, contentRef: null,
-      acceptedVersion: null, hasAcceptedCurrent: false });
+    { currentVersion: "v1", placeholder: true,
+      consentKind: "placeholder-consent", contentRef: null,
+      contentHash: null, acceptedVersions: ["v1"],
+      acceptedVersion: null, acceptedPlaceholder: null,
+      acceptedConsentKind: null,
+      hasAcceptedCurrent: false, requiresReconsent: true });
   assert.equal(none.acceptanceStatus, "not-accepted");
+  assert.equal(none.acceptedConsentKind, null);
+  assert.equal(none.requiresReconsent, true);
+  // Contradictions are not rendered: kind/placeholder mismatch and
+  // reconsent/hasAcceptedCurrent agreeing are not-reported.
+  for (const bad of [
+    { version: "v1", placeholder: true, consentKind: "terms-consent",
+      contentRef: null, contentHash: null },
+    { currentVersion: "v1", placeholder: true,
+      consentKind: "placeholder-consent", contentRef: null,
+      contentHash: null, acceptedVersion: "v1",
+      acceptedPlaceholder: true,
+      acceptedConsentKind: "placeholder-consent",
+      hasAcceptedCurrent: true, requiresReconsent: true },
+    { currentVersion: "v1", placeholder: false,
+      consentKind: "terms-consent", contentRef: "terms/v1",
+      contentHash: null, acceptedVersion: null,
+      acceptedPlaceholder: null,
+      acceptedConsentKind: "terms-consent",
+      hasAcceptedCurrent: false, requiresReconsent: true },
+  ]) {
+    assert.equal(acceptanceFromServer(TERMS_UNKNOWN, bad).acceptanceStatus,
+      "not-reported", JSON.stringify(bad));
+  }
+  // placeholder is the server boolean verbatim: real terms with
+  // no contentRef stay placeholder:false, never inferred true.
+  const realNoRef = acceptanceFromServer(TERMS_UNKNOWN,
+    { version: "v3", placeholder: false, consentKind: "terms-consent",
+      contentRef: null, contentHash: "sha256:ghi",
+      acceptedVersions: ["v3"] });
+  assert.equal(realNoRef.current.placeholder, false);
+  assert.equal(realNoRef.current.consentKind, "terms-consent");
 });
 
 test("terms screen: placeholder stated, no legal text, consent checkbox, one toggle", () => {
@@ -364,21 +428,36 @@ test("terms screen: placeholder stated, no legal text, consent checkbox, one tog
   assert.equal(unknown.acceptSubmit.enabled, false);
   const bn = termsScreen({ locale: "bn", session: signedIn,
     termsState: { ...acceptanceFromServer(TERMS_UNKNOWN,
-        { version: "v1", placeholder: true, contentRef: null }),
+        { version: "v1", placeholder: true,
+          consentKind: "placeholder-consent", contentRef: null,
+          contentHash: null }),
       acceptanceStatus: "not-reported" } });
   assert.equal(bn.header.toggle.id, "language-toggle");
   assert.equal(bn.currentVersion, "v1");
   assert.equal(bn.placeholder, true);
   assert.match(bn.placeholderNotice, /placeholder/);
+  assert.equal(bn.consentKind, "placeholder-consent");
+  assert.match(bn.consentKindLabel, /placeholder-consent/);
+  assert.equal(bn.requiresReconsent, null); // unknown, not claimed
+  assert.equal(bn.reconsentNotice, null);
   assert.equal(bn.legalText, null);
   assert.match(bn.acceptanceLabel, /ধরে নেওয়া হচ্ছে না/);
   assert.equal(bn.consent.checked, false);
   const en = termsScreen({ locale: "en", session: signedIn,
     termsState: toggleTermsConsent(
       { ...acceptanceFromServer(TERMS_UNKNOWN,
-          { version: "v1", placeholder: true, contentRef: null }),
-        acceptanceStatus: "accepted-current", acceptedVersion: "v1" }, true) });
+          { version: "v1", placeholder: true,
+            consentKind: "placeholder-consent", contentRef: null,
+            contentHash: null }),
+        acceptanceStatus: "accepted-current", acceptedVersion: "v1",
+        acceptedPlaceholder: true,
+        acceptedConsentKind: "placeholder-consent",
+        hasAcceptedCurrent: true, requiresReconsent: false }, true) });
   assert.match(en.acceptanceLabel, /reported by the server/);
+  assert.equal(en.acceptedConsentKind, "placeholder-consent");
+  assert.match(en.acceptedConsentKindLabel, /Placeholder consent/);
+  assert.equal(en.requiresReconsent, false);
+  assert.equal(en.reconsentNotice, null);
   assert.equal(en.consent.checked, true);
   assert.match(en.consent.label, /\(v1\)/);
 });
@@ -388,19 +467,26 @@ test("terms flow: load current+status, accept posts then re-reads server record"
   const api = {
     async currentTerms() {
       calls.push("current");
-      return { version: "v1", placeholder: true, contentRef: null,
-        acceptedVersions: ["v1"] };
+      return { version: "v1", placeholder: true,
+        consentKind: "placeholder-consent", contentRef: null,
+        contentHash: null, acceptedVersions: ["v1"] };
     },
     async termsStatus() {
       calls.push("status");
-      return { currentVersion: "v1", placeholder: true, contentRef: null,
-        acceptedVersion: calls.includes("accept") ? "v1" : null,
-        hasAcceptedCurrent: calls.includes("accept") };
+      const done = calls.includes("accept");
+      return { currentVersion: "v1", placeholder: true,
+        consentKind: "placeholder-consent", contentRef: null,
+        contentHash: null, acceptedVersions: ["v1"],
+        acceptedVersion: done ? "v1" : null,
+        acceptedPlaceholder: done ? true : null,
+        acceptedConsentKind: done ? "placeholder-consent" : null,
+        hasAcceptedCurrent: done, requiresReconsent: !done };
     },
     async acceptTerms(version) {
       calls.push("accept");
       assert.equal(version, "v1");
       return { accepted: true, version, placeholder: true,
+        consentKind: "placeholder-consent", contentHash: null,
         hasAcceptedCurrent: true };
     },
   };
@@ -408,6 +494,8 @@ test("terms flow: load current+status, accept posts then re-reads server record"
   assert.equal(loaded.error, null);
   assert.equal(loaded.state.acceptanceStatus, "not-accepted");
   assert.equal(loaded.state.current.placeholder, true);
+  assert.equal(loaded.state.current.consentKind, "placeholder-consent");
+  assert.equal(loaded.state.requiresReconsent, true);
   // Unchecked consent cannot accept, zero network.
   const refused = await acceptCurrentTerms(api, loaded.state);
   assert.equal(refused.error.code, "err.terms");
@@ -416,8 +504,78 @@ test("terms flow: load current+status, accept posts then re-reads server record"
     api, toggleTermsConsent(loaded.state, true));
   assert.equal(accepted.error, null);
   assert.equal(accepted.state.acceptanceStatus, "accepted-current");
+  assert.equal(accepted.state.acceptedConsentKind, "placeholder-consent");
+  assert.equal(accepted.state.requiresReconsent, false);
+  assert.equal(accepted.result.consentKind, "placeholder-consent");
   assert.equal(hasAcceptedCurrentTerms(accepted.state), true);
   assert.deepEqual(calls, ["current", "status", "accept", "status"]);
+
+  // A malformed fresh answer never lets a stale version ride
+  // through: current drops to unknown with a bad_response.
+  const stale = await loadTerms({
+    currentTerms: async () => ({ version: "v2", placeholder: true,
+      consentKind: "terms-consent", contentRef: null,
+      contentHash: null, acceptedVersions: ["v2"] }),
+  }, accepted.state);
+  assert.equal(stale.error.kind, "bad_response");
+  assert.equal(stale.state.current, null);
+});
+
+test("terms client: consentKind/requiresReconsent verbatim, malformed is bad_response", async () => {
+  const current = { version: "v1", placeholder: true,
+    consentKind: "placeholder-consent", contentRef: null,
+    contentHash: null, acceptedVersions: ["v1"] };
+  const status = { currentVersion: "v1", placeholder: true,
+    consentKind: "placeholder-consent", contentRef: null,
+    contentHash: null, acceptedVersions: ["v1"],
+    acceptedVersion: "v1", acceptedPlaceholder: true,
+    acceptedConsentKind: "placeholder-consent",
+    hasAcceptedCurrent: true, requiresReconsent: false };
+  const { impl, calls } = fakeFetch(async (url, opts) => {
+    if (url.endsWith("/auth/csrf")) return ok({ csrfToken: "csrf-1" });
+    if (url.endsWith("/identity/terms/me")) return ok(status);
+    if (url.endsWith("/identity/terms/accept")) {
+      return ok({ accepted: true, version: "v1", placeholder: true,
+        consentKind: "placeholder-consent", contentHash: null,
+        hasAcceptedCurrent: true });
+    }
+    if (url.endsWith("/identity/terms")) return ok(current);
+    throw new Error(`unexpected ${url} ${opts.method}`);
+  });
+  const api = createMobileApiClient({ base: BASE, fetchImpl: impl });
+  assert.deepEqual(await api.currentTerms(), current);
+  assert.deepEqual(await api.termsStatus(), status);
+  assert.equal((await api.acceptTerms("v1")).consentKind,
+    "placeholder-consent");
+  assert.deepEqual(calls.filter((c) => !c.url.endsWith("/auth/csrf"))
+    .map((c) => `${c.opts.method} ${new URL(c.url).pathname}`), [
+    "GET /api/v1/identity/terms",
+    "GET /api/v1/identity/terms/me",
+    "POST /api/v1/identity/terms/accept",
+  ]);
+  assert.deepEqual(calls.find((c) => c.url.endsWith("/terms/accept")).body,
+    { termsVersion: "v1" });
+
+  // Missing/contradictory consent fields never render half-true.
+  const badAnswers = [
+    ["currentTerms", { ...current, consentKind: undefined }],
+    ["currentTerms", { ...current, consentKind: "terms-consent" }],
+    ["currentTerms", { ...current, placeholder: "yes" }],
+    ["termsStatus", { ...status, requiresReconsent: undefined }],
+    ["termsStatus", { ...status, requiresReconsent: true }],
+    ["termsStatus", { ...status, acceptedConsentKind: "terms-consent" }],
+    ["termsStatus", { ...status, acceptedVersion: null }],
+    ["acceptTerms", { accepted: true, version: "v1", placeholder: true,
+      contentHash: null, hasAcceptedCurrent: true }],
+  ];
+  for (const [method, data] of badAnswers) {
+    const bad = createMobileApiClient({ base: BASE,
+      fetchImpl: fakeFetch(async (url) => url.endsWith("/auth/csrf")
+        ? ok({ csrfToken: "csrf-1" }) : ok(data)).impl });
+    await assert.rejects(bad[method]("v1"),
+      (err) => err.kind === "bad_response",
+      `${method} ${JSON.stringify(data)}`);
+  }
 });
 
 test("login result parsing: session vs challenge vs garbage", () => {

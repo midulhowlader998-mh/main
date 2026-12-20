@@ -15,14 +15,19 @@
  *  - POST   /tenants/invites/:inviteId/accept   invited account only
  *  - POST   /tenants/invites/:inviteId/decline  invited account only
  *  - DELETE /tenants/:id/invites/:inviteId  members:manage (revoke)
+ *  - GET    /tenants/my-invites (Wave 26)   authenticated, no context
+ *      -> { invites: [{ id, tenantId, tenantSlug, tenantName,
+ *           tenantStatus, role, status, expiresAt, createdAt }] }
+ *      pending invites addressed to the caller only (expired /
+ *      accepted / declined / revoked / closed-tenant excluded).
  *  - PATCH  /tenants/:id/members/:accountId/role  roles:manage
  *      body { role }; self-change and above-rank grants are refused
  *      (ESCALATION_BLOCKED), demoting the last owner is LAST_OWNER.
  *  - DELETE /tenants/:id/members/:accountId members:manage, or self
  *      (leave); removing the last owner is LAST_OWNER.
- * There is NO "my invites" list endpoint: accept/decline work by
- * invite id, which the inviter can read in the pending list above.
- * The page says so instead of inventing an inbox.
+ * Wave 26: the my-invites list above is the invite inbox; the
+ * paste-an-invite-id form stays as a fallback (e.g. an id shared
+ * out of band) and both paths hit the same accept/decline routes.
  *
  * Honesty rules:
  *  - Management is scoped to the session's bound tenant context
@@ -128,6 +133,27 @@ function inviteRow(locale, state, invite, canManage) {
   </li>`;
 }
 
+function myInviteRow(locale, state, invite) {
+  const id = String(invite?.id ?? "");
+  const suspended = invite?.tenantStatus === "suspended"
+    ? `<p class="muted">${escapeHtml(t(locale, "members.myInviteSuspended"))}</p>` : "";
+  return `<li class="card member-card">
+    <p class="member-head"><strong>${escapeHtml(invite?.tenantName ?? "—")}</strong>
+    <code>${escapeHtml(invite?.tenantSlug ?? "—")}</code>
+    <span class="state-badge">${escapeHtml(invite?.role ?? "—")}</span>
+    <span class="state-badge">${escapeHtml(invite?.status ?? "—")}</span></p>
+    <p class="muted">${escapeHtml(t(locale, "members.tenantStatus"))}: ${escapeHtml(invite?.tenantStatus ?? "—")} ·
+    ${escapeHtml(t(locale, "members.inviteExpires"))}: ${escapeHtml(invite?.expiresAt ?? "—")}</p>
+    ${suspended}
+    <p class="cta-row">
+      <button type="button" class="btn btn-primary" data-action="tenant-my-invite-accept"
+        data-id="${escapeHtml(id)}"${busyAttr(state, `my-invite-accept:${id}`)}>${escapeHtml(t(locale, "members.accept"))}</button>
+      <button type="button" class="btn" data-action="tenant-my-invite-decline"
+        data-id="${escapeHtml(id)}"${busyAttr(state, `my-invite-decline:${id}`)}>${escapeHtml(t(locale, "members.decline"))}</button>
+    </p>
+  </li>`;
+}
+
 /** Member management for the bound tenant + invite respond form.
  * `auth` must already be authenticated (tenantsPage gates that). */
 export function renderTenantMembers(locale, state, auth) {
@@ -139,8 +165,14 @@ export function renderTenantMembers(locale, state, auth) {
     ? tenants.find((tn) => tn?.id === currentId) ?? null : null;
   const canManage = current?.role === "owner" || current?.role === "admin";
 
-  const respond = `<section class="page-section" aria-label="${escapeHtml(t(loc, "members.respondTitle"))}">
-  <h2>${escapeHtml(t(loc, "members.respondTitle"))}</h2>
+  const myInvites = fetched(loc, state, "myInvites", "members.myInvitesNone",
+    (items) => `<ul class="page-list">${items.map((invite) =>
+      myInviteRow(loc, state, invite)).join("")}</ul>`);
+  const respond = `<section class="page-section" aria-label="${escapeHtml(t(loc, "members.myInvitesTitle"))}">
+  <h2>${escapeHtml(t(loc, "members.myInvitesTitle"))}</h2>
+  <p class="muted">${escapeHtml(t(loc, "members.myInvitesLead"))}</p>
+  ${myInvites}
+  <h3>${escapeHtml(t(loc, "members.respondTitle"))}</h3>
   <p class="muted">${escapeHtml(t(loc, "members.respondLead"))}</p>
   <form class="page-form" data-page-form="tenant-invite-respond">
     <div class="field"><label for="invite-respond-id">${escapeHtml(t(loc, "members.inviteId"))}</label>
