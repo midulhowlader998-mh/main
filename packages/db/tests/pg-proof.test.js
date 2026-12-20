@@ -31,6 +31,7 @@ function fakeServer({ preexisting = [] } = {}) {
     tracking: new Map(preexisting), // id -> checksum
     tenants: new Map(), // id -> slug
     members: [], // { tenant_id }
+    pilotRows: [], // { table, tenant_id } app-path pilot seeds
     execSqlCount: 0,
     statements: [],
   };
@@ -134,6 +135,50 @@ function fakeServer({ preexisting = [] } = {}) {
               return { rows: visible.sort().map((id) => ({ id })),
                 rowCount: visible.length };
             }
+            // Wave 24 app-path pilot tables: RLS-emulating fake —
+            // main_app inserts only its context tenant, selects
+            // only its context tenant, updates 0 foreign rows.
+            const pilotInsert = /^INSERT INTO (exam_exams|notifications|chat_conversations)\b/
+              .exec(sql);
+            if (pilotInsert) {
+              state.statements.push(text);
+              if (role === "main_app" && params[1] !== tenantId) {
+                throw Object.assign(new Error("new row violates RLS policy"),
+                  { code: "42501" });
+              }
+              state.pilotRows.push(
+                { table: pilotInsert[1], tenant_id: params[1] });
+              return { rows: [], rowCount: 1 };
+            }
+            if (sql.startsWith("INSERT INTO exam_kill_switch_history")) {
+              state.statements.push(text);
+              if (role === "main_app") {
+                throw Object.assign(new Error("new row violates RLS policy"),
+                  { code: "42501" });
+              }
+              return { rows: [], rowCount: 1 };
+            }
+            const pilotTable = /\bFROM (exam_exams|notifications|chat_conversations)\b/
+              .exec(sql);
+            if (pilotTable) {
+              state.statements.push(text);
+              const visible = state.pilotRows.filter((r) =>
+                r.table === pilotTable[1] &&
+                (role !== "main_app" || r.tenant_id === tenantId));
+              if (sql.includes("count(*)")) {
+                return { rows: [{ n: visible.length }], rowCount: 1 };
+              }
+              return { rows: visible.map((r) => ({ tenant_id: r.tenant_id })),
+                rowCount: visible.length };
+            }
+            const pilotUpdate = /^UPDATE (exam_exams|notifications|chat_conversations)\b/
+              .exec(sql);
+            if (pilotUpdate) {
+              state.statements.push(text);
+              const touched = role === "main_app" && params[1] !== tenantId
+                ? 0 : 1;
+              return { rows: [], rowCount: touched };
+            }
             if (sql.includes("FROM tenant_memberships")) {
               state.statements.push(text);
               const visible = state.members
@@ -233,8 +278,20 @@ test("harness logic: counted apply/idempotent/identity/tenant/rate/rollback/reap
   assert.deepEqual(report.steps.map((s) => s.name), [
     "preflight", "apply", "idempotent-rerun",
     "identity-register-restart-login", "cross-tenant-main-app",
+    "app-path-pilot-modules",
     "rate-limit-shared-store", "rollback", "reapply-after-rollback",
   ]);
+  const appPath = report.steps.find(
+    (s) => s.name === "app-path-pilot-modules");
+  assert.equal(report.counts.appPathPilotTables, 3);
+  assert.deepEqual(Object.keys(appPath.detail.tables).sort(),
+    ["chat_conversations", "exam_exams", "notifications"]);
+  for (const detail of Object.values(appPath.detail.tables)) {
+    assert.deepEqual(detail, { seenUnderA: 1, foreignInsertDenied: true,
+      foreignUpdateRows: 0, unsetSees: 0 });
+  }
+  assert.equal(appPath.detail.killSwitchWriteDenied, true);
+  assert.equal(state.pilotRows.length, 6, "2 tenants x 3 pilot tables seeded");
   assert.ok(report.steps.every((s) => s.ok));
   assert.equal(report.counts.scopes, 40);
   assert.ok(report.counts.migrations >= 96);

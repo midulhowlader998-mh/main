@@ -27,7 +27,15 @@
  *  4. Terms: registration refuses missing consent and a version the
  *     server does not accept; GET terms/terms-me report the current
  *     placeholder version and the recorded acceptance; the accept
- *     action is recorded server-side and re-read. */
+ *     action is recorded server-side and re-read. Wave 24: the web
+ *     client carries no version literal — makeUser reads the version
+ *     from GET /identity/terms exactly like the registration screen.
+ *  5. Kill-switch admin (Wave 24): a member without platform
+ *     permission is refused by the server and offered no control; a
+ *     host-bootstrapped super-admin reads all six module snapshots,
+ *     freezes identity registration with a reason (new registration
+ *     then really refused), a reason-less disable is refused, and
+ *     re-enabling restores registration. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
@@ -35,7 +43,7 @@ import { createWiredApp } from "../../api/src/server/wiring.js";
 import { createApiClient } from "../src/api.js";
 import { renderApp } from "../src/app.js";
 import { t } from "../src/i18n.js";
-import { TERMS_VERSION } from "../src/register.js";
+import { KILL_SWITCH_MODULES } from "../src/kill-switch-page.js";
 
 const PASSWORD = "correct-horse-9";
 
@@ -85,10 +93,12 @@ const dob30YearsAgo = () =>
 
 async function makeUser(base, handle) {
   const api = webClient(base);
+  // Wave 24: consent version read from the server, never a literal.
+  const current = await api.termsCurrent();
   const registered = await api.register({
     email: `${handle}@example.com`, handle, displayName: handle,
     password: PASSWORD, dateOfBirth: dob30YearsAgo(), locale: "bn",
-    termsAccepted: true, termsVersion: TERMS_VERSION,
+    termsAccepted: true, termsVersion: current.version,
   });
   assert.equal(registered.accepted, true, "enumeration-safe acceptance");
   const login = await api.login({
@@ -322,7 +332,8 @@ test("real API: terms consent enforced; status read and accept recorded",
         displayName: "Terms", password: PASSWORD,
         dateOfBirth: dob30YearsAgo(), locale: "bn",
       };
-      const noConsent = await api.register({ ...payload, termsAccepted: false, termsVersion: TERMS_VERSION })
+      const currentFirst = await api.termsCurrent();
+      const noConsent = await api.register({ ...payload, termsAccepted: false, termsVersion: currentFirst.version })
         .then(() => null, (err) => err);
       assert.ok(noConsent?.status >= 400, "missing consent refused");
       assert.equal(noConsent?.details?.field, "termsAccepted");
@@ -334,17 +345,29 @@ test("real API: terms consent enforced; status read and accept recorded",
       assert.equal(wrongVersion?.details?.field, "termsVersion");
 
       const current = await api.termsCurrent();
-      assert.equal(current.version, TERMS_VERSION,
-        "server current version matches what registration sends");
+      assert.equal(typeof current.version, "string");
+      assert.ok(current.version.length > 0);
       assert.equal(current.placeholder, true,
         "server still reports the placeholder honestly");
       assert.equal(current.contentRef, null);
-      assert.ok(current.acceptedVersions.includes(TERMS_VERSION));
+      assert.ok(current.acceptedVersions.includes(current.version),
+        "current version is in the server's accepted list");
+
+      // Registration screen bound to that real answer: version shown
+      // beside consent, checkbox enabled.
+      const registerHtml = renderApp({ hash: "#/register", locale: "bn",
+        auth: { status: "anonymous", me: null, profile: null },
+        registerTermsState: { status: "ready", version: current.version,
+          placeholder: current.placeholder,
+          acceptedVersions: current.acceptedVersions, error: null } });
+      assert.ok(registerHtml.includes(`(${current.version})`),
+        "consent box shows the server-reported version");
+      assert.doesNotMatch(registerHtml, /name="termsAccepted"[^>]*disabled/);
 
       const user = await makeUser(base, "e2e_terms_ok");
       const me = await user.api.termsMe();
-      assert.equal(me.currentVersion, TERMS_VERSION);
-      assert.equal(me.acceptedVersion, TERMS_VERSION,
+      assert.equal(me.currentVersion, current.version);
+      assert.equal(me.acceptedVersion, current.version,
         "registration acceptance is on the server record");
       assert.equal(me.hasAcceptedCurrent, true);
       assert.equal(me.placeholder, true);
@@ -357,11 +380,117 @@ test("real API: terms consent enforced; status read and accept recorded",
       const auth = await authOf(user);
       const html = renderApp({ hash: "#/terms", locale: "bn", auth,
         termsState: { status: "ready", current, me } });
-      assert.ok(html.includes(`<code>${TERMS_VERSION}</code>`));
+      assert.ok(html.includes(`<code>${current.version}</code>`));
       assert.ok(html.includes(t("bn", "terms.placeholderBadge")));
       assert.ok(html.includes(t("bn", "terms.acceptedCurrent")),
         "terms page shows server-recorded acceptance");
       assert.ok(!html.includes('data-page-form="terms-accept"'),
         "no accept form when current already accepted");
+    });
+  });
+
+test("real API: kill-switch admin gate, freeze registration, reason required, restore",
+  { timeout: 55_000 }, async () => {
+    await withRealApi(async ({ app, base }) => {
+      const ops = await makeUser(base, "e2e_ks_ops");
+      const member = await makeUser(base, "e2e_ks_member");
+      app.services.rbac.bootstrapPlatformSuperAdmin(ops.accountId,
+        { by: "host", reason: "web e2e kill-switch operator" });
+
+      // Member: no platform permission, server refuses the snapshot,
+      // and the page offers no control and claims no state.
+      const memberPermissions = await member.api.rbacEffective("platform");
+      assert.ok(!memberPermissions.permissions.includes("platform.audit.read"));
+      assert.ok(!memberPermissions.permissions.includes("platform.kill_switch.toggle"));
+      const memberRefused = await member.api
+        .killSwitchSnapshot("/api/v1/identity/kill-switch")
+        .then(() => null, (err) => err);
+      assert.equal(memberRefused?.status, 403, "server refuses member snapshot");
+      const memberHtml = renderApp({ hash: "#/ops/kill-switch", locale: "bn",
+        auth: await authOf(member),
+        killSwitchState: { status: "ready", permissions: memberPermissions,
+          permissionsError: null, modules: {} } });
+      assert.ok(memberHtml.includes(t("bn", "ks.noPermission")));
+      assert.ok(!memberHtml.includes('data-page-form="kill-switch-toggle"'),
+        "member is offered no toggle control");
+
+      // Ops: gate answer + all six real snapshots.
+      const opsPermissions = await ops.api.rbacEffective("platform");
+      assert.ok(opsPermissions.permissions.includes("platform.audit.read"));
+      assert.ok(opsPermissions.permissions.includes("platform.kill_switch.toggle"));
+      const modules = {};
+      for (const mod of KILL_SWITCH_MODULES) {
+        const snapshot = await ops.api.killSwitchSnapshot(mod.path);
+        assert.equal(typeof snapshot.flags, "object", `${mod.slug} flags`);
+        assert.ok(Object.values(snapshot.flags).every((v) => typeof v === "boolean"),
+          `${mod.slug} flags are booleans`);
+        assert.ok(Array.isArray(snapshot.history), `${mod.slug} history`);
+        modules[mod.slug] = { snapshot, error: null };
+      }
+      assert.deepEqual(Object.keys(modules.identity.snapshot.flags).sort(),
+        ["module", "recovery", "registration"], "identity flags from server");
+      const totalFlags = Object.values(modules)
+        .reduce((n, m) => n + Object.keys(m.snapshot.flags).length, 0);
+      const opsHtml = renderApp({ hash: "#/ops/kill-switch", locale: "en",
+        auth: await authOf(ops),
+        killSwitchState: { status: "ready", permissions: opsPermissions,
+          permissionsError: null, modules } });
+      assert.equal((opsHtml.match(/data-page-form="kill-switch-toggle"/g) ?? []).length,
+        totalFlags, "one toggle form per server-reported flag, counted");
+      assert.equal((opsHtml.match(/name="reason"[^>]*required/g) ?? []).length,
+        totalFlags, "every toggle demands a reason");
+
+      // Reason-less disable: server refuses, flag unchanged.
+      const noReason = await ops.api.killSwitchToggle(
+        "/api/v1/identity/kill-switch",
+        { flag: "registration", enabled: false, reason: "" })
+        .then(() => null, (err) => err);
+      assert.ok(noReason?.status >= 400, "reason-less disable refused");
+      assert.equal((await ops.api.killSwitchSnapshot("/api/v1/identity/kill-switch"))
+        .flags.registration, true, "refused toggle changed nothing");
+
+      // Freeze registration with a reason: record + snapshot + a real
+      // registration attempt refused while frozen.
+      const frozen = await ops.api.killSwitchToggle(
+        "/api/v1/identity/kill-switch",
+        { flag: "registration", enabled: false, reason: "e2e freeze" });
+      assert.equal(frozen.flag, "registration");
+      assert.equal(frozen.value, false);
+      assert.equal(frozen.by, ops.accountId, "actor is the session account");
+      assert.equal(frozen.reason, "e2e freeze");
+      const frozenSnap = await ops.api.killSwitchSnapshot("/api/v1/identity/kill-switch");
+      assert.equal(frozenSnap.flags.registration, false);
+      assert.equal(frozenSnap.history.at(-1).reason, "e2e freeze",
+        "history appended server-side");
+      const blockedApi = webClient(base);
+      const blockedTerms = await blockedApi.termsCurrent();
+      const blocked = await blockedApi.register({
+        email: "e2e_ks_blocked@example.com", handle: "e2e_ks_blocked",
+        displayName: "Blocked", password: PASSWORD,
+        dateOfBirth: dob30YearsAgo(), locale: "bn",
+        termsAccepted: true, termsVersion: blockedTerms.version,
+      }).then(() => null, (err) => err);
+      assert.equal(blocked?.status, 503, "frozen registration refused");
+      assert.equal(blocked?.code, "MODULE_DISABLED");
+
+      // A second module toggles the same way (community groupCreation).
+      const communityOff = await ops.api.killSwitchToggle(
+        "/api/v1/community/kill-switch",
+        { flag: "groupCreation", enabled: false, reason: "e2e spam wave" });
+      assert.equal(communityOff.value, false);
+      assert.equal((await ops.api.killSwitchSnapshot("/api/v1/community/kill-switch"))
+        .flags.groupCreation, false);
+      await ops.api.killSwitchToggle("/api/v1/community/kill-switch",
+        { flag: "groupCreation", enabled: true, reason: "e2e restore" });
+
+      // Restore identity registration; the blocked user can now register.
+      const restored = await ops.api.killSwitchToggle(
+        "/api/v1/identity/kill-switch",
+        { flag: "registration", enabled: true, reason: "e2e restore" });
+      assert.equal(restored.value, true);
+      assert.equal((await ops.api.killSwitchSnapshot("/api/v1/identity/kill-switch"))
+        .flags.registration, true);
+      const after = await makeUser(base, "e2e_ks_blocked");
+      assert.ok(after.accountId, "registration works again after restore");
     });
   });

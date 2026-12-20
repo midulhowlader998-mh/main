@@ -2,10 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DICT, LOCALES, t } from "../src/i18n.js";
-import { parseRoute, renderApp } from "../src/app.js";
+import { escapeHtml as escapeHtmlText, parseRoute, renderApp } from "../src/app.js";
 import { ApiError, createApiClient } from "../src/api.js";
 import {
-  DELIVERY_STATES, TERMS_VERSION, createSubmitGuard, deliveryKey, mapRegisterError, validateRegistration,
+  DELIVERY_STATES, createSubmitGuard, deliveryKey, mapRegisterError,
+  registerTermsUsable, validateRegistration,
 } from "../src/register.js";
 
 const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
@@ -24,45 +25,109 @@ test("i18n: registration/verify keys exist in both locales, equal counts", () =>
     for (const locale of LOCALES) assert.ok(t(locale, key).trim().length > 0, `${locale}:${key}`);
 });
 
-test("validation: terms consent required, version sent, payload shape exact", () => {
-  const good = validateRegistration(GOOD, NOW);
+test("validation: consent binds to the server-reported version, never a literal", () => {
+  const good = validateRegistration(GOOD, NOW, "v9-server");
   assert.deepEqual(good.errors, {});
   assert.equal(good.values.termsAccepted, true);
-  assert.equal(good.values.termsVersion, TERMS_VERSION);
+  assert.equal(good.values.termsVersion, "v9-server",
+    "exactly the version the server reported is sent");
+  // No server version (endpoint failed / not loaded): honest error and
+  // a null payload version — no assumed fallback can be sent.
+  for (const missing of [undefined, null, "", "  ", 42]) {
+    const unknown = validateRegistration(GOOD, NOW, missing);
+    assert.equal(unknown.errors.termsVersion, "err.termsVersionUnknown", String(missing));
+    assert.equal(unknown.values.termsVersion, null);
+  }
+  const src = read("../src/register.js") + read("../src/main.js")
+    + read("../src/terms-page.js");
+  assert.doesNotMatch(src, /TERMS_VERSION\s*=|termsVersion:\s*"/,
+    "no client terms-version literal anywhere in the consent path");
   assert.equal(good.values.email, "midul@example.com", "email normalized trim+lowercase");
 
-  const noTerms = validateRegistration({ ...GOOD, termsAccepted: undefined }, NOW);
+  const noTerms = validateRegistration({ ...GOOD, termsAccepted: undefined }, NOW, "v9-server");
   assert.equal(noTerms.errors.termsAccepted, "err.terms");
   assert.equal(noTerms.values.termsAccepted, false);
 
-  assert.equal(validateRegistration({ ...GOOD, displayName: " " }, NOW).errors.displayName, "err.displayName");
-  assert.equal(validateRegistration({ ...GOOD, email: "nope" }, NOW).errors.email, "err.email");
-  assert.equal(validateRegistration({ ...GOOD, password: "short" }, NOW).errors.password, "err.password");
-  assert.equal(validateRegistration({ ...GOOD, password: "password123" }, NOW).errors.password, "err.passwordWeak");
-  assert.equal(validateRegistration({ ...GOOD, password: "midul-strong-99" }, NOW).errors.password,
+  assert.equal(validateRegistration({ ...GOOD, displayName: " " }, NOW, "v9-server").errors.displayName, "err.displayName");
+  assert.equal(validateRegistration({ ...GOOD, email: "nope" }, NOW, "v9-server").errors.email, "err.email");
+  assert.equal(validateRegistration({ ...GOOD, password: "short" }, NOW, "v9-server").errors.password, "err.password");
+  assert.equal(validateRegistration({ ...GOOD, password: "password123" }, NOW, "v9-server").errors.password, "err.passwordWeak");
+  assert.equal(validateRegistration({ ...GOOD, password: "midul-strong-99" }, NOW, "v9-server").errors.password,
     "err.passwordContains", "password containing email local part rejected");
-  assert.equal(validateRegistration({ ...GOOD, password: "xx-midul_h-99" }, NOW).errors.password,
+  assert.equal(validateRegistration({ ...GOOD, password: "xx-midul_h-99" }, NOW, "v9-server").errors.password,
     "err.passwordContains", "password containing handle rejected");
 });
 
-test("register screen: both locales, terms checkbox, submitting disables button", () => {
+const READY_TERMS = { status: "ready", version: "v9-server", placeholder: true,
+  acceptedVersions: ["v9-server"], error: null };
+
+test("register screen: both locales, server version beside consent, one toggle", () => {
   for (const locale of LOCALES) {
-    const html = renderApp({ hash: "#/register", locale, auth: ANON });
+    const html = renderApp({ hash: "#/register", locale, auth: ANON,
+      registerTermsState: READY_TERMS });
     assert.ok(html.includes('data-auth-form="register"'));
     for (const name of ["displayName", "handle", "email", "dateOfBirth", "password", "termsAccepted"])
       assert.ok(html.includes(`name="${name}"`), name);
     assert.match(html, /name="termsAccepted" type="checkbox"/);
     assert.ok(html.includes(t(locale, "field.terms")));
-    assert.ok(html.includes(TERMS_VERSION), "terms version shown to the user");
+    assert.ok(html.includes("(v9-server)"), "server version shown beside consent");
+    assert.ok(html.includes(t(locale, "terms.placeholderBadge")),
+      "placeholder state stated beside consent");
+    assert.doesNotMatch(html, /name="termsAccepted"[^>]*disabled/,
+      "consent enabled once the server version is known");
     assert.equal((html.match(/data-action="lang"/g) ?? []).length, 1, "exactly one বাংলা|EN toggle");
   }
   const busy = renderApp({ hash: "#/register", locale: "bn", auth: ANON,
+    registerTermsState: READY_TERMS,
     form: { values: {}, fieldErrors: {}, error: null, noticeKey: null, submitting: true } });
   assert.match(busy, /disabled aria-busy="true"/, "double submit blocked while in flight");
   const noTerms = renderApp({ hash: "#/register", locale: "en", auth: ANON,
+    registerTermsState: READY_TERMS,
     form: { values: { email: "a@b.example" }, fieldErrors: { termsAccepted: "err.terms" }, error: null, submitting: false } });
   assert.ok(noTerms.includes(t("en", "err.terms")));
   assert.match(noTerms, /name="termsAccepted"[^>]*aria-invalid="true"/);
+});
+
+test("register consent states: checking/error/mismatch block consent honestly", () => {
+  for (const locale of LOCALES) {
+    const checking = renderApp({ hash: "#/register", locale, auth: ANON,
+      registerTermsState: { status: "checking", version: null } });
+    assert.ok(checking.includes(t(locale, "terms.loadingVersion")), locale);
+    assert.match(checking, /name="termsAccepted"[^>]*disabled/,
+      "no consent before the server version is known");
+    assert.doesNotMatch(checking, /\(v\d/, "no version claimed while checking");
+
+    const failed = renderApp({ hash: "#/register", locale, auth: ANON,
+      registerTermsState: { status: "error", version: null,
+        error: { message: "terms <b>down</b>", code: "MODULE_DISABLED" } } });
+    assert.ok(failed.includes(t(locale, "terms.versionLoadFailed")), locale);
+    assert.ok(failed.includes("terms &lt;b&gt;down&lt;/b&gt;"),
+      "server error verbatim and escaped");
+    assert.ok(failed.includes("MODULE_DISABLED"));
+    assert.ok(failed.includes('data-action="retry-register-terms"'), "retry offered");
+    assert.match(failed, /name="termsAccepted"[^>]*disabled/);
+    assert.match(failed, /type="submit"[^>]*disabled/, "submit blocked on failure");
+
+    // Server current version outside its own accepted list: warning
+    // kept, consent blocked — never papered over.
+    const mismatch = renderApp({ hash: "#/register", locale, auth: ANON,
+      registerTermsState: { status: "ready", version: "v10-server",
+        placeholder: false, acceptedVersions: ["v9-server"] } });
+    assert.ok(mismatch.includes("(v10-server)"));
+    assert.ok(mismatch.includes(escapeHtmlText(t(locale, "terms.clientMismatch"))));
+    assert.match(mismatch, /name="termsAccepted"[^>]*disabled/);
+    assert.equal(registerTermsUsable({ status: "ready", version: "v10-server",
+      acceptedVersions: ["v9-server"] }), false);
+    assert.equal(registerTermsUsable(READY_TERMS), true);
+    // A newer effective version that IS accepted works with no app change.
+    assert.equal(registerTermsUsable({ status: "ready", version: "v2",
+      acceptedVersions: ["v2"] }), true);
+  }
+  // main.js re-reads at submit and never carries consent across versions.
+  const main = read("../src/main.js");
+  assert.match(main, /current\.version !== consentedVersion/);
+  assert.match(main, /terms\.versionChanged/);
+  assert.match(main, /loadRegisterTerms/);
 });
 
 test("double-submit guard: second acquire fails until release", () => {
@@ -189,7 +254,7 @@ test("API wiring: register/verify/resend hit the design contract paths via fetch
     return { ok: true, status: 202, json: async () => ({ data: { accepted: true, emailVerified: false, verificationDelivery: "not_configured" }, requestId: "r1" }) };
   };
   const api = createApiClient({ fetchImpl, cookieReader: () => "" });
-  const { values } = validateRegistration(GOOD, NOW);
+  const { values } = validateRegistration(GOOD, NOW, "v9-server");
   const data = await api.register(values);
   assert.equal(data.verificationDelivery, "not_configured");
   await api.verifyEmail({ token: "tok-1" });
@@ -200,7 +265,7 @@ test("API wiring: register/verify/resend hit the design contract paths via fetch
     "POST /api/v1/auth/verify-email/resend",
   ]);
   assert.equal(calls[0].body.termsAccepted, true);
-  assert.equal(calls[0].body.termsVersion, TERMS_VERSION);
+  assert.equal(calls[0].body.termsVersion, "v9-server");
   assert.deepEqual(calls[1].body, { token: "tok-1" });
   assert.deepEqual(calls[2].body, { email: "a@b.example" });
 });
@@ -210,7 +275,7 @@ test("unreachable API: honest network error, no success state invented", async (
     fetchImpl: async () => { throw new TypeError("fetch failed"); },
     cookieReader: () => "",
   });
-  const err = await api.register(validateRegistration(GOOD, NOW).values).catch((e) => e);
+  const err = await api.register(validateRegistration(GOOD, NOW, "v9-server").values).catch((e) => e);
   assert.equal(err.kind, "network");
   const main = read("../src/main.js");
   assert.match(main, /#\/verify-pending/, "pending screen only after server acceptance");

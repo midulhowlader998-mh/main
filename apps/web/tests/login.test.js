@@ -314,11 +314,13 @@ test("MFA challenge (SEC-35): second-step form, token never rendered, one factor
   const api = createApiClient({ cookieReader: () => "__Host-csrf=csrf-1",
     fetchImpl: async (url, opts) => { calls.push({ url, opts });
       return { ok: true, status: 200,
-        json: async () => ({ data: {}, requestId: "r" }) }; } });
+        json: async () => ({ data: url.endsWith("/identity/terms")
+          ? { version: "v9-server", placeholder: true, contentRef: null,
+              acceptedVersions: ["v9-server"] } : {}, requestId: "r" }) }; } });
   await api.loginMfa({ challengeToken: "tok", totpCode: "123456" });
   await api.termsCurrent();
   await api.termsMe();
-  await api.termsAccept("v1");
+  await api.termsAccept("v9-server");
   assert.deepEqual(calls.map((c) => `${c.opts.method} ${c.url}`), [
     "POST /api/v1/auth/login/mfa",
     "GET /api/v1/identity/terms",
@@ -327,7 +329,7 @@ test("MFA challenge (SEC-35): second-step form, token never rendered, one factor
   ]);
   assert.deepEqual(JSON.parse(calls[0].opts.body),
     { challengeToken: "tok", totpCode: "123456" }, "exactly one factor sent");
-  assert.deepEqual(JSON.parse(calls[3].opts.body), { termsVersion: "v1" });
+  assert.deepEqual(JSON.parse(calls[3].opts.body), { termsVersion: "v9-server" });
   assert.equal(calls[3].opts.headers["x-csrf-token"], "csrf-1", "accept is a CSRF write");
   // Browser wiring: challenge kept in memory, cancel drops it, factor
   // failure is not reported as a wrong email/password.

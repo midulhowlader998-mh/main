@@ -51,23 +51,33 @@ envelope; the raw document is this directory's `openapi.json`.
   writes to non-public routes, and the pipeline error responses
   (400/401/403/413/415/429/500 as applicable; `GET /health` is
   rate-limit-exempt and claims no 429).
-- **Real body schemas on core routes (49 operations):** auth
+- **Real body schemas on core routes (90 operations):** auth
   register/login/step-up/MFA (9), tenant create/context (2), wallet
   payout-destinations (5), wallet account/balance/top-up/payout/
   points (10), billing checkout/payment-intent/subscription/
   invoices (6), payments charge/refund/webhook (4), institution
-  onboarding + preview (2), exam attempt start/submit (2) and fees
-  invoices/collections (9) carry request/response schemas read
+  onboarding + preview (2), exam attempt start/submit (2), fees
+  invoices/collections (9), community groups/posts/comments/
+  reactions/Q&A (12), chat conversations/messages/read/reactions
+  (10), support tickets/replies/notes/status/assign/priority/CSAT/
+  stats (10) and notifications inbox/preferences/enqueue/stats/
+  process-queue/cancel (9 — every notifications route) carry
+  request/response schemas read
   out of the handlers/services/validation code
   (`apps/api/src/server/openapi-overrides.js`), marked
   `x-schema-status: "documented"` with exact 2xx statuses and the
   real error codes. Where the server coerces instead of rejecting
-  (locale, rememberMe, atPeriodEnd, non-string ids treated as `""`)
+  (locale, rememberMe, atPeriodEnd, non-string ids treated as `""`,
+  community `String(body ?? "")`, chat/support `Number()` query and
+  cursor values, clamped notification limits, null meaning "use the
+  default")
   or answers malformed credentials with the generic `AUTH_INVALID`,
   the schema description says so. Query/header parameters are
   documented only where the handler actually reads them
   (`walletId`, invoice paging/filters, `Idempotency-Key`,
-  webhook signature).
+  webhook signature, community paging/search, chat
+  `beforeSeq`/`limit`, support ticket filters, inbox
+  `unreadOnly`/`limit`).
 - **Envelope-only bodies everywhere else:** the
   route table carries no body schemas, so none are invented. Those
   operations are marked `x-schema-status: "envelope-only"`; success

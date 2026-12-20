@@ -11,7 +11,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DICT, LOCALES, t } from "../src/i18n.js";
 import { escapeHtml, parseRoute, renderApp } from "../src/app.js";
-import { TERMS_VERSION } from "../src/register.js";
 import { createDefaultTermsRegistry } from "../../api/src/server/terms-registry.js";
 
 const ANON = { status: "anonymous", me: null, profile: null, profileError: null, error: null };
@@ -23,18 +22,19 @@ const AUTHED = {
     verificationLevel: "none" },
   profileError: null, emailVerified: true, error: null,
 };
-const CURRENT = { version: TERMS_VERSION, placeholder: true,
-  contentRef: null, acceptedVersions: [TERMS_VERSION] };
-const ME_ACCEPTED = { currentVersion: TERMS_VERSION, placeholder: true,
-  contentRef: null, acceptedVersions: [TERMS_VERSION],
-  acceptedVersion: TERMS_VERSION, hasAcceptedCurrent: true };
+const SERVER_VERSION = "v7-server";
+const CURRENT = { version: SERVER_VERSION, placeholder: true,
+  contentRef: null, acceptedVersions: [SERVER_VERSION] };
+const ME_ACCEPTED = { currentVersion: SERVER_VERSION, placeholder: true,
+  contentRef: null, acceptedVersions: [SERVER_VERSION],
+  acceptedVersion: SERVER_VERSION, hasAcceptedCurrent: true };
 const render = (locale, auth, termsState) =>
   renderApp({ hash: "#/terms", locale, auth, termsState });
 
 test("route + i18n parity: #/terms, one toggle, footer/register links, BN/EN keys", () => {
   assert.equal(parseRoute("#/terms").name, "terms");
   const keys = Object.keys(DICT.bn).filter((k) => k.startsWith("terms.") || k === "nav.terms");
-  assert.equal(keys.length, 25, `counted ${keys.length} terms keys`);
+  assert.equal(keys.length, 28, `counted ${keys.length} terms keys`);
   for (const key of keys) {
     assert.ok(DICT.bn[key]?.length > 0, `bn ${key}`);
     assert.ok(DICT.en[key]?.length > 0, `en ${key}`);
@@ -50,16 +50,21 @@ test("route + i18n parity: #/terms, one toggle, footer/register links, BN/EN key
   }
 });
 
-test("placeholder truth pinned to the server registry (version + no contentRef)", () => {
-  const current = createDefaultTermsRegistry().currentVersion();
-  assert.equal(current.version, TERMS_VERSION,
-    "web version and server registry agree; bump both together");
+test("placeholder truth pinned to the server registry; no client literal", () => {
+  const registry = createDefaultTermsRegistry();
+  const current = { ...registry.currentVersion(),
+    acceptedVersions: registry.acceptedVersions() };
+  assert.equal(typeof current.version, "string");
+  assert.ok(current.acceptedVersions.includes(current.version),
+    "registry current version is in its own accepted list");
   assert.equal(current.placeholder, true,
     "server still seeds a placeholder — page must say so");
   assert.equal(current.contentRef, null, "no approved legal text attached yet");
   for (const locale of LOCALES) {
-    const html = render(locale, ANON, { status: "ready", current: CURRENT });
-    assert.ok(html.includes(`<code>${TERMS_VERSION}</code>`), "server version shown");
+    const html = render(locale, ANON,
+      { status: "ready", current: { ...CURRENT, version: current.version,
+          acceptedVersions: current.acceptedVersions } });
+    assert.ok(html.includes(`<code>${current.version}</code>`), "server version shown");
     assert.ok(html.includes(t(locale, "terms.placeholderBadge")));
     assert.ok(html.includes(escapeHtml(t(locale, "terms.placeholderNote"))));
     assert.ok(html.includes(escapeHtml(t(locale, "terms.noLegalText"))),
@@ -105,15 +110,25 @@ test("acceptance states: accepted / outstanding / none / errors / mismatch", () 
     const currentFailed = render(locale, ANON,
       { status: "ready", currentError: { message: "down", code: "INTERNAL" } });
     assert.ok(currentFailed.includes(escapeHtml(t(locale, "terms.currentError"))),
-      "client version labelled not server-confirmed");
+      "failed fetch claims no version at all");
+    assert.doesNotMatch(currentFailed, /<code>v\d/,
+      "no fallback version shown on failure");
     assert.ok(!currentFailed.includes(t(locale, "terms.placeholderBadge")),
       "placeholder not claimed without a server answer");
 
+    // A newer effective version that the server accepts: shown as-is,
+    // no mismatch warning, no app change needed (the Wave 24 fix).
+    const v2 = render(locale, ANON, { status: "ready",
+      current: { ...CURRENT, version: "v2", acceptedVersions: ["v2"] } });
+    assert.ok(v2.includes("<code>v2</code>"), "server version wins");
+    assert.ok(!v2.includes(escapeHtml(t(locale, "terms.clientMismatch"))),
+      "accepted newer version is not a mismatch");
+    // Current version outside the server's own accepted list: warned.
     const mismatch = render(locale, ANON, { status: "ready",
-      current: { ...CURRENT, version: "v2" } });
-    assert.ok(mismatch.includes("<code>v2</code>"), "server version wins");
+      current: { ...CURRENT, version: "v2", acceptedVersions: ["v7-server"] } });
+    assert.ok(mismatch.includes("<code>v2</code>"));
     assert.ok(mismatch.includes(escapeHtml(t(locale, "terms.clientMismatch"))),
-      "client/server version mismatch warned, not hidden");
+      "server-side version mismatch warned, not hidden");
 
     const checking = render(locale, { status: "checking", me: null, profile: null }, null);
     assert.ok(checking.includes(t(locale, "page.checking")),
