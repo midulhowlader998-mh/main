@@ -24,7 +24,7 @@ export interface Route {
   method: "GET" | "POST" | "PATCH" | "DELETE";
   pattern: string;
   permission: string;
-  handler: (ctx: RouteContext) => RouteResult;
+  handler: (ctx: RouteContext) => Promise<RouteResult>;
 }
 
 function actor(ctx: RouteContext): string {
@@ -35,8 +35,10 @@ function actor(ctx: RouteContext): string {
 const isPlatformModerator = (ctx: RouteContext): boolean =>
   ctx.roles.includes("platform_moderator") || ctx.roles.includes("platform_admin");
 
-const ok = (body: unknown): RouteResult => ({ status: 200, body });
-const created = (body: unknown): RouteResult => ({ status: 201, body });
+const ok = async (body: unknown): Promise<RouteResult> =>
+  ({ status: 200, body: await body });
+const created = async (body: unknown): Promise<RouteResult> =>
+  ({ status: 201, body: await body });
 const num = (v: string | undefined): number | undefined => (v === undefined ? undefined : Number(v));
 
 export function communityRoutes(svc: CommunityService): Route[] {
@@ -107,7 +109,7 @@ export function communityRoutes(svc: CommunityService): Route[] {
     },
     {
       method: "POST", pattern: "/api/v1/community/groups/:id/leave", permission: "community.group.leave",
-      handler: (ctx) => { svc.leaveGroup(actor(ctx), ctx.params.id); return ok({ left: true }); },
+      handler: async (ctx) => { await svc.leaveGroup(actor(ctx), ctx.params.id); return ok({ left: true }); },
     },
     {
       method: "POST", pattern: "/api/v1/community/groups/:id/join-requests/:userId/decide",
@@ -137,7 +139,7 @@ export function communityRoutes(svc: CommunityService): Route[] {
     {
       method: "POST", pattern: "/api/v1/community/groups/:id/members/:userId/remove",
       permission: "community.group.admin.members",
-      handler: (ctx) => { svc.removeMember(actor(ctx), ctx.params.id, ctx.params.userId); return ok({ removed: true }); },
+      handler: async (ctx) => { await svc.removeMember(actor(ctx), ctx.params.id, ctx.params.userId); return ok({ removed: true }); },
     },
     {
       method: "POST", pattern: "/api/v1/community/groups/:id/members/:userId/ban",
@@ -147,7 +149,7 @@ export function communityRoutes(svc: CommunityService): Route[] {
     {
       method: "POST", pattern: "/api/v1/community/groups/:id/members/:userId/unban",
       permission: "community.group.admin.members",
-      handler: (ctx) => { svc.unbanMember(actor(ctx), ctx.params.id, ctx.params.userId); return ok({ unbanned: true }); },
+      handler: async (ctx) => { await svc.unbanMember(actor(ctx), ctx.params.id, ctx.params.userId); return ok({ unbanned: true }); },
     },
 
     // Posts / comments / reactions
@@ -248,11 +250,11 @@ export function communityRoutes(svc: CommunityService): Route[] {
     },
     {
       method: "POST", pattern: "/api/v1/community/blocks", permission: "community.block.create",
-      handler: (ctx) => { svc.blockUser(actor(ctx), String(ctx.body.userId ?? "")); return created({ blocked: true }); },
+      handler: async (ctx) => { await svc.blockUser(actor(ctx), String(ctx.body.userId ?? "")); return created({ blocked: true }); },
     },
     {
       method: "DELETE", pattern: "/api/v1/community/blocks/:userId", permission: "community.block.delete",
-      handler: (ctx) => { svc.unblockUser(actor(ctx), ctx.params.userId); return ok({ blocked: false }); },
+      handler: async (ctx) => { await svc.unblockUser(actor(ctx), ctx.params.userId); return ok({ blocked: false }); },
     },
     {
       method: "GET", pattern: "/api/v1/community/my/blocks", permission: "community.block.own.read",
@@ -265,17 +267,17 @@ export function communityRoutes(svc: CommunityService): Route[] {
   ];
 }
 
-export function dispatchCommunity(
+export async function dispatchCommunity(
   svc: CommunityService,
   method: string,
   path: string,
   ctx: Omit<RouteContext, "params">,
-): RouteResult {
+): Promise<RouteResult> {
   try {
     for (const route of communityRoutes(svc)) {
       if (route.method !== method) continue;
       const params = matchPattern(route.pattern, path);
-      if (params) return route.handler({ ...ctx, params });
+      if (params) return await route.handler({ ...ctx, params });
     }
     return { status: 404, body: { error: { code: "NOT_FOUND", message: "route not found", messageBn: "পথ পাওয়া যায়নি" } } };
   } catch (err) {

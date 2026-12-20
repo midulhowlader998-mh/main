@@ -88,6 +88,9 @@ export const DEFAULT_CONFIG: CommunityConfig = {
     question: { limit: 5, windowMs: 60 * 1000 },
     answer: { limit: 20, windowMs: 60 * 1000 },
     report: { limit: 20, windowMs: 60 * 60 * 1000 },
+    // SEC-25: invite-code guessing bucket (per account; the server
+    // also applies its auth-sensitive IP bucket to the join route).
+    inviteJoin: { limit: 20, windowMs: 60 * 60 * 1000 },
   },
 };
 

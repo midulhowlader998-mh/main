@@ -39,7 +39,9 @@ export interface Membership {
 export interface Invite {
   id: string;
   groupId: string;
-  code: string;
+  /** SHA-256 hex of the invite code (SEC-25). The plaintext code is
+   *  returned exactly once by createInvite and never stored. */
+  codeHash: string;
   createdBy: string;
   maxUses: number | null;
   usedCount: number;

@@ -117,7 +117,7 @@ the matching PostgreSQL schema (up/down, same statuses/allowlists/money
 checks, unique handle/source-ref/provider-ref, one-live-profile and
 idempotency indexes, and schema checks that `processing` needs a provider
 ref and `paid` needs a confirmation ref) but it has not been applied to a
-live database here. The parent app must wire HTTP routes, authentication
+live database here. `postgres-store.js` (`PostgresCreatorStore`, Wave 16 Dev3) is the durable layer beside the synchronous service over the `packages/db` adapter: `hydrate()` restores profiles/tiers/contents/follows/earnings/methods/payouts (allocations re-embedded)/debits/audit/kill-switch flags, earning inserts dedupe on `sourceRef`, and write methods persist each record. Wave 18 Dev3 wired write-through persistence into the live service (`server/money-content-write-through.js`): mutations resolve only after the diff is persisted, and a persistence failure rolls back with 503 `PERSISTENCE_FAILED`. Tests use a recording fake pool (`tests/postgres-store.test.js`, 5 tests), no live PostgreSQL claimed. The parent app must wire HTTP routes, authentication
 and ops roles (`actorId`/`isOps`/`isSystem` are inputs, not proof of
 identity), payment collection and webhook verification before
 `recordEarning`, entitlement/membership checks behind the refs, KYC and
@@ -125,3 +125,5 @@ payout-method verification, the licensed payout provider behind
 `processing → paid/failed`, file/object storage behind `bodyRef`,
 notifications, tax reporting and moderation staffing. Nothing here claims
 a live creator marketplace, real subscribers, or paid-out earnings.
+
+HTTP is wired (Wave 12 Dev3): `routes.js` (59 routes under `/api/v1/creator`) mounted by `server/marketplace-wiring.js`; actor comes from the session only, content review is `platform.content.moderate`, payout eligibility/approval `platform.wallet.operate`, earnings/payout execution `platform.payment.operate`, and paid bodies unlock only via host-injected `creatorDeps.entitlementFor` (none configured = locked). Proven in `server/tests/marketplace-wiring.test.js`.

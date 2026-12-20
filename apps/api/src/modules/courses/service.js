@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { fail, CoursesError } from "./errors.js";
 import { KillSwitch } from "./kill-switch.js";
 import {
@@ -630,7 +630,13 @@ export class CoursesService {
   verifyCertificate(code) {
     if (typeof code !== "string" || !code) fail("VALIDATION_FAILED", "code is required");
     const hash = sha256(code);
-    const cert = [...this.certificates.values()].find((x) => x.codeHash === hash);
+    // SEC-31: constant-time hash comparison, never === on secrets.
+    const wanted = Buffer.from(hash, "hex");
+    const cert = [...this.certificates.values()].find((x) => {
+      if (typeof x.codeHash !== "string") return false;
+      const stored = Buffer.from(x.codeHash, "hex");
+      return stored.length === wanted.length && timingSafeEqual(stored, wanted);
+    });
     if (!cert) return { valid: false, status: "not_found" };
     return { valid: cert.status === "issued", status: cert.status,
       certificateId: cert.id, courseId: cert.courseId, learnerId: cert.learnerId,

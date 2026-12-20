@@ -76,10 +76,18 @@ available while disabled.
 Storage is an in-memory reference implementation; `migrations/` holds the
 matching PostgreSQL schema (up/down: paid-gate CHECK, one-payment UNIQUE,
 one live enrolment / progress row / certificate UNIQUEs, code-hash-only) but
-it has not been applied to a live database here. The parent app must wire
-HTTP routes, authentication/roles (`actorId`/`learnerId`/`isAdmin` are
-inputs, not proof of identity), the real `paymentVerifier` + refund webhook
-into `handlePaymentRefunded`, and content hosting/signed URLs for
+it has not been applied to a live database here. `postgres-store.js`
+(`PostgresCoursesStore`, Wave 15) persists courses/lessons/enrolments/
+progress/certificates/audit over packages/db and `hydrate()` rebuilds a
+`CoursesService` incl. slug/payment-use indexes; tested over a recording
+fake pool (`tests/postgres-store.test.js`, 6 tests), NOT a live
+PostgreSQL. Wave 18 Dev3 wired write-through persistence into the live service (`server/money-content-write-through.js`): mutations resolve only after the diff is persisted, and a persistence failure rolls back with 503 `PERSISTENCE_FAILED`. Kill-switch history persists via migration 0002. The payment verifier stays host wiring, never persisted. HTTP routes are wired
+(Wave 11 Dev5, `routes.js` + server `content-wiring.js`): actor identity
+comes from the verified session only, body actor fields are ignored, and
+`isAdmin` is resolved from RBAC `platform.content.moderate`. Still not
+wired: a real `paymentVerifier` (none by default, so paid enrolment stays
+`pending_payment`), the refund webhook into `handlePaymentRefunded`
+(deliberately not HTTP-exposed), and content hosting/signed URLs for
 `contentRef`. Watch-time/quiz scores are evidence as reported by the client
 or grader the parent trusts; this module validates their shape and
 thresholds, it cannot prove a human watched. Nothing here claims a live

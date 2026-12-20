@@ -77,7 +77,12 @@ export class CommunityService {
   getGroupBySlug = (viewerId: string | null, slug: string) => getGroupBySlug(this.deps, viewerId, slug);
   listPublicGroups = (query?: Parameters<typeof listPublicGroups>[1]) => listPublicGroups(this.deps, query);
   listMyGroups = (userId: string) => listMyGroups(this.deps, userId);
-  joinGroup = (userId: string, groupId: string, inviteCode?: string) => joinGroup(this.deps, userId, groupId, inviteCode);
+  joinGroup = (userId: string, groupId: string, inviteCode?: string) => {
+    if (inviteCode !== undefined && inviteCode !== "") {
+      this.limiter.check(this.deps, userId, "inviteJoin");
+    }
+    return joinGroup(this.deps, userId, groupId, inviteCode);
+  };
   leaveGroup = (userId: string, groupId: string) => leaveGroup(this.deps, userId, groupId);
   decideJoinRequest = (actorId: string, groupId: string, userId: string, decision: "approve" | "reject") =>
     decideJoinRequest(this.deps, actorId, groupId, userId, decision);
