@@ -1,6 +1,7 @@
 // Groups and channels: membership, roles, join policies, invites, bans.
 // Private groups do not leak existence to non-members (NOT_FOUND).
 
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { fail, optionalText, paginate, requireNonEmpty, slugify, type Page } from "./errors.ts";
 import { audit, type Deps } from "./store.ts";
 import type { Group, GroupKind, GroupVisibility, Invite, JoinPolicy, Membership } from "./types.ts";
@@ -179,8 +180,25 @@ export function joinGroup(deps: Deps, userId: string, groupId: string, inviteCod
   return membership;
 }
 
+/** SEC-25 defaults/caps: invites are never unlimited or eternal. */
+export const INVITE_DEFAULT_MAX_USES = 25;
+export const INVITE_MAX_USES_CAP = 1000;
+export const INVITE_DEFAULT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const INVITE_MAX_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+export const hashInviteCode = (code: string): string =>
+  createHash("sha256").update(code.trim(), "utf8").digest("hex");
+
 function consumeInvite(deps: Deps, group: Group, code: string): Invite {
-  const invite = [...deps.store.invites.values()].find((i) => i.groupId === group.id && i.code === code.trim());
+  // SEC-25/31: lookup by hash, compared in constant time. The
+  // plaintext code is never stored, so a store/DB leak yields no
+  // usable invites.
+  const wanted = Buffer.from(hashInviteCode(code), "hex");
+  const invite = [...deps.store.invites.values()].find((i) => {
+    if (i.groupId !== group.id || typeof i.codeHash !== "string") return false;
+    const stored = Buffer.from(i.codeHash, "hex");
+    return stored.length === wanted.length && timingSafeEqual(stored, wanted);
+  });
   if (
     !invite || invite.revokedAt !== null || deps.now() >= invite.expiresAt ||
     (invite.maxUses !== null && invite.usedCount >= invite.maxUses)
@@ -193,21 +211,27 @@ function consumeInvite(deps: Deps, group: Group, code: string): Invite {
 
 export function createInvite(
   deps: Deps, actorId: string, groupId: string,
-  input: { maxUses?: number | null; ttlMs?: number } = {},
-): Invite {
+  input: { maxUses?: number; ttlMs?: number } = {},
+): Invite & { code: string } {
   const group = getGroupRaw(deps, groupId);
   requireGroupAdmin(deps, group, actorId);
-  const ttlMs = input.ttlMs ?? 7 * 24 * 60 * 60 * 1000;
-  if (!Number.isFinite(ttlMs) || ttlMs <= 0) fail("VALIDATION", "invite lifetime must be positive", "আমন্ত্রণের মেয়াদ ধনাত্মক হতে হবে");
-  if (input.maxUses !== undefined && input.maxUses !== null && (!Number.isInteger(input.maxUses) || input.maxUses < 1)) {
-    fail("VALIDATION", "maxUses must be a positive integer or null", "maxUses ধনাত্মক পূর্ণসংখ্যা বা null হতে হবে");
+  const ttlMs = input.ttlMs === undefined ? INVITE_DEFAULT_TTL_MS : input.ttlMs;
+  if (!Number.isFinite(ttlMs) || ttlMs <= 0 || ttlMs > INVITE_MAX_TTL_MS) {
+    fail("VALIDATION", `invite lifetime must be positive and at most ${INVITE_MAX_TTL_MS}ms`, "আমন্ত্রণের মেয়াদ সীমার মধ্যে হতে হবে");
   }
+  const maxUses = input.maxUses === undefined ? INVITE_DEFAULT_MAX_USES : input.maxUses;
+  if (!Number.isInteger(maxUses) || maxUses < 1 || maxUses > INVITE_MAX_USES_CAP) {
+    fail("VALIDATION", `maxUses must be a positive integer up to ${INVITE_MAX_USES_CAP} (unlimited invites are not issued)`, "maxUses সীমার মধ্যে ধনাত্মক পূর্ণসংখ্যা হতে হবে");
+  }
+  // 256-bit code, shown once in the return value; only its hash is
+  // stored (SEC-25).
+  const code = randomBytes(32).toString("base64url");
   const invite: Invite = {
     id: deps.newId(),
     groupId,
-    code: deps.newId().replace(/-/g, "").slice(0, 16),
+    codeHash: hashInviteCode(code),
     createdBy: actorId,
-    maxUses: input.maxUses ?? null,
+    maxUses,
     usedCount: 0,
     expiresAt: deps.now() + ttlMs,
     revokedAt: null,
@@ -215,7 +239,7 @@ export function createInvite(
   };
   deps.store.invites.set(invite.id, invite);
   audit(deps, { groupId, actorId, action: "invite.created", targetType: "invite", targetId: invite.id });
-  return invite;
+  return { ...invite, code };
 }
 
 export function revokeInvite(deps: Deps, actorId: string, inviteId: string): Invite {

@@ -812,3 +812,90 @@ test("routes: permissions declared, webhook signature route, bn/en envelope", as
   const missing = await router({ method: "GET", path: "/api/v1/billing/nope", actor: buyer() });
   assert.equal(missing.status, 404);
 });
+
+test("SEC-17: idempotency scope is tenant+actor+operation, no cross-actor replay/oracle", async () => {
+  const h = harness();
+  const price = await h.service.createPrice(seller, {
+    productRef: "course-sec17", currency: "BDT", amountMinor: 10_000, interval: "one_time",
+  });
+  const otherPrice = await h.service.createPrice(seller, {
+    productRef: "course-sec17-b", currency: "BDT", amountMinor: 20_000, interval: "one_time",
+  });
+  const mine = await h.service.createCheckout(buyer("buyer-1"), {
+    priceId: price.id, idempotencyKey: "sec17-shared-key",
+  });
+  // Same tenant, same key, same payload, different actor: own record,
+  // never buyer-1's replay.
+  const theirs = await h.service.createCheckout(buyer("buyer-2"), {
+    priceId: price.id, idempotencyKey: "sec17-shared-key",
+  });
+  assert.notEqual(theirs.id, mine.id);
+  assert.equal(theirs.buyerAccountId, "buyer-2");
+  // Same key, different payload, different actor: no conflict oracle.
+  const theirs2 = await h.service.createCheckout(buyer("buyer-3"), {
+    priceId: otherPrice.id, idempotencyKey: "sec17-shared-key",
+  });
+  assert.equal(theirs2.buyerAccountId, "buyer-3");
+  // Same actor, same key, different payload: still a conflict.
+  await expectCode(
+    h.service.createCheckout(buyer("buyer-1"), {
+      priceId: otherPrice.id, idempotencyKey: "sec17-shared-key",
+    }),
+    "IDEMPOTENCY_CONFLICT",
+  );
+  // Same actor + same key under a different operation: independent scope.
+  const monthly = await h.service.createPrice(seller, {
+    productRef: "course-sec17-monthly", currency: "BDT", amountMinor: 5_000, interval: "month",
+  });
+  const sub = await h.service.createSubscription(buyer("buyer-1"), {
+    priceId: monthly.id, idempotencyKey: "sec17-shared-key",
+  });
+  assert.equal(sub.accountId, "buyer-1");
+
+  // Payment intent: another buyer presenting buyer-1's checkout + key
+  // gets checkout_not_found, not buyer-1's intent (clientSecret leak).
+  const intent = await h.service.createPaymentIntent(buyer("buyer-1"), {
+    checkoutSessionId: mine.id, gatewayId: "test-gateway", idempotencyKey: "sec17-intent-key",
+  });
+  await expectCode(
+    h.service.createPaymentIntent(buyer("buyer-2"), {
+      checkoutSessionId: mine.id, gatewayId: "test-gateway", idempotencyKey: "sec17-intent-key",
+    }),
+    "CHECKOUT_INVALID",
+  );
+  const ownIntent = await h.service.createPaymentIntent(buyer("buyer-2"), {
+    checkoutSessionId: theirs.id, gatewayId: "test-gateway", idempotencyKey: "sec17-intent-key",
+  });
+  assert.notEqual(ownIntent.id, intent.id);
+});
+
+test("SEC-17: ops-on-resource refund dedupes across operators, never double-refunds", async () => {
+  const h = harness();
+  const { intent } = await paidCheckout(h, "sec17-rf", 100_000); // total 115_000
+  await h.service.handleWebhook("test-gateway", signedWebhook({
+    eventId: "evt-sec17-rf", type: "payment.succeeded",
+    gatewayRef: intent.gatewayRef, amountMinor: intent.amountMinor, currency: "BDT",
+  }));
+  const ops2 = actor("ops-2", [BILLING_PERMISSIONS.ops]);
+  const r1 = await h.service.createRefund(ops, {
+    paymentIntentId: intent.id, amountMinor: 40_000, reason: "partial",
+    idempotencyKey: "sec17-refund-key",
+  });
+  // A different operator retrying with the same key+payload replays the
+  // original refund instead of issuing a second one.
+  const r2 = await h.service.createRefund(ops2, {
+    paymentIntentId: intent.id, amountMinor: 40_000, reason: "partial",
+    idempotencyKey: "sec17-refund-key",
+  });
+  assert.equal(r2.id, r1.id);
+  const invoices = await h.service.listInvoices(buyer());
+  assert.equal(invoices.items[0]?.amountRefundedMinor, 40_000);
+  // Non-ops cannot reach the replay at all.
+  await expectCode(
+    h.service.createRefund(buyer("buyer-9"), {
+      paymentIntentId: intent.id, amountMinor: 40_000, reason: "partial",
+      idempotencyKey: "sec17-refund-key",
+    }),
+    "FORBIDDEN",
+  );
+});

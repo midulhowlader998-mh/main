@@ -563,6 +563,50 @@ export class BooksService {
         .filter((e) => e.userId === userId).length };
   }
 
+  // ---- persistence seam (postgres-store.js hydrate/write-through) ----
+  // Whole-store snapshot in plain records; chapters keep their seq so
+  // reading order (order, then insertion) survives a round-trip.
+  snapshot() {
+    return {
+      books: [...this.#books.values()].map((b) => {
+        const { chapters, ...fields } = b;
+        return { ...structuredClone(fields),
+          chapters: [...chapters.values()].map((c) => ({ ...c })) };
+      }),
+      entitlements: [...this.#entitlements.values()].map((e) => ({ ...e })),
+      progress: [...this.#progress.values()].map((p) => ({ ...p })),
+      bookmarks: [...this.#bookmarks.values()].map((b) => ({ ...b })),
+      saves: [...this.#saves.entries()].map(([key, v]) => {
+        const [userId, bookId] = key.split("\0");
+        return { userId, bookId, savedAt: v.savedAt };
+      }),
+      killed: this.#killed,
+      killedTenants: [...this.#killedTenants],
+      seq: this.#seq,
+    };
+  }
+  restoreSnapshot(snapshot) {
+    this.#books = new Map(snapshot.books.map((b) => {
+      const { chapters, ...fields } = b;
+      return [b.id, { ...structuredClone(fields),
+        chapters: new Map(chapters.map((c) => [c.id, { ...c }])) }];
+    }));
+    this.#entitlements = new Map(
+      snapshot.entitlements.map((e) => [e.id, { ...e }]));
+    this.#progress = new Map(snapshot.progress.map(
+      (p) => [this.#key(p.userId, p.bookId), { ...p }]));
+    this.#bookmarks = new Map(snapshot.bookmarks.map((b) => [b.id, { ...b }]));
+    this.#saves = new Map(snapshot.saves.map(
+      (s) => [this.#key(s.userId, s.bookId), { savedAt: s.savedAt }]));
+    this.#killed = Boolean(snapshot.killed);
+    this.#killedTenants = new Set(snapshot.killedTenants ?? []);
+    // Never reuse an id/seq the snapshot already handed out.
+    const maxChapterSeq = snapshot.books.reduce((m, b) =>
+      b.chapters.reduce((n, c) => Math.max(n, c.seq ?? 0), m), 0);
+    this.#seq = Math.max(snapshot.seq ?? 0, maxChapterSeq);
+    return this;
+  }
+
   stats() {
     return { books: this.#books.size,
       published: [...this.#books.values()].filter((b) => b.status === "published").length,

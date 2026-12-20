@@ -3,3 +3,4 @@ export { communityRoutes, dispatchCommunity, type Route, type RouteContext, type
 export { DomainError, type ErrorCode } from "./errors.ts";
 export { createMemoryStore, DEFAULT_CONFIG, type CommunityConfig, type CommunityStore, type Deps } from "./store.ts";
 export * from "./types.ts";
+export { PostgresCommunityStore, createPostgresCommunityStore, type PostgresDbPort, type CommunitySnapshot } from "./postgres-store.ts";

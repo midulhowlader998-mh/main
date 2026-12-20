@@ -113,3 +113,16 @@ no way to message someone outside your tenant (institution/community).
   institution.
 - **No HTTP routes**: the host mounts `ChatService` behind its own
   auth/session layer and maps `ChatError.code` to responses.
+
+## PostgreSQL adapter (Wave 16)
+
+`postgres-store.js` (`PostgresChatStore`) persists conversations,
+participants, messages, reactions, receipts, blocks, reports, sender
+holds, audit and kill switches over the packages/db port (migrations
+0001+0002, FORCE RLS via `withTenant`): direct-chat and client-message
+idempotency return the original row, seq collisions map to
+`SEQ_CONFLICT`, and `hydrate(tenantId)` loads a `MemoryStore`. It is the
+durable layer beside the synchronous service, not yet wired into the
+live path (host/coordinator work), and is tested against a recording
+fake pool (`tests/postgres-store.test.js`, 8 tests), NOT a live
+PostgreSQL.

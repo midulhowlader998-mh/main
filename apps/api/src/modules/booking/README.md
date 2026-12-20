@@ -96,7 +96,7 @@ Storage is an in-memory reference implementation; `migrations/` holds the
 matching PostgreSQL schema (up/down: paid-gate and refund CHECKs, one-payment
 / one-refund UNIQUEs, live-slot and live-booking partial UNIQUEs, host-overlap
 exclusion constraint via `btree_gist`) but it has not been applied to a live
-database here. Group **capacity** and client-overlap need a transaction with
+database here. `postgres-store.js` (`PostgresBookingStore`, Wave 16 Dev3) is the durable layer beside the synchronous service over the `packages/db` adapter: `hydrate()` restores offerings/availability/blackouts/slots/bookings/audit/kill-switch flags (migration 0002 adds the kill-switch table) and rebuilds the slug/payment-use/refund-use/idempotency indexes; write methods persist each record. Not yet wired into the live service; tests use a recording fake pool (`tests/postgres-store.test.js`, 5 tests), no live PostgreSQL claimed. Group **capacity** and client-overlap need a transaction with
 a slot row/advisory lock in the parent's DB layer — a plain constraint cannot
 express them. The parent app must wire HTTP routes, authentication/roles
 (`actorId`/`clientId`/`isAdmin` are inputs, not proof of identity), the real
@@ -105,3 +105,5 @@ express them. The parent app must wire HTTP routes, authentication/roles
 expires; if a gateway captured money after expiry, refunding it is the
 parent's job (the error says so). Nothing here claims a live session, a
 collected payment, or a delivered refund.
+
+HTTP is wired (Wave 12 Dev3): `routes.js` (34 routes under `/api/v1/booking`) mounted by `server/marketplace-wiring.js`; actor/client/host come from the session only, and paid bookings/refunds settle only through host-injected `bookingDeps.paymentVerifier` / `bookingDeps.refundProcessor` (none configured = `pending_payment` / refund `pending`). Proven in `server/tests/marketplace-wiring.test.js`.

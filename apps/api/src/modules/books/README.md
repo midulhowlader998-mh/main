@@ -41,7 +41,13 @@ module processes **no payment**, holds no card data, and is not a store.
 Chapter text is stored as-is: no DRM, no EPUB/PDF parsing or rendering, no
 file/object hosting, no signed URLs, no offline sync, no reviews/ratings.
 Progress is character-offset based, not page-image based. The migration has
-NOT been run against a live PostgreSQL in this workspace. Parent app wires
+NOT been run against a live PostgreSQL in this workspace.
+`postgres-store.js` (`PostgresBooksStore`, Wave 15, migration 0003 for
+chapter seq) persists books/chapters/entitlements/progress/bookmarks/
+saves/kill-switch and `hydrate()` restores a `BooksService` through its
+snapshot seam (service connection only; chapter bodies are server state,
+never a reader response); tested over a recording fake pool
+(`tests/postgres-store.test.js`, 8 tests), NOT a live PostgreSQL. Wave 18 Dev3 wired write-through persistence into the live service (`server/money-content-write-through.js`): mutations resolve only after the diff is persisted, and a persistence failure rolls back with 503 `PERSISTENCE_FAILED`. Parent app wires
 HTTP routes/auth, supplies `viewer`/`actor`, verifies payments, and owns
 upload/conversion of book files; nothing here claims a live ebook store.
 

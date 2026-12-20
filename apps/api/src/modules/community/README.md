@@ -48,8 +48,10 @@ checked against group-admin membership inside the domain.
 returning `{status, body}` with bilingual (EN/BN) errors.
 
 Storage is a port (`CommunityStore`); `createMemoryStore()` is the reference
-implementation. A SQL adapter must keep unique membership/reaction/vote
-keys, soft deletes, and the append-only audit.
+implementation. Schema: `migrations/0001_community.sql` (17 tables
+mirroring the store maps). A SQL adapter must keep unique
+membership/reaction/vote keys, soft deletes, and the append-only audit;
+until it exists, a restart loses all community data.
 
 Config (`CommunityConfig`): `maxPinnedPosts` (3), `editWindowMs` (15 min),
 `rateLimits`. Clock and ID generation are injectable for tests.
@@ -62,3 +64,15 @@ node --test "apps/api/src/modules/community/tests/*.test.ts"
 
 TypeScript uses erasable syntax only and explicit `.ts` import extensions,
 so Node ≥ 22.6 runs it directly; bundlers/tsx handle the same imports.
+
+## PostgreSQL adapter (Wave 16)
+
+`postgres-store.ts` (`PostgresCommunityStore`) persists every store
+collection over the packages/db port (migration 0001): record upserts,
+conditional invite consumption, one-open-report dedupe, ownership
+transfer in one transaction, latest-wins suspensions, append-only audit,
+and `hydrate()` back into a `CommunityStore`. Platform-level module, no
+tenant RLS — service connection only. It is the durable layer beside the
+synchronous service, not yet wired into the live path (host/coordinator
+work), and is tested against a recording fake pool
+(`tests/postgres-store.test.ts`, 9 tests), NOT a live PostgreSQL.
