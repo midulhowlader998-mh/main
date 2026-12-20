@@ -2,8 +2,11 @@
  * Tiny pattern router. Patterns are `/`-separated; `:name` captures one
  * segment, a trailing `/*` captures the rest (for function-style module
  * handlers such as rbac/support/sso, which dispatch internally).
- * No framework, no dependency.
+ * No framework, no dependency. Permissions are validated against the
+ * grammar in permissions.js at registration (SEC-01).
  */
+import { assertValidPermission } from "./permissions.js";
+
 export const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
 export function compilePattern(pattern) {
@@ -48,18 +51,36 @@ function safeDecode(s) {
 export class Router {
   #routes = [];
 
-  add({ method, pattern, permission, module: moduleName, handler }) {
+  /**
+   * Validate a route without mounting it, so multi-route registration
+   * (registry.js) can check every route before mounting any — a bad
+   * permission on route 5 must not leave routes 1-4 live.
+   */
+  validate({ method, pattern, permission, handler }) {
     const m = String(method ?? "").toUpperCase();
     if (!HTTP_METHODS.includes(m)) throw new TypeError(`unsupported method: ${method}`);
     if (typeof handler !== "function") throw new TypeError(`handler must be a function: ${m} ${pattern}`);
-    // Architecture 04 rule 6: no endpoint without a declared permission.
-    if (typeof permission !== "string" || permission.trim() === "") {
-      throw new TypeError(`permission must be declared for ${m} ${pattern}`);
+    // Architecture 04 rule 6 + SEC-01: permission declared AND in the
+    // known grammar (public / public:signature-verified /
+    // authenticated / dotted code). "admin", "public:whatever", "*"
+    // and friends are refused here, at startup.
+    assertValidPermission(permission, `${m} ${pattern}`);
+    compilePattern(pattern);
+    return m;
+  }
+
+  add({ method, pattern, permission, module: moduleName, handler, opsDetail = false }) {
+    const m = this.validate({ method, pattern, permission, handler });
+    if (typeof opsDetail !== "boolean") throw new TypeError(`opsDetail must be boolean: ${m} ${pattern}`);
+    // opsDetail only ever widens a PUBLIC route's answer for a verified
+    // ops caller (SEC-19 health detail); on a gated route it is a bug.
+    if (opsDetail && permission !== "public") {
+      throw new TypeError(`opsDetail is only allowed on public routes: ${m} ${pattern}`);
     }
     const compiled = compilePattern(pattern);
     const dupe = this.#routes.find((r) => r.method === m && r.pattern === pattern);
     if (dupe) throw new Error(`duplicate route ${m} ${pattern} (already registered by "${dupe.module}")`);
-    const route = { method: m, pattern, permission, module: moduleName ?? "server", handler, compiled };
+    const route = { method: m, pattern, permission, module: moduleName ?? "server", handler, compiled, opsDetail };
     this.#routes.push(route);
     return route;
   }

@@ -131,9 +131,12 @@ export class ModuleRegistry {
       }
       return { method: r.method, pattern, permission: r.permission, module: name, handler: r.handler };
     });
-    // Validate against existing + staged routes before mounting any.
+    // Validate EVERYTHING (method, permission grammar, pattern,
+    // duplicates) before mounting any — truly atomic (SEC-20): a bad
+    // permission on the last route leaves nothing mounted.
     const seen = new Set(this.#router.list().map((r) => `${r.method} ${r.path}`));
     for (const r of staged) {
+      this.#router.validate(r);
       const key = `${String(r.method).toUpperCase()} ${r.pattern}`;
       if (seen.has(key)) throw new Error(`duplicate route ${key} (module "${name}")`);
       seen.add(key);
@@ -141,18 +144,28 @@ export class ModuleRegistry {
     for (const r of staged) this.#router.add(r);
     record.wired = true;
     record.routes += staged.length;
-    if (record.status === "registered-only") record.status = "loaded";
+    // Wiring proves the code loaded (the caller imported it); a
+    // merely-discovered module stays "discovered" (SEC-20).
+    if (record.status === "registered-only" || record.status === "discovered") {
+      record.status = "loaded";
+    }
     return record;
   }
 
   /**
    * Wire a function-style module (rbac/sso/support shape):
-   * handle({ method, path, actorId, body, query, headers, requestId })
-   *   -> { status, body }
+   * handle({ method, path, actorId, tenantId, permissions, actor, body,
+   *          query, headers, requestId }) -> { status, body }
    * Mounted under `prefix` (e.g. /api/v1/rbac/*); the module receives
    * the path with the /api/v1 prefix stripped, matching how those
-   * handlers already parse segments. actorId is null until real auth
-   * exists — the handler's own 401 then applies, honestly.
+   * handlers already parse segments. actorId/tenantId/permissions come
+   * only from the verified session (null/[] on public routes).
+   *
+   * `permission` is one permission for every method, or a per-method
+   * map { GET: "tenant.rbac.read", POST: "tenant.rbac.assign",
+   * default: "authenticated" } — a read permission must not silently
+   * cover DELETE. Every method must resolve to a valid permission.
+   * Registration is atomic, same as registerModule.
    */
   registerHandlerModule({ name, prefix, permission, handle } = {}) {
     const record = this.#recordFor(name);
@@ -166,6 +179,9 @@ export class ModuleRegistry {
         method: ctx.method,
         path: `${prefix.replace(/^\/api\/v1/, "")}${sub}`,
         actorId: ctx.accountId ?? null,
+        tenantId: ctx.tenantId ?? null,
+        permissions: ctx.permissions ?? [],
+        actor: ctx.actor ?? null,
         body: ctx.body ?? {},
         query: ctx.query ?? {},
         headers: ctx.headers ?? {},
@@ -174,14 +190,37 @@ export class ModuleRegistry {
       if (!result || !Number.isInteger(result.status)) {
         throw new Error(`handler module "${name}" returned no status`);
       }
-      return { status: result.status, body: result.body ?? null };
+      // Pass session-cookie directives through: identity-shaped
+      // handlers set/clear the cookie via these fields (SEC-04).
+      const out = { status: result.status, body: result.body ?? null };
+      if (result.setSessionToken !== undefined) out.setSessionToken = result.setSessionToken;
+      if (result.sessionCookieMaxAgeSeconds !== undefined) out.sessionCookieMaxAgeSeconds = result.sessionCookieMaxAgeSeconds;
+      if (result.clearSessionCookie !== undefined) out.clearSessionCookie = result.clearSessionCookie;
+      if (result.setCsrfToken !== undefined) out.setCsrfToken = result.setCsrfToken;
+      if (result.csrfCookieMaxAgeSeconds !== undefined) out.csrfCookieMaxAgeSeconds = result.csrfCookieMaxAgeSeconds;
+      return out;
     };
-    for (const method of ["GET", "POST", "PUT", "PATCH", "DELETE"]) {
-      this.#router.add({ method, pattern: `${prefix}/*`, permission, module: name, handler });
+    const methods = ["GET", "POST", "PUT", "PATCH", "DELETE"];
+    const staged = methods.map((method) => ({
+      method,
+      pattern: `${prefix}/*`,
+      permission: typeof permission === "string" ? permission : permission?.[method] ?? permission?.default,
+      module: name,
+      handler,
+    }));
+    const seen = new Set(this.#router.list().map((r) => `${r.method} ${r.path}`));
+    for (const r of staged) {
+      this.#router.validate(r);
+      const key = `${r.method} ${r.pattern}`;
+      if (seen.has(key)) throw new Error(`duplicate route ${key} (module "${name}")`);
+      seen.add(key);
     }
+    for (const r of staged) this.#router.add(r);
     record.wired = true;
     record.routes += 1;
-    if (record.status === "registered-only") record.status = "loaded";
+    if (record.status === "registered-only" || record.status === "discovered") {
+      record.status = "loaded";
+    }
     return record;
   }
 
@@ -196,6 +235,9 @@ export class ModuleRegistry {
     return {
       discovered: all.length,
       loaded: all.filter((m) => m.status === "loaded").length,
+      // SEC-20: discovered-but-never-imported is its own honest state,
+      // not silently counted as loaded or failed.
+      notLoaded: all.filter((m) => m.status === "discovered").length,
       loadFailed: all.filter((m) => m.status === "load-failed").map((m) => m.name),
       noEntry: all.filter((m) => m.status === "no-entry").map((m) => m.name),
       wired: all.filter((m) => m.wired).map((m) => m.name),
