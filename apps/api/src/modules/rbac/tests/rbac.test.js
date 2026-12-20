@@ -1,0 +1,321 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import {
+  PERMISSIONS, PLATFORM_PERMISSIONS, ROLE_DEFINITIONS, TENANT_PERMISSIONS,
+  RbacService, createRbacRoutes,
+} from "../index.js";
+
+const T1 = "tenant-1";
+const T2 = "tenant-2";
+const DAY = 24 * 60 * 60 * 1000;
+
+function makeService(over = {}) {
+  let nowMs = Date.parse("2026-12-20T00:00:00Z");
+  const service = new RbacService({ now: () => nowMs, ...over });
+  return { service, advance: (ms) => { nowMs += ms; }, now: () => nowMs };
+}
+/** Bootstrapped platform super admin + tenant owner, the normal starting point. */
+function seeded(over = {}) {
+  const ctx = makeService(over);
+  ctx.service.bootstrapPlatformSuperAdmin("root", { reason: "initial platform setup" });
+  ctx.service.bootstrapTenantOwner(T1, "owner1", { reason: "tenant created" });
+  return ctx;
+}
+const code = (fn) => { try { fn(); } catch (e) { return e.code; } return null; };
+
+test("catalog/matrix invariants: 43 permissions, 9 roles, scope-pure, counted", () => {
+  assert.equal(PERMISSIONS.length, 43);
+  assert.equal(PLATFORM_PERMISSIONS.length, 18);
+  assert.equal(TENANT_PERMISSIONS.length, 25);
+  assert.equal(ROLE_DEFINITIONS.length, 9);
+  assert.equal(ROLE_DEFINITIONS.reduce((n, r) => n + r.permissions.length, 0), 105);
+  for (const r of ROLE_DEFINITIONS) {
+    assert.ok(r.permissions.every((c) => c.startsWith(`${r.scope}.`)), r.code);
+    assert.equal(new Set(r.permissions).size, r.permissions.length, r.code);
+  }
+  const byCode = Object.fromEntries(ROLE_DEFINITIONS.map((r) => [r.code, r.permissions]));
+  assert.deepEqual([...byCode.platform_super_admin].sort(), [...PLATFORM_PERMISSIONS].sort());
+  assert.deepEqual([...byCode.tenant_owner].sort(), [...TENANT_PERMISSIONS].sort());
+  // Read-only roles hold only read/export permissions.
+  for (const c of [...byCode.platform_auditor, ...byCode.tenant_viewer]) {
+    assert.match(c, /\.(read|export)$/);
+  }
+  // Subset chains the delegation rules rely on.
+  const subset = (a, b) => byCode[a].every((c) => byCode[b].includes(c));
+  assert.ok(subset("tenant_viewer", "tenant_member"));
+  assert.ok(subset("tenant_member", "tenant_manager"));
+  assert.ok(subset("tenant_manager", "tenant_admin"));
+  assert.ok(subset("tenant_admin", "tenant_owner"));
+  assert.ok(subset("platform_support", "platform_ops"));
+  assert.ok(subset("platform_ops", "platform_super_admin"));
+  // Sensitive powers are system-role only.
+  for (const c of ["platform.rbac.assign", "platform.kill_switch.toggle",
+    "tenant.rbac.assign", "tenant.billing.manage", "tenant.data.delete",
+    "tenant.integration.manage"]) {
+    assert.equal(PERMISSIONS.find((x) => x.code === c).delegatable, false, c);
+  }
+});
+
+test("migration seed equals the code matrix exactly (no drift)", () => {
+  const sql = readFileSync(new URL("../migrations/0001_rbac_up.sql", import.meta.url), "utf8");
+  const seededPairs = [...sql.matchAll(/\('role_([a-z_]+)', '([a-z]+\.[a-z0-9_.]+)'\)/g)]
+    .map((m) => `${m[1]}|${m[2]}`).sort();
+  const codePairs = ROLE_DEFINITIONS
+    .flatMap((r) => r.permissions.map((c) => `${r.code}|${c}`)).sort();
+  assert.deepEqual(seededPairs, codePairs);
+  assert.equal(seededPairs.length, 105);
+});
+
+test("deny-by-default: no assignment, unknown permission, missing tenant", () => {
+  const { service } = seeded();
+  assert.equal(service.can("nobody", "tenant.resource.read", { tenantId: T1 }), false);
+  assert.equal(service.explain("nobody", "tenant.resource.read", { tenantId: T1 }).reason, "not_granted");
+  assert.equal(service.explain("owner1", "tenant.resource.fly", { tenantId: T1 }).reason, "unknown_permission");
+  assert.equal(service.can("owner1", "tenant.*", { tenantId: T1 }), false); // no wildcards
+  assert.equal(service.explain("owner1", "tenant.resource.read").reason, "tenant_required");
+  assert.equal(code(() => service.assertCan("nobody", "tenant.resource.read", { tenantId: T1 })),
+    "PERMISSION_DENIED");
+});
+
+test("scope separation: platform never grants tenant access and vice versa", () => {
+  const { service } = seeded();
+  // platform_super_admin has every platform permission, zero tenant ones.
+  assert.equal(service.can("root", "platform.tenant.suspend"), true);
+  assert.equal(service.can("root", "tenant.resource.read", { tenantId: T1 }), false);
+  assert.equal(service.explain("root", "tenant.resource.read", { tenantId: T1 }).reason, "not_granted");
+  assert.deepEqual(service.effectivePermissions("root", { scope: "tenant", tenantId: T1 }), []);
+  // tenant_owner has every tenant permission in T1, zero platform ones, none in T2.
+  assert.equal(service.can("owner1", "tenant.data.delete", { tenantId: T1 }), true);
+  assert.equal(service.can("owner1", "platform.tenant.read"), false);
+  assert.equal(service.can("owner1", "tenant.resource.read", { tenantId: T2 }), false);
+  assert.equal(service.explain("owner1", "tenant.resource.read", { tenantId: T2 }).reason, "scope_mismatch");
+});
+
+test("bootstrap: once per scope/tenant, reason required, second root refused", () => {
+  const { service } = makeService();
+  assert.equal(code(() => service.bootstrapPlatformSuperAdmin("root", {})), "REASON_REQUIRED");
+  service.bootstrapPlatformSuperAdmin("root", { reason: "initial setup" });
+  assert.equal(code(() => service.bootstrapPlatformSuperAdmin("root2", { reason: "second root" })),
+    "BOOTSTRAP_NOT_AVAILABLE");
+  service.bootstrapTenantOwner(T1, "owner1", { reason: "tenant created" });
+  service.bootstrapTenantOwner(T2, "owner2", { reason: "other tenant created" }); // per-tenant
+  assert.equal(code(() => service.bootstrapTenantOwner(T1, "x", { reason: "again" })),
+    "BOOTSTRAP_NOT_AVAILABLE");
+  assert.ok(service.auditLog().filter((e) => e.type === "bootstrap_granted").length === 3);
+});
+
+test("assign happy path + duplicate, self-assign, unknown role, scope mismatch", () => {
+  const { service } = seeded();
+  const a = service.assignRole("owner1", { userId: "u1", roleCode: "tenant_member", tenantId: T1 });
+  assert.equal(a.active, true);
+  assert.equal(service.can("u1", "tenant.resource.create", { tenantId: T1 }), true);
+  assert.equal(service.can("u1", "tenant.resource.delete", { tenantId: T1 }), false);
+  assert.equal(code(() => service.assignRole("owner1",
+    { userId: "u1", roleCode: "tenant_member", tenantId: T1 })), "ASSIGNMENT_CONFLICT");
+  assert.equal(code(() => service.assignRole("owner1",
+    { userId: "owner1", roleCode: "tenant_member", tenantId: T1 })), "SELF_ASSIGNMENT_FORBIDDEN");
+  assert.equal(code(() => service.assignRole("owner1",
+    { userId: "u2", roleCode: "tenant_wizard", tenantId: T1 })), "ROLE_NOT_FOUND");
+  assert.equal(code(() => service.assignRole("root",
+    { userId: "u2", roleCode: "platform_ops", tenantId: T1 })), "SCOPE_MISMATCH");
+  assert.equal(code(() => service.assignRole("owner1",
+    { userId: "u2", roleCode: "tenant_member" })), "TENANT_REQUIRED");
+  // A member has no rbac.assign and cannot grant anything.
+  assert.equal(code(() => service.assignRole("u1",
+    { userId: "u2", roleCode: "tenant_viewer", tenantId: T1 })), "PERMISSION_DENIED");
+  // Tenant owner cannot assign platform roles; platform root cannot assign tenant roles.
+  assert.equal(code(() => service.assignRole("owner1",
+    { userId: "u2", roleCode: "platform_ops" })), "PERMISSION_DENIED");
+  assert.equal(code(() => service.assignRole("root",
+    { userId: "u2", roleCode: "tenant_member", tenantId: T1 })), "PERMISSION_DENIED");
+});
+
+test("delegation subset rule: admin cannot mint an owner, owner can", () => {
+  const { service } = seeded();
+  service.assignRole("owner1", { userId: "admin1", roleCode: "tenant_admin", tenantId: T1 });
+  let err;
+  try {
+    service.assignRole("admin1", { userId: "u1", roleCode: "tenant_owner", tenantId: T1 });
+  } catch (e) { err = e; }
+  assert.equal(err.code, "DELEGATION_EXCEEDS_ACTOR");
+  assert.deepEqual(err.details.exceeding.sort(), ["tenant.billing.manage", "tenant.data.delete"]);
+  // Equal-or-lesser roles are fine for the admin.
+  service.assignRole("admin1", { userId: "u1", roleCode: "tenant_admin", tenantId: T1 });
+  service.assignRole("owner1", { userId: "owner2", roleCode: "tenant_owner", tenantId: T1 });
+  assert.equal(service.can("owner2", "tenant.data.delete", { tenantId: T1 }), true);
+});
+
+test("delegation depth is bounded; delegatable grants need expiry and a delegatable source", () => {
+  const { service, now } = seeded(); // owner depth 0, maxDelegationDepth 3
+  service.assignRole("owner1", { userId: "a1", roleCode: "tenant_admin", tenantId: T1 }); // depth 1
+  service.assignRole("a1", { userId: "a2", roleCode: "tenant_admin", tenantId: T1 }); // depth 2
+  service.assignRole("a2", { userId: "a3", roleCode: "tenant_admin", tenantId: T1 }); // depth 3
+  assert.equal(code(() => service.assignRole("a3",
+    { userId: "a4", roleCode: "tenant_admin", tenantId: T1 })), "DELEGATION_LIMIT");
+  // a1's grant is not delegatable, so a1 cannot pass delegation on.
+  assert.equal(code(() => service.assignRole("a1", { userId: "u1", roleCode: "tenant_member",
+    tenantId: T1, canDelegate: true, expiresAt: now() + 30 * DAY })), "DELEGATION_LIMIT");
+  // Owner (delegatable, depth 0) can, but only with an expiry <= 90 days.
+  assert.equal(code(() => service.assignRole("owner1", { userId: "u1", roleCode: "tenant_admin",
+    tenantId: T1, canDelegate: true })), "DELEGATION_LIMIT");
+  assert.equal(code(() => service.assignRole("owner1", { userId: "u1", roleCode: "tenant_admin",
+    tenantId: T1, canDelegate: true, expiresAt: now() + 91 * DAY })), "INVALID_EXPIRY");
+  const del = service.assignRole("owner1", { userId: "u1", roleCode: "tenant_admin",
+    tenantId: T1, canDelegate: true, expiresAt: now() + 30 * DAY });
+  assert.equal(del.canDelegate, true);
+  // u1 cannot grant beyond its own expiry.
+  assert.equal(code(() => service.assignRole("u1", { userId: "u2", roleCode: "tenant_member",
+    tenantId: T1, expiresAt: now() + 31 * DAY })), "DELEGATION_LIMIT");
+  const ok = service.assignRole("u1", { userId: "u2", roleCode: "tenant_member",
+    tenantId: T1, expiresAt: now() + 10 * DAY });
+  assert.equal(ok.delegationDepth, 2);
+});
+
+test("expiry: expired assignment grants nothing, reason says expired", () => {
+  const { service, advance, now } = seeded();
+  service.assignRole("owner1", { userId: "temp", roleCode: "tenant_manager",
+    tenantId: T1, expiresAt: now() + 7 * DAY });
+  assert.equal(service.can("temp", "tenant.member.invite", { tenantId: T1 }), true);
+  advance(7 * DAY + 1);
+  assert.equal(service.can("temp", "tenant.member.invite", { tenantId: T1 }), false);
+  assert.equal(service.explain("temp", "tenant.member.invite", { tenantId: T1 }).reason, "expired");
+  assert.equal(code(() => service.assignRole("owner1", { userId: "x", roleCode: "tenant_viewer",
+    tenantId: T1, expiresAt: now() - 1 })), "INVALID_EXPIRY");
+});
+
+test("revoke: authority, self-revoke, last-holder protection, idempotent", () => {
+  const { service } = seeded();
+  const member = service.assignRole("owner1", { userId: "u1", roleCode: "tenant_member", tenantId: T1 });
+  assert.equal(code(() => service.revokeRole("u2", member.id, { reason: "cleanup" })), "PERMISSION_DENIED");
+  assert.equal(code(() => service.revokeRole("owner1", member.id, {})), "REASON_REQUIRED");
+  const revoked = service.revokeRole("owner1", member.id, { reason: "left the team" });
+  assert.equal(revoked.active, false);
+  assert.equal(service.can("u1", "tenant.resource.read", { tenantId: T1 }), false);
+  assert.equal(service.revokeRole("owner1", member.id, { reason: "again" }).alreadyRevoked, true);
+  // Last owner / last super admin cannot be revoked, even by themselves.
+  const ownerAssignment = service.listAssignments({ userId: "owner1" })[0];
+  assert.equal(code(() => service.revokeRole("owner1", ownerAssignment.id, { reason: "quit" })),
+    "LAST_HOLDER_PROTECTED");
+  const rootAssignment = service.listAssignments({ userId: "root" })[0];
+  assert.equal(code(() => service.revokeRole("root", rootAssignment.id, { reason: "quit" })),
+    "LAST_HOLDER_PROTECTED");
+  // With a successor in place, self-revoke works.
+  service.assignRole("owner1", { userId: "owner2", roleCode: "tenant_owner", tenantId: T1 });
+  assert.equal(service.revokeRole("owner1", ownerAssignment.id, { reason: "handing over" }).active, false);
+});
+
+test("custom roles: subset, delegatable-only, tenant-isolated, versioned, in-use delete blocked", () => {
+  const { service } = seeded();
+  service.bootstrapTenantOwner(T2, "owner2", { reason: "second tenant" });
+  const custom = service.createCustomRole("owner1", { tenantId: T1, code: "editor",
+    name: "Editor", permissions: ["tenant.resource.read", "tenant.resource.update",
+      "tenant.resource.publish"] });
+  assert.equal(custom.version, 1);
+  service.assignRole("owner1", { userId: "ed1", roleCode: "editor", tenantId: T1 });
+  assert.equal(service.can("ed1", "tenant.resource.publish", { tenantId: T1 }), true);
+  assert.equal(service.can("ed1", "tenant.resource.delete", { tenantId: T1 }), false);
+  // Same code in another tenant is a different role; T1's editor means nothing in T2.
+  assert.equal(service.can("ed1", "tenant.resource.publish", { tenantId: T2 }), false);
+  assert.equal(code(() => service.assignRole("owner2",
+    { userId: "x", roleCode: "editor", tenantId: T2 })), "ROLE_NOT_FOUND");
+  // Sensitive / platform / unknown permissions are refused in custom roles.
+  for (const [perm, expected] of [["tenant.rbac.assign", "PERMISSION_NOT_DELEGATABLE"],
+    ["tenant.data.delete", "PERMISSION_NOT_DELEGATABLE"],
+    ["platform.tenant.read", "SCOPE_MISMATCH"],
+    ["tenant.nope.read", "UNKNOWN_PERMISSION"]]) {
+    assert.equal(code(() => service.createCustomRole("owner1", { tenantId: T1,
+      code: "bad_role", name: "Bad", permissions: [perm] })), expected, perm);
+  }
+  // Reserved codes and duplicates.
+  assert.equal(code(() => service.createCustomRole("owner1", { tenantId: T1, code: "admin",
+    name: "Admin", permissions: ["tenant.resource.read"] })), "CUSTOM_ROLE_INVALID");
+  assert.equal(code(() => service.createCustomRole("owner1", { tenantId: T1, code: "editor",
+    name: "Editor 2", permissions: ["tenant.resource.read"] })), "CUSTOM_ROLE_EXISTS");
+  // A manager (no custom.create) cannot create; an admin cannot exceed own permissions.
+  service.assignRole("owner1", { userId: "mgr", roleCode: "tenant_manager", tenantId: T1 });
+  assert.equal(code(() => service.createCustomRole("mgr", { tenantId: T1, code: "helper",
+    name: "Helper", permissions: ["tenant.resource.read"] })), "PERMISSION_DENIED");
+  service.assignRole("owner1", { userId: "adm", roleCode: "tenant_admin", tenantId: T1 });
+  assert.equal(code(() => service.createCustomRole("adm", { tenantId: T1, code: "helper",
+    name: "Helper", permissions: ["tenant.data.export", "tenant.billing.manage"] })),
+    "PERMISSION_NOT_DELEGATABLE"); // billing.manage is system-only before subset is even checked
+  // Update expands assignees and bumps version; delete blocked while in use.
+  const updated = service.updateCustomRole("owner1", { tenantId: T1, code: "editor",
+    permissions: ["tenant.resource.read", "tenant.resource.update",
+      "tenant.resource.publish", "tenant.resource.create"] });
+  assert.equal(updated.version, 2);
+  assert.equal(service.can("ed1", "tenant.resource.create", { tenantId: T1 }), true);
+  assert.equal(code(() => service.deleteCustomRole("owner1", { tenantId: T1, code: "editor" })),
+    "ROLE_IN_USE");
+  const edAssignment = service.listAssignments({ userId: "ed1" })[0];
+  service.revokeRole("owner1", edAssignment.id, { reason: "role retired" });
+  assert.equal(service.deleteCustomRole("owner1", { tenantId: T1, code: "editor" }).deleted, true);
+});
+
+test("audit hooks: every mutation + denial recorded; throwing hook aborts the mutation", () => {
+  const seen = [];
+  const { service } = seeded({ onAudit: (e) => seen.push(e.type) });
+  service.assignRole("owner1", { userId: "u1", roleCode: "tenant_member", tenantId: T1 });
+  assert.equal(code(() => service.assertCan("u1", "tenant.data.delete", { tenantId: T1 })),
+    "PERMISSION_DENIED");
+  assert.deepEqual(seen, ["bootstrap_granted", "bootstrap_granted", "role_assigned", "permission_denied"]);
+  assert.equal(service.auditLog().length, 4);
+
+  const failing = seeded({ onAudit: (e) => { if (e.type === "role_assigned") throw new Error("sink down"); } });
+  assert.equal(code(() => failing.service.assignRole("owner1",
+    { userId: "u1", roleCode: "tenant_member", tenantId: T1 })), "AUDIT_HOOK_FAILED");
+  assert.equal(failing.service.can("u1", "tenant.resource.read", { tenantId: T1 }), false); // not granted
+  assert.equal(failing.service.listAssignments({ userId: "u1" }).length, 0);
+});
+
+test("kill-switch: module off denies everything, revoke + re-enable still work", () => {
+  const { service } = seeded();
+  const member = service.assignRole("owner1", { userId: "u1", roleCode: "tenant_member", tenantId: T1 });
+  assert.equal(code(() => service.setKillSwitch("ops", "module", false, {})), "REASON_REQUIRED");
+  service.setKillSwitch("ops", "module", false, { reason: "incident response" });
+  assert.equal(service.can("owner1", "tenant.resource.read", { tenantId: T1 }), false);
+  assert.equal(service.explain("owner1", "tenant.resource.read", { tenantId: T1 }).reason, "module_disabled");
+  assert.deepEqual(service.effectivePermissions("owner1", { scope: "tenant", tenantId: T1 }), []);
+  assert.equal(code(() => service.assignRole("owner1",
+    { userId: "u2", roleCode: "tenant_viewer", tenantId: T1 })), "MODULE_DISABLED");
+  // De-escalation is never gated.
+  assert.equal(service.revokeRole("owner1", member.id, { reason: "incident cleanup" }).active, false);
+  service.setKillSwitch("ops", "module", true, {});
+  assert.equal(service.can("owner1", "tenant.resource.read", { tenantId: T1 }), true);
+  assert.ok(service.auditLog().some((e) => e.type === "kill_switch_changed"));
+  // Sub-flags gate only their own surface.
+  service.setKillSwitch("ops", "customRoles", false, { reason: "freeze" });
+  assert.equal(code(() => service.createCustomRole("owner1", { tenantId: T1, code: "editor",
+    name: "Editor", permissions: ["tenant.resource.read"] })), "MODULE_DISABLED");
+  assert.equal(service.can("owner1", "tenant.resource.read", { tenantId: T1 }), true);
+});
+
+test("routes: actor from session only, self-check, gated reads, host-only ops not routed", async () => {
+  const { service } = seeded();
+  const handle = createRbacRoutes(service);
+  assert.equal((await handle({ method: "GET", path: "/rbac/matrix" })).status, 401);
+  const matrix = await handle({ method: "GET", path: "/rbac/matrix", actorId: "anyone" });
+  assert.equal(matrix.status, 200);
+  assert.equal(matrix.body.roles.length, 9);
+  // Body actorId spoofing is ignored: session actor "mallory" has no rights.
+  const spoof = await handle({ method: "POST", path: "/rbac/assignments", actorId: "mallory",
+    body: { actorId: "owner1", userId: "mallory", roleCode: "tenant_owner", tenantId: T1 } });
+  assert.equal(spoof.status, 403);
+  const granted = await handle({ method: "POST", path: "/rbac/assignments", actorId: "owner1",
+    body: { userId: "u1", roleCode: "tenant_member", tenantId: T1 } });
+  assert.equal(granted.status, 201);
+  const check = await handle({ method: "POST", path: "/rbac/check", actorId: "u1",
+    body: { permission: "tenant.resource.create", tenantId: T1, userId: "owner1" } });
+  assert.equal(check.body.allowed, true);
+  assert.equal(check.body.userId, "u1"); // own decision only, body userId ignored
+  // Assignment listing needs rbac.read in that scope.
+  assert.equal((await handle({ method: "GET", path: "/rbac/assignments",
+    actorId: "u1", query: { scope: "tenant", tenantId: T1 } })).status, 403);
+  assert.equal((await handle({ method: "GET", path: "/rbac/assignments",
+    actorId: "owner1", query: { scope: "tenant", tenantId: T1 } })).status, 200);
+  assert.equal((await handle({ method: "POST", path: "/rbac/bootstrap",
+    actorId: "root", body: {} })).status, 403);
+  assert.equal((await handle({ method: "POST", path: "/rbac/kill-switch",
+    actorId: "root", body: {} })).status, 403);
+});

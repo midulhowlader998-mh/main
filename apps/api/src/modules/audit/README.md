@@ -1,0 +1,113 @@
+# Audit module (append-only hash-chain audit log)
+
+Per-tenant append-only audit log: every entry is SHA-256 hash-chained to its
+predecessor, PII/secrets are redacted **before** hashing and storage,
+tampering is detectable by recomputation, retention purges only an anchored
+oldest prefix, and the kill-switch stops writes while **reads stay**.
+Plain JS ESM, no dependencies, in-memory reference store; PostgreSQL schema
+in `migrations/` enforces the same rules.
+
+Run: `node --test tests/*.test.js` (23 tests)
+
+## Append
+
+```js
+svc.append({
+  tenantId: "tenant-a",              // required on every call, every method
+  actorId: "user-1",                 // pseudonymous; email/phone rejected
+  actorType: "user",                 // user|admin|system|service|api_key
+  action: "user.role_changed",       // dot-namespaced lowercase
+  resourceType: "user", resourceId: "user-2",
+  outcome: "success",                // success|failure|denied
+  occurredAt: "2026-01-14T10:00:00.000Z", // default now; 5-min future skew,
+                                     // 90-day backfill window (configurable)
+  metadata: { from: "member", to: "admin" }, // nested JSON, bounded
+  changes: { role: { before: "member", after: "admin" } },
+  context: { requestId: "req-1", correlationId: "c-9", ip: "203.0.113.7" },
+  idempotencyKey: "req-12345678",    // same key+payload = duplicate,
+                                     // same key+different payload = conflict
+})
+// -> { status: "appended" | "duplicate", entry, redactions }
+```
+
+Unknown fields are rejected. Entries get `seq` (per tenant, from 1, never
+reused), `id` (`<tenant>/<seq>`), `recordedAt` (monotonic per tenant even
+if the clock moves backwards), `prevHash` (genesis hash for seq 1, bound to
+the tenant) and `hash` over a canonical key-sorted JSON encoding of every
+other field. The store has **no update/delete API**, returns deep-frozen
+clones, and rejects forked appends (wrong `seq`/`prevHash`).
+
+## PII redaction (before hashing, so raw values never persist)
+
+- **Key-based, deep**: normalised key names (`email`, `phone_number`,
+  `fullName`, `accessToken`, `bkash_number`, `password`, `nid`, …) have
+  their whole value replaced with `[REDACTED]`, nested and in arrays.
+- **Value-based**: email, JWT, bearer-token, Luhn-valid card and phone
+  (BD + international) substrings under innocent keys are replaced in
+  place (`[REDACTED:email]`), keeping the sentence's meaning.
+- `redactedPaths` is stored on the entry (field names only) so redacted is
+  distinguishable from never-present; `append` also returns the full
+  `redactions` list to the caller.
+- `actorId`/`resourceId` must be pseudonymous — email/phone-shaped ids are
+  rejected. `context.ip` is stored only as `ipHash` (HMAC when `ipHashKey`
+  is configured, else tenant-salted SHA-256; the latter is pseudonymous,
+  not anonymous — configure a key in production). Context is an allowlist
+  (`requestId|correlationId|ip`); no user-agent or device data.
+
+## Query / export (tenant-scoped, honest counts)
+
+- `query(tenantId, { actorId, actorType, action, actionPrefix,
+  resourceType, resourceId, outcome, from, to, limit, cursor, order })` —
+  `[from, to)` on `occurredAt`, cursor pagination by `seq` (asc/desc),
+  `totalMatching` + `hasMore`/`nextCursor` always reported.
+- `get(tenantId, seq)`, `head(tenantId)` (checkpoint: seq/hash/count/
+  anchor/legalHold — anchor this externally), `count(tenantId)`.
+- `export(tenantId, { format: "json"|"jsonl"|"csv", limit, ...filters })`
+  — capped (default 10,000), reports `totalMatching` + `truncated`, and
+  `chainVerifiable` (only an unfiltered, untruncated export is a verifiable
+  chain). JSON embeds the anchor/head envelope; CSV escapes cells and
+  neutralises spreadsheet formula injection.
+
+## Tamper detection
+
+`verify(tenantId, { expectedHeadHash, expectedCount })` and the pure
+`verifyChain(entries, { tenantId, anchor, expectedHeadHash, expectedCount })`
+(for exported/restored data) recompute every hash and link. Detected:
+modified fields (`HASH_MISMATCH`), deleted middle entries (`SEQ_GAP` +
+`PREV_HASH_MISMATCH`), insertion/fork, reordering, wrong tenant. Tail
+truncation is only detectable against an externally anchored checkpoint —
+without one the result honestly reports `truncationChecked: false`.
+`store.load(tenantId, entries, anchor)` is the restore path (empty tenant
+only); always `verify()` after loading — hashes are not trusted on load.
+
+## Retention & legal hold
+
+`applyRetention(tenantId, { by, reason, retentionDays, dryRun })` purges
+only the contiguous oldest prefix recorded before the horizon (default
+730 days, floor 30 — below-floor is rejected), stopping at the first
+in-horizon entry so no hole is punched in the chain. The last purged
+seq/hash becomes the **anchor**; remaining entries still verify, and `seq`
+continues without reuse even after a full purge. `setLegalHold` /
+`releaseLegalHold` (actor + reason required): a hold blocks purge
+absolutely.
+
+## Kill-switch — reads stay
+
+Flags: `module`, `append`, `export` (disabling requires actor + reason,
+history kept). Off stops appends, exports, retention purge and hold
+release, throwing `MODULE_DISABLED` — nothing silently succeeds. **Reads
+stay**: `query`, `get`, `head`, `verify` (and setting a legal hold) are
+never gated, so evidence remains inspectable during the incident that
+caused the switch to be pulled.
+
+## Tenant isolation & migration
+
+Every method requires `tenantId`; chains, idempotency keys, anchors and
+holds are per-tenant and there is no cross-tenant read path.
+`migrations/0001_audit.sql` mirrors this in PostgreSQL: PK `(tenant_id,
+seq)`, `UNIQUE (tenant_id, prev_hash)` (a fork cannot commit), RLS
+(fail-closed when `app.tenant_id` is unset), an append-only trigger
+(UPDATE always forbidden; DELETE only under `app.audit_retention=on` and
+never under legal hold), and redaction backstop constraints. Concurrent
+appends for one tenant must serialise (advisory lock or serializable retry
+on the unique indexes); grant the app role INSERT/SELECT only.
