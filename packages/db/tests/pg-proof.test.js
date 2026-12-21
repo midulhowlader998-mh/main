@@ -385,9 +385,9 @@ function fakeRateStoreFactory() {
   });
 }
 
-test("discovery: 95 module scopes (incl. nested submodules) + platform last, every migration has a down", async () => {
+test("discovery: 105 module scopes (incl. nested submodules) + platform last, every migration has a down", async () => {
   const plan = await discoverMigrationPlan(rootDir);
-  assert.equal(plan.length, 96); // 341-365: +institution-institution-dashboard, learning-mobile-learning, learning-student-dashboard, learning-teacher-dashboard, platform-empty-states (95 module scopes + platform)
+  assert.equal(plan.length, 106); // 391-415: +shop-checkout, shop-order, shop-refund-flow, creator-creator-profile, creator-publishing (105 module scopes + platform)
   assert.equal(plan.at(-1).scope, "platform");
   assert.deepEqual(plan.slice(0, -1).map((s) => s.scope),
     [...plan.slice(0, -1).map((s) => s.scope)].sort(),
@@ -517,7 +517,7 @@ test("harness logic: counted apply/idempotent/identity/tenant/rate/rollback/reap
       "rbac_role_assignments platform row",
     ]);
   assert.ok(report.steps.every((s) => s.ok));
-  assert.equal(report.counts.scopes, 96); // 341-365: five new scopes (178 migrations counted from disk)
+  assert.equal(report.counts.scopes, 106); // 391-415: five new scopes (188 migrations counted from disk)
   assert.ok(report.counts.migrations >= 96);
   assert.equal(report.counts.applied, report.counts.migrations);
   assert.equal(report.counts.rolledBack, report.counts.migrations);

@@ -8,7 +8,7 @@
  *
  * Operator requirements (nothing here is faked if they are unmet —
  * the run fails naming the step):
- *  - a DISPOSABLE database: the harness applies all 95 module
+ *  - a DISPOSABLE database: the harness applies all 100 module
  *    scopes + platform scope, writes proof rows, rolls everything
  *    back and re-applies. PG_PROOF_DISPOSABLE=1 is the explicit
  *    acknowledgement; a non-empty database is refused unless

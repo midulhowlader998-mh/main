@@ -27,7 +27,7 @@ import { loadMigrations, runMigrations, rollbackMigrations } from "./migrations.
  *
  * Steps, each counted in the report; first failure stops the run:
  *   1. preflight   server version, disposable-DB emptiness check
- *   2. apply       95 module scopes (alphabetical; no cross-module
+ *   2. apply       100 module scopes (alphabetical; no cross-module
  *                  FKs exist) then platform scope LAST (roles +
  *                  grants + rate_limit_buckets, per its header)
  *   3. idempotent  re-running every scope applies 0
