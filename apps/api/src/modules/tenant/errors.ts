@@ -3,6 +3,7 @@
  * chapters 3 (Roles), 7 (Multi-tenancy) and 8 (Domains/Subdomains).
  */
 export type TenantErrorCode =
+  | "UNAUTHENTICATED"
   | "VALIDATION_ERROR"
   | "MODULE_DISABLED"
   | "TENANT_NOT_FOUND"
@@ -26,6 +27,7 @@ export type TenantErrorCode =
   | "INVITE_INVALID";
 
 const CATALOG: Record<TenantErrorCode, { status: number; en: string; bn: string }> = {
+  UNAUTHENTICATED: { status: 401, en: "Please sign in first.", bn: "প্রথমে লগইন করতে হবে।" },
   VALIDATION_ERROR: { status: 400, en: "The request data is invalid.", bn: "অনুরোধের তথ্য সঠিক নয়।" },
   MODULE_DISABLED: { status: 503, en: "This service is temporarily disabled.", bn: "এই সেবা সাময়িকভাবে বন্ধ আছে।" },
   TENANT_NOT_FOUND: { status: 404, en: "Tenant not found.", bn: "প্রতিষ্ঠান পাওয়া যায়নি।" },

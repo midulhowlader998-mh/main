@@ -1,6 +1,9 @@
 export { TenantError, type TenantErrorCode } from "./errors.ts";
 export { TenantService } from "./service.ts";
-export type { CreateTenantInput, MyTenantInviteView, TenantInviteView, TenantView } from "./service.ts";
+export type {
+  CreateTenantInput, MyTenantInviteView, PlatformTenantList,
+  PlatformTenantView, TenantInviteView, TenantView,
+} from "./service.ts";
 export { InMemoryTenantRepository } from "./memory-repository.ts";
 export {
   PostgresTenantRepository,
@@ -12,17 +15,21 @@ export type { TenantRoute, TenantRouteContext, TenantRouteResult } from "./route
 export { RESERVED_SLUGS, SYSTEM_SUBDOMAINS, isReservedSlug, normalizeSlug, parseHostLabel } from "./slug.ts";
 export {
   DEFAULT_TENANT_CONFIG,
+  PLATFORM_TENANT_READ,
   PLATFORM_TENANT_REVIEW,
   PLATFORM_TENANT_SUSPEND,
   ROLE_PERMISSIONS,
   ROLE_RANK,
   TENANT_KINDS,
+  TENANT_STATUSES,
   TENANT_TRANSITIONS,
 } from "./types.ts";
 export type {
   HostResolution,
   Membership,
   PlatformActor,
+  PlatformTenantListFilter,
+  PlatformTenantRow,
   Tenant,
   TenantInvite,
   TenantInviteCreatedEvent,

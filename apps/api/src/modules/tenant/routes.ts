@@ -9,6 +9,8 @@ import type { TenantService } from "./service.ts";
 export interface TenantRouteContext {
   params: Record<string, string>;
   body: Record<string, unknown>;
+  /** Query-string values (strings), as the host parsed them. */
+  query?: Record<string, string>;
   accountId: string | undefined;
   /**
    * Platform grants of the authenticated account, resolved by the host
@@ -101,6 +103,32 @@ export function tenantRoutes(service: TenantService): TenantRoute[] {
           throw err;
         }
         return { status: 200, body: record };
+      },
+    },
+    {
+      // Platform tenant list (Wave 30): every tenant, for operators.
+      // Distinct from GET /api/v1/tenants (the caller's own
+      // memberships only). The dotted gate is enforced by the host
+      // (anon 401, signed-in without the grant 403); the service
+      // re-checks ctx.platformPermissions, which the host derives
+      // from RBAC effective permissions, never from the request.
+      // Query: ?status=&kind=&limit= (1-200, default 50)&offset=.
+      method: "GET",
+      path: "/api/v1/tenants/platform-list",
+      permission: "platform.tenant.read",
+      handler: async (ctx) => {
+        // Anon is 401 even if a host ever lets it reach the handler;
+        // signed-in without the grant is the service's 403 below.
+        if (!ctx.accountId) throw new TenantError("UNAUTHENTICATED");
+        return {
+        status: 200,
+        body: await service.listTenantsForPlatform(platformActor(ctx), {
+          status: ctx.query?.status,
+          kind: ctx.query?.kind,
+          limit: ctx.query?.limit,
+          offset: ctx.query?.offset,
+        }),
+        };
       },
     },
     {

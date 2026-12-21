@@ -37,6 +37,10 @@ export const TENANT_KINDS: readonly TenantKind[] = [
  */
 export type TenantStatus = "draft" | "pending_review" | "active" | "suspended" | "closed";
 
+export const TENANT_STATUSES: readonly TenantStatus[] = [
+  "draft", "pending_review", "active", "suspended", "closed",
+];
+
 export const TENANT_TRANSITIONS: Record<TenantStatus, readonly TenantStatus[]> = {
   draft: ["pending_review", "suspended", "closed"],
   pending_review: ["active", "draft", "suspended", "closed"],
@@ -184,6 +188,8 @@ export interface PlatformActor {
   permissions: readonly string[];
 }
 
+/** Platform permission that lists tenants platform-wide (Wave 30). */
+export const PLATFORM_TENANT_READ = "platform.tenant.read";
 /** Platform permission that approves a tenant under review. */
 export const PLATFORM_TENANT_REVIEW = "platform.tenant.review";
 /** Platform permission that suspends / reactivates a tenant. */
@@ -202,7 +208,31 @@ export type HostResolution =
   | { kind: "system"; system: string }
   | { kind: "tenant"; tenantId: string; slug: string; status: TenantStatus };
 
+/**
+ * Platform-wide tenant list (Wave 30): cross-tenant by definition, so
+ * implementations run it as a pre-context/platform read (the service
+ * gates it on platform.tenant.read before calling). Newest first
+ * (createdAt desc, id desc tiebreak) so the order is deterministic
+ * and pages never overlap or skip rows between identical timestamps.
+ * `total` counts every row matching the filters, not just the page.
+ */
+export interface PlatformTenantListFilter {
+  status?: TenantStatus;
+  kind?: TenantKind;
+  limit: number;
+  offset: number;
+}
+
+export interface PlatformTenantRow {
+  tenant: Tenant;
+  memberCount: number;
+}
+
 export interface TenantRepository {
+  listTenantsForPlatform(
+    filter: PlatformTenantListFilter,
+  ): Promise<{ rows: PlatformTenantRow[]; total: number }>;
+
   insertTenant(tenant: Tenant): Promise<void>;
   updateTenant(tenant: Tenant): Promise<void>;
   findTenantById(id: string): Promise<Tenant | undefined>;

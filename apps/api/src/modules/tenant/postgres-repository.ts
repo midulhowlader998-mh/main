@@ -2,6 +2,8 @@ import { TenantError } from "./errors.ts";
 import { KillSwitch, type KillSwitchRecord } from "./kill-switch.ts";
 import type {
   Membership,
+  PlatformTenantListFilter,
+  PlatformTenantRow,
   Tenant,
   TenantInvite,
   TenantRepository,
@@ -22,8 +24,9 @@ import type {
  * knows its tenant runs through db.withTenant(tenantId, ...) when the
  * adapter provides it (packages/db does), so the policy actually binds.
  * Pre-context lookups cannot: findTenantBySlug (host resolution / slug
- * availability), listMembershipsForAccount (list-my-tenants) and
- * findInviteById (the invitee is not a member yet) run on the plain
+ * availability), listMembershipsForAccount (list-my-tenants),
+ * listTenantsForPlatform (platform.tenant.read-gated in the service)
+ * and findInviteById (the invitee is not a member yet) run on the plain
  * connection, which must therefore be the service/owner role described
  * in 0001 -- these tables are never exposed to user APIs directly.
  * Every tenant-scoped query ALSO filters by tenant_id in SQL, so
@@ -148,6 +151,51 @@ export class PostgresTenantRepository implements TenantRepository {
     } catch (err) {
       throw mapDbError(err) ?? err;
     }
+  }
+
+  async listTenantsForPlatform(
+    filter: PlatformTenantListFilter,
+  ): Promise<{ rows: PlatformTenantRow[]; total: number }> {
+    // Platform read (Wave 30): cross-tenant by definition, so plain()
+    // on the service connection like findTenantBySlug — there is no
+    // single tenant context to scope to. The service gates the call
+    // on platform.tenant.read before it reaches here; this query must
+    // never be exposed without that gate. Filter values are bound
+    // parameters, never interpolated. Count and page are separate
+    // queries so `total` stays honest when offset runs past the end
+    // (a COUNT(*) OVER() page would return no row to read it from).
+    const conditions: string[] = [];
+    const params: unknown[] = [];
+    if (filter.status !== undefined) {
+      params.push(filter.status);
+      conditions.push(`t.status = $${params.length}`);
+    }
+    if (filter.kind !== undefined) {
+      params.push(filter.kind);
+      conditions.push(`t.kind = $${params.length}`);
+    }
+    const where = conditions.length ? ` WHERE ${conditions.join(" AND ")}` : "";
+    return this.plain(async (q) => {
+      const counted = await q.query(
+        `SELECT COUNT(*)::int AS total FROM tenant_tenants t${where}`, params);
+      const total = Number(counted.rows[0]?.total ?? 0);
+      const page = await q.query(
+        `SELECT ${TENANT_COLS.split(", ").map((c) => `t.${c}`).join(", ")}, ` +
+          "COUNT(m.id)::int AS member_count " +
+          "FROM tenant_tenants t " +
+          "LEFT JOIN tenant_memberships m ON m.tenant_id = t.id" +
+          `${where} GROUP BY t.id ` +
+          "ORDER BY t.created_at DESC, t.id DESC " +
+          `LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        [...params, filter.limit, filter.offset]);
+      return {
+        rows: page.rows.map((r: any) => ({
+          tenant: toTenant(r),
+          memberCount: Number(r.member_count ?? 0),
+        })),
+        total,
+      };
+    });
   }
 
   async insertTenant(tenant: Tenant): Promise<void> {

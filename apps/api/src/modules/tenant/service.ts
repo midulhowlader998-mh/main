@@ -4,11 +4,13 @@ import { KillSwitch, type KillSwitchFlag } from "./kill-switch.ts";
 import { SYSTEM_SUBDOMAINS, normalizeSlug, parseHostLabel } from "./slug.ts";
 import {
   DEFAULT_TENANT_CONFIG,
+  PLATFORM_TENANT_READ,
   PLATFORM_TENANT_REVIEW,
   PLATFORM_TENANT_SUSPEND,
   ROLE_PERMISSIONS,
   ROLE_RANK,
   TENANT_KINDS,
+  TENANT_STATUSES,
   TENANT_TRANSITIONS,
   type HostResolution,
   type Membership,
@@ -70,6 +72,31 @@ export interface MyTenantInviteView {
   status: "pending";
   expiresAt: string;
   createdAt: string;
+}
+
+/**
+ * One row of the platform tenant list (Wave 30). Deliberately narrow:
+ * no createdByAccountId, no member identities/emails, no settings
+ * beyond the display name — ops triage needs identity, kind, status
+ * and size, nothing that identifies a person.
+ */
+export interface PlatformTenantView {
+  id: string;
+  slug: string;
+  name: string;
+  kind: TenantKind;
+  status: TenantStatus;
+  memberCount: number;
+  maxMembers: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PlatformTenantList {
+  tenants: PlatformTenantView[];
+  total: number;
+  limit: number;
+  offset: number;
 }
 
 export interface TenantView {
@@ -318,6 +345,84 @@ export class TenantService {
       }
     }
     return result;
+  }
+
+  /**
+   * Platform-wide tenant list (Wave 30) — the read side of
+   * platform.tenant.read, which existed in the RBAC catalog with no
+   * route behind it. Permission is checked before anything is
+   * loaded or validated, exactly like platformTransition: a tenant
+   * member/owner holds no platform power by membership, and a
+   * non-platform caller cannot probe counts or filter validity.
+   * Closed tenants are included (this is the operator's full view;
+   * status=closed narrows to them) unlike listMyTenants. Reads stay
+   * available while the kill switch is off, like every other tenant
+   * read (kill-switch.ts): freezing mutations must not blind ops.
+   * No audit entry: the audit chain is per-tenant and this module
+   * records none for platform reads/writes (activate/suspend
+   * included) — inventing one here would be a fake trail.
+   */
+  async listTenantsForPlatform(
+    actor: PlatformActor,
+    query: { status?: unknown; kind?: unknown; limit?: unknown; offset?: unknown } = {},
+  ): Promise<PlatformTenantList> {
+    if (
+      !actor || typeof actor.accountId !== "string" ||
+      actor.accountId.trim().length === 0 ||
+      !Array.isArray(actor.permissions) ||
+      !actor.permissions.includes(PLATFORM_TENANT_READ)
+    ) {
+      throw new TenantError("PERMISSION_DENIED", { permission: PLATFORM_TENANT_READ });
+    }
+    const status = this.platformListEnum(query.status, TENANT_STATUSES, "status");
+    const kind = this.platformListEnum(query.kind, TENANT_KINDS, "kind");
+    const limit = this.platformListInt(query.limit, 50, 1, 200, "limit");
+    const offset = this.platformListInt(query.offset, 0, 0, Number.MAX_SAFE_INTEGER, "offset");
+    const { rows, total } = await this.repo.listTenantsForPlatform({
+      status, kind, limit, offset,
+    });
+    return {
+      tenants: rows.map(({ tenant, memberCount }) => ({
+        id: tenant.id,
+        slug: tenant.slug,
+        name: tenant.settings.displayName,
+        kind: tenant.kind,
+        status: tenant.status,
+        memberCount,
+        maxMembers: tenant.maxMembers,
+        createdAt: tenant.createdAt,
+        updatedAt: tenant.updatedAt,
+      })),
+      total,
+      limit,
+      offset,
+    };
+  }
+
+  /** Optional enum filter: absent/empty = unfiltered, unknown = 400. */
+  private platformListEnum<T extends string>(
+    raw: unknown, allowed: readonly T[], field: string,
+  ): T | undefined {
+    if (raw === undefined || raw === null || raw === "") return undefined;
+    if (typeof raw !== "string" || !allowed.includes(raw as T)) {
+      throw new TenantError("VALIDATION_ERROR", { field });
+    }
+    return raw as T;
+  }
+
+  /** Pagination int from a query string or number; strict, no coercion games. */
+  private platformListInt(
+    raw: unknown, fallback: number, min: number, max: number, field: string,
+  ): number {
+    if (raw === undefined || raw === null || raw === "") return fallback;
+    const value = typeof raw === "string" && /^-?\d+$/.test(raw.trim())
+      ? Number(raw.trim())
+      : raw;
+    if (typeof value !== "number" || !Number.isInteger(value) ||
+        value < min || value > max) {
+      throw new TenantError("VALIDATION_ERROR", { field });
+    }
+    return value;
   }
 
   private async transition(

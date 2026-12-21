@@ -1,4 +1,7 @@
-import type { Membership, Tenant, TenantInvite, TenantRepository } from "./types.ts";
+import type {
+  Membership, PlatformTenantListFilter, PlatformTenantRow, Tenant,
+  TenantInvite, TenantRepository,
+} from "./types.ts";
 
 /**
  * In-memory TenantRepository for tests and local development.
@@ -9,6 +12,24 @@ export class InMemoryTenantRepository implements TenantRepository {
   private tenants = new Map<string, Tenant>();
   private memberships = new Map<string, Membership>();
   private invites = new Map<string, TenantInvite>();
+
+  async listTenantsForPlatform(
+    filter: PlatformTenantListFilter,
+  ): Promise<{ rows: PlatformTenantRow[]; total: number }> {
+    const matching = [...this.tenants.values()]
+      .filter((t) => (filter.status === undefined || t.status === filter.status) &&
+        (filter.kind === undefined || t.kind === filter.kind))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) ||
+        b.id.localeCompare(a.id));
+    const rows = matching
+      .slice(filter.offset, filter.offset + filter.limit)
+      .map((tenant) => ({
+        tenant: structuredClone(tenant),
+        memberCount: [...this.memberships.values()]
+          .filter((m) => m.tenantId === tenant.id).length,
+      }));
+    return { rows, total: matching.length };
+  }
 
   async insertTenant(tenant: Tenant): Promise<void> {
     this.tenants.set(tenant.id, structuredClone(tenant));

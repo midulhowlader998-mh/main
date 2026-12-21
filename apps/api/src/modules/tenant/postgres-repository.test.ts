@@ -173,3 +173,37 @@ test("migration 0002 creates tenant_invites with RLS + one-pending index", () =>
     assert.equal(m[1], "tenant_tenants");
   }
 });
+
+test("platform list: bound filters, honest total, member counts (Wave 30)", async () => {
+  const { repo, calls, queue } = fakeRepo([
+    { match: "COUNT(*)::int AS total", rows: [{ total: 7 }] },
+    {
+      match: "LEFT JOIN tenant_memberships",
+      rows: [{ ...tenantRow, member_count: 4 }],
+    },
+    { match: "COUNT(*)::int AS total", rows: [{ total: 7 }] },
+    // Offset past the end: no page rows, total still reported.
+    { match: "LEFT JOIN tenant_memberships", rows: [] },
+  ]);
+  const page = await repo.listTenantsForPlatform({
+    status: "active", kind: "school", limit: 2, offset: 0,
+  });
+  assert.equal(page.total, 7);
+  assert.equal(page.rows.length, 1);
+  assert.equal(page.rows[0].memberCount, 4);
+  assert.equal(page.rows[0].tenant.id, "ten_1");
+  assert.equal(page.rows[0].tenant.settings.displayName, "Green School");
+  const past = await repo.listTenantsForPlatform({ limit: 2, offset: 99 });
+  assert.deepEqual(past, { rows: [], total: 7 });
+  assert.equal(queue.length, 0);
+  // Filters/limit/offset are bound parameters, never interpolated.
+  const statements = calls.filter((c) => c.sql.includes("tenant_tenants"));
+  assert.deepEqual(statements[0].params, ["active", "school"]);
+  assert.deepEqual(statements[1].params, ["active", "school", 2, 0]);
+  assert.deepEqual(statements[3].params, [2, 99]);
+  assert.ok(!statements.some((c) => c.sql.includes("'active'")));
+  assert.match(statements[1].sql, /ORDER BY t\.created_at DESC, t\.id DESC/);
+  // Platform read: no single-tenant RLS framing (pre-context, like
+  // findTenantBySlug); the service gate is the boundary.
+  assert.ok(!calls.some((c) => c.sql.includes("set_config")));
+});

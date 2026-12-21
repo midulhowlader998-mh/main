@@ -25,8 +25,20 @@ endpoints, no fake success (ADR-006).
 ## Rules implemented
 
 - Double-entry ledger; balances derived, never mutated (ADR-003).
-  Debits = credits per currency or nothing is written; user accounts
-  (available / held / points) never go negative.
+  Debits = credits in exactly one currency per transaction or nothing
+  is written; user accounts (available / held / points) never go
+  negative. Every transaction records its `reason` (steps 91-95).
+- Posted transactions are immutable: frozen in-process, readers get
+  copies, append-only triggers in PostgreSQL. A mistake is corrected
+  only by `reverseTransaction` — ops-only, reason + idempotency key
+  required, exactly inverts the original, links to it
+  (`reversesTransactionId`), at most once, never of a reversal, and
+  refused if the money was already spent. It does not rewrite
+  topup/escrow/payout status; reconciling those is an ops duty.
+- Owner history (`getLedgerHistory`): real entries with bn/en kind
+  labels, reason, business reference, correction links and running
+  bucket balance; no payload hash, idempotency key, provider ref or
+  counterparty wallet id. Empty history is an honest empty list.
 - Integer minor units only; floats, zero and unsafe integers rejected.
 - Idempotency key required on every money write (ADR-009), scoped
   tenant+principal+operation (SEC-17, Wave 14): same scope + same
@@ -68,7 +80,7 @@ adapts its framework request, binds the actor from identity/tenancy, and
 mounts these routes. Errors: `{ error: { code, message: {bn, en} },
 requestId }`.
 
-Wired (Wave 11 Dev1, `server/money-wiring.js`): all 20 routes mounted
+Wired (Wave 11 Dev1, `server/money-wiring.js`): the original 20 routes mounted
 with dotted RBAC gates — `tenant.wallet.read/write` self-service,
 `platform.wallet.operate` for confirm/resolve/payout-execute/freeze,
 `platform.wallet.points` for points earn. Colon permissions are
@@ -76,6 +88,12 @@ derived from RBAC effective permissions; `wallet:provider-callback`
 is never granted to a session. Default provider is `null`
 (`pending_provider`, honest); host injects `walletDeps.provider` and
 host-bound step-up/destinations via `walletDeps.actorContext`.
+Steps 91-95 added two wallet-owned routes in the separate
+`walletLedgerRoutes` export (not `walletRoutes`, whose shared wiring
+mounts fail-closed on unmapped gates): `GET
+/api/v1/wallet/ledger-history` (`wallet:read`) and `POST
+/api/v1/wallet/ledger/:id/reverse` (`wallet:ops`). Mounting them in
+shared wiring/OpenAPI is Coordinator follow-up.
 
 ## Persistence
 
@@ -83,7 +101,10 @@ host-bound step-up/destinations via `walletDeps.actorContext`.
 storage for local dev/tests, **not** production persistence.
 `migrations/0001_wallet.sql` is the PostgreSQL schema (tenant_id + RLS,
 append-only ledger triggers, idempotency uniques, active-requires-provider
-check), with 0002 FORCE RLS and 0003 SEC-17 idempotency scope.
+check), with 0002 FORCE RLS, 0003 SEC-17 idempotency scope and 0005
+ledger reason/reversal (one-reversal unique index, reversal-link
+checks, entry-tenant composite FK, deferred balanced-commit trigger;
+not yet run against a live PostgreSQL).
 `postgres-store.ts` (`PostgresWalletStore`, Wave 15 Dev1) is the durable
 layer beside the synchronous service over the `packages/db` adapter:
 `hydrate(tenantId)` loads a tenant snapshot with SEC-17 indexes rebuilt,
