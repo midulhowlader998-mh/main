@@ -235,6 +235,9 @@ h3 { font-size: 19px; margin: 0 0 8px; }
 .ks-form { max-width: none; margin: 12px 0 0; }
 .ks-form .btn { min-height: 48px; }
 .ks-history { overflow-wrap: anywhere; margin-top: 10px; }
+/* Wave 30: POST-only kill-switch — counts/detail wrap on mobile. */
+.po-counts { overflow-wrap: anywhere; }
+.po-detail { margin-top: 10px; overflow-wrap: anywhere; }
 
 /* Wave 25: tenant member cards — mobile-first, ids wrap, 48px targets. */
 .member-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0; overflow-wrap: anywhere; }
@@ -249,3 +252,43 @@ h3 { font-size: 19px; margin: 0 0 8px; }
 .ops-detail, .ops-summary { margin-top: 10px; }
 .ops-detail dd, .ops-summary dd { overflow-wrap: anywhere; word-break: break-word; text-align: start; }
 .ops-module-list { margin-top: 12px; }
+
+/* Steps 11-15: device/session list — mobile-first cards, 48px
+   touch targets, device names wrap instead of overflowing. */
+.session-grid { display: grid; grid-template-columns: 1fr; gap: 16px; margin-top: 16px; }
+@media (min-width: 640px) { .session-grid { grid-template-columns: repeat(2, 1fr); } }
+.session-card { overflow-wrap: anywhere; }
+.session-card h3 { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.session-current { background: var(--accent); color: var(--on-accent); font-weight: 700; }
+.session-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
+.session-actions .btn { min-height: 48px; min-width: 48px; }
+.session-confirm { margin-top: 16px; }
+.spinner {
+  display: inline-block; width: 18px; height: 18px; margin-inline-end: 10px;
+  vertical-align: -3px; border-radius: 50%;
+  border: 3px solid var(--border); border-top-color: var(--accent);
+  animation: session-spin 0.9s linear infinite;
+}
+@keyframes session-spin { to { transform: rotate(360deg); } }
+
+/* Wave 29: ops tenant review/suspension — mobile-first cards,
+   ids wrap, action buttons keep 48px targets and wrap. */
+.ops-tenant { overflow-wrap: anywhere; }
+.ops-tenant code { overflow-wrap: anywhere; word-break: break-all; }
+.ops-tenant-actions { margin-top: 12px; }
+.ops-tenant-action .btn { min-height: 48px; }
+
+/* Steps 16-20: passkey list + login block — mobile-first cards,
+   every touch target at least 48px (design §7.5 floor is 44px),
+   device names wrap instead of overflowing. */
+.passkey-grid { display: grid; grid-template-columns: 1fr; gap: 16px; margin-top: 16px; }
+@media (min-width: 640px) { .passkey-grid { grid-template-columns: repeat(2, 1fr); } }
+.passkey-card { overflow-wrap: anywhere; }
+.passkey-card h3 { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.passkey-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
+.passkey-actions .btn { min-height: 48px; min-width: 48px; }
+.passkey-confirm { margin-top: 16px; }
+.passkey-section .page-form .btn { min-height: 48px; }
+.passkey-login { margin-top: 24px; }
+.passkey-login h2 { font-size: 20px; }
+.passkey-login-btn { min-height: 54px; }

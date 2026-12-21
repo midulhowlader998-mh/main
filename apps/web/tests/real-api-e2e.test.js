@@ -61,13 +61,30 @@
  *     with the server's own numbers. Invite list (SEC-37): the
  *     owner list renders in whatever shape the server returns —
  *     anonymous rows never print the invitee accountId — and the
- *     rendered revoke handle really revokes. */
+ *     rendered revoke handle really revokes.
+ *  9. Ops tenants (Wave 29): no platform-wide tenant list exists —
+ *     a non-member operator's GET /tenants is empty while another
+ *     account's tenant exists, and the page says so. Owner cannot
+ *     activate/suspend (403 PERMISSION_DENIED); the operator
+ *     activates by id after submit-review, suspends (owner context
+ *     then refused TENANT_SUSPENDED), reactivates back to active,
+ *     and illegal/unknown moves answer INVALID_TRANSITION /
+ *     TENANT_NOT_FOUND verbatim.
+ * 10. POST-only kill-switches (Wave 30): search/reputation/
+ *     miniapps have no snapshot GET — a member is refused every
+ *     audit-gated state read and toggle; a super-admin reads
+ *     search stats + reputation status directly and miniapps as
+ *     honestly unknown (no platform audit event yet), toggles
+ *     each under the server's own reason rule (search none,
+ *     reputation disable, miniapps always — reason-less attempts
+ *     refused by the server itself), proves each change by
+ *     re-reading the state surface, and restores all three. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import { createWiredApp } from "../../api/src/server/wiring.js";
 import { createApiClient } from "../src/api.js";
-import { renderApp } from "../src/app.js";
+import { escapeHtml, renderApp } from "../src/app.js";
 import { t } from "../src/i18n.js";
 import { KILL_SWITCH_MODULES } from "../src/kill-switch-page.js";
 import {
@@ -164,8 +181,8 @@ function totpCode(secret, atMs) {
 test("real API: stale step-up prompt -> retry, then ops verifies another's destination",
   { timeout: 55_000 }, async () => {
     await withRealApi(async ({ app, base, advanceClock }) => {
-      const ops = await makeUser(base, "e2e_ops");
-      const member = await makeUser(base, "e2e_member");
+      const ops = await makeUser(base, "e2e_person");
+      const member = await makeUser(base, "e2e_visitor");
       const tenant = await ops.api.tenantCreate({
         slug: "e2e-school", kind: "school", displayName: "E2E", locale: "bn",
       });
@@ -421,8 +438,8 @@ test("real API: terms consent enforced; status read and accept recorded",
 test("real API: kill-switch admin gate, freeze registration, reason required, restore",
   { timeout: 55_000 }, async () => {
     await withRealApi(async ({ app, base }) => {
-      const ops = await makeUser(base, "e2e_ks_ops");
-      const member = await makeUser(base, "e2e_ks_member");
+      const ops = await makeUser(base, "e2e_ks_person");
+      const member = await makeUser(base, "e2e_ks_visitor");
       app.services.rbac.bootstrapPlatformSuperAdmin(ops.accountId,
         { by: "host", reason: "web e2e kill-switch operator" });
 
@@ -815,8 +832,8 @@ test("real API: tenant members invite/accept/decline/revoke/role/remove + refusa
 test("real API: ops dashboard gate/readiness/modules + invite list revoke handle",
   { timeout: 55_000 }, async () => {
     await withRealApi(async ({ app, base }) => {
-      const ops = await makeUser(base, "e2e_ops_ops");
-      const member = await makeUser(base, "e2e_ops_member");
+      const ops = await makeUser(base, "e2e_dash_person");
+      const member = await makeUser(base, "e2e_dash_visitor");
       app.services.rbac.bootstrapPlatformSuperAdmin(ops.accountId,
         { by: "host", reason: "web e2e ops dashboard operator" });
 
@@ -890,8 +907,8 @@ test("real API: ops dashboard gate/readiness/modules + invite list revoke handle
 
       // Invite list shape (SEC-37): identifier invite, then render
       // the owner's real list and revoke by the rendered handle.
-      const owner = await makeUser(base, "e2e_ops_owner");
-      const target = await makeUser(base, "e2e_ops_target");
+      const owner = await makeUser(base, "e2e_dash_lead");
+      const target = await makeUser(base, "e2e_dash_target");
       const repo = app.services.identity.repo;
       const account = await repo.findAccountById(target.accountId);
       account.emailVerified = true;
@@ -903,7 +920,7 @@ test("real API: ops dashboard gate/readiness/modules + invite list revoke handle
       });
       await owner.api.tenantSwitch(tenant.id);
       assert.deepEqual(await owner.api.tenantInviteByIdentifier(tenant.id,
-        { identifier: "e2e_ops_target@example.com", role: "viewer" }),
+        { identifier: "e2e_dash_target@example.com", role: "viewer" }),
         { inviteSent: true });
       const invites = await owner.api.tenantInvites(tenant.id);
       const tenants = await owner.api.tenants();
@@ -912,7 +929,7 @@ test("real API: ops dashboard gate/readiness/modules + invite list revoke handle
         auth: await authOf(owner),
         pageState: { tenants: ready({
           tenants, members, invites, myInvites: [] }) } });
-      assert.ok(html.includes("e2e_ops_target@example.com"),
+      assert.ok(html.includes("e2e_dash_target@example.com"),
         "the address the inviter typed is the row label");
       assert.ok(!html.includes(target.accountId),
         "invitee accountId never in the owner list (SEC-37)");
@@ -955,6 +972,277 @@ test("real API: ops dashboard gate/readiness/modules + invite list revoke handle
           "revoked invite leaves the owner list");
         assert.deepEqual(await target.api.tenantMyInvites(), [],
           "revoked invite leaves my-invites");
+      }
+    });
+  });
+
+test("real API: ops tenant review/suspend/reactivate by id, no platform list",
+  { timeout: 55_000 }, async () => {
+    await withRealApi(async ({ app, base }) => {
+      const ops = await makeUser(base, "e2e_ot_person");
+      const owner = await makeUser(base, "e2e_ot_owner");
+      const tenant = await owner.api.tenantCreate({
+        slug: "e2e-review-school", kind: "school",
+        displayName: "Ops Tenant <b>School</b>", locale: "bn",
+      });
+      assert.equal(tenant.status, "draft");
+      app.services.rbac.bootstrapPlatformSuperAdmin(ops.accountId,
+        { by: "host", reason: "web e2e ops tenants operator" });
+      const opsPermissions = await ops.api.rbacEffective("platform");
+      for (const code of ["platform.tenant.read", "platform.tenant.review",
+          "platform.tenant.suspend"]) {
+        assert.ok(opsPermissions.permissions.includes(code), code);
+      }
+      const ownerPermissions = await owner.api.rbacEffective("platform");
+      assert.ok(!ownerPermissions.permissions.includes("platform.tenant.review"));
+      assert.ok(!ownerPermissions.permissions.includes("platform.tenant.suspend"));
+
+      // No platform-wide list: the operator belongs to no tenant, so
+      // GET /tenants is empty even though owner's tenant exists.
+      assert.deepEqual(await ops.api.tenants(), [],
+        "own-membership list only; no platform tenant list endpoint");
+      assert.equal((await owner.api.tenants()).length, 1);
+      for (const locale of ["bn", "en"]) {
+        const html = renderApp({ hash: "#/ops/tenants", locale,
+          auth: await authOf(ops),
+          opsTenantsState: { status: "ready", permissions: opsPermissions,
+            permissionsError: null, tenants: [], tenantsError: null,
+            busy: null, noticeKey: null, actionError: null,
+            formErrors: {}, values: {}, lastResult: null } });
+        assert.ok(html.includes(t(locale, "opsTenants.noPlatformList")), locale);
+        assert.ok(html.includes(t(locale, "opsTenants.ownNone")), locale);
+        assert.ok(html.includes('data-page-form="ops-tenant-manual"'),
+          "by-id form is the operator's route to this tenant");
+        assert.equal((html.match(/data-action="lang"/g) ?? []).length, 1,
+          "exactly one toggle");
+      }
+      // Owner page: no platform power, no control, no rows claimed.
+      const ownerHtml = renderApp({ hash: "#/ops/tenants", locale: "bn",
+        auth: await authOf(owner),
+        opsTenantsState: { status: "ready", permissions: ownerPermissions,
+          permissionsError: null, tenants: await owner.api.tenants(),
+          tenantsError: null, busy: null, noticeKey: null,
+          actionError: null, formErrors: {}, values: {}, lastResult: null } });
+      assert.ok(ownerHtml.includes(t("bn", "opsTenants.noPermission")));
+      assert.ok(!ownerHtml.includes("e2e-review-school"),
+        "no tenant row without platform permission");
+
+      // Review flow: owner submits; owner cannot approve or suspend.
+      const submitted = await owner.api.tenantSubmitReview(tenant.id);
+      assert.equal(submitted.status, "pending_review");
+      const ownerActivate = await owner.api.tenantActivate(tenant.id)
+        .then(() => null, (err) => err);
+      assert.equal(ownerActivate?.status, 403);
+      assert.equal(ownerActivate?.code, "PERMISSION_DENIED");
+      const ownerSuspend = await owner.api.tenantSuspension(tenant.id, true)
+        .then(() => null, (err) => err);
+      assert.equal(ownerSuspend?.status, 403);
+      assert.equal(ownerSuspend?.code, "PERMISSION_DENIED");
+      assert.equal((await owner.api.tenants())[0].status, "pending_review",
+        "refusals changed nothing");
+
+      // Operator approves by id; the answer is the TenantView.
+      const activated = await ops.api.tenantActivate(tenant.id);
+      assert.equal(activated.id, tenant.id);
+      assert.equal(activated.status, "active");
+      assert.equal((await owner.api.tenants())[0].status, "active",
+        "owner re-reads the platform decision");
+      // Illegal move + unknown id: server refusals verbatim.
+      const again = await ops.api.tenantActivate(tenant.id)
+        .then(() => null, (err) => err);
+      assert.equal(again?.code, "INVALID_TRANSITION",
+        "activating an active tenant is refused");
+      const missing = await ops.api.tenantSuspension("ten-does-not-exist", true)
+        .then(() => null, (err) => err);
+      assert.equal(missing?.code, "TENANT_NOT_FOUND");
+
+      // Suspend: data preserved, owner context refused; reactivate
+      // restores active (the suspendedFrom status).
+      const suspended = await ops.api.tenantSuspension(tenant.id, true);
+      assert.equal(suspended.status, "suspended");
+      const ownerRow = (await owner.api.tenants())[0];
+      assert.equal(ownerRow.status, "suspended");
+      assert.equal(ownerRow.settings.displayName, "Ops Tenant <b>School</b>",
+        "suspension preserved the tenant");
+      const ctx = await owner.api.tenantSwitch(tenant.id)
+        .then(() => null, (err) => err);
+      assert.equal(ctx?.code, "TENANT_SUSPENDED",
+        "suspended tenant cannot be entered");
+      const ownerLift = await owner.api.tenantSuspension(tenant.id, false)
+        .then(() => null, (err) => err);
+      assert.equal(ownerLift?.status, 403, "owner cannot lift own suspension");
+      const reactivated = await ops.api.tenantSuspension(tenant.id, false);
+      assert.equal(reactivated.status, "active",
+        "reactivation restored the pre-suspension status");
+      await owner.api.tenantSwitch(tenant.id);
+
+      // Rendered result is the server's answer, escaped, both locales.
+      for (const locale of ["bn", "en"]) {
+        const html = renderApp({ hash: "#/ops/tenants", locale,
+          auth: await authOf(ops),
+          opsTenantsState: { status: "ready", permissions: opsPermissions,
+            permissionsError: null, tenants: [], tenantsError: null,
+            busy: null, noticeKey: "opsTenants.done.reactivate",
+            actionError: { message: again.messageBn ?? again.message,
+              code: again.code },
+            formErrors: {}, values: { tenantId: tenant.id, action: "reactivate" },
+            lastResult: reactivated } });
+        assert.ok(html.includes(escapeHtml(t(locale, "opsTenants.done.reactivate"))), locale);
+        assert.ok(html.includes("INVALID_TRANSITION"), "refusal code shown");
+        assert.ok(html.includes("Ops Tenant &lt;b&gt;School&lt;/b&gt;"),
+          "server display name escaped");
+        assert.ok(!html.includes("Ops Tenant <b>School</b>"));
+        assert.ok(html.includes(t(locale, "opsTenants.status.active")));
+      }
+    });
+  });
+
+test("real API: POST-only kill-switches gate, unknown miniapps, toggle + re-read, restore",
+  { timeout: 55_000 }, async () => {
+    await withRealApi(async ({ app, base }) => {
+      const member = await makeUser(base, "e2e_po_visitor");
+      const ops = await makeUser(base, "e2e_po_person");
+      app.services.rbac.bootstrapPlatformSuperAdmin(ops.accountId,
+        { by: "host", reason: "web e2e post-only operator" });
+
+      // Member: no platform permission — every state read and
+      // toggle is refused by the server, and the page offers no
+      // state and no control.
+      const memberPermissions = await member.api.rbacEffective("platform");
+      assert.ok(!memberPermissions.permissions.includes("platform.audit.read"));
+      assert.ok(!memberPermissions.permissions
+        .includes("platform.kill_switch.toggle"));
+      for (const systemId of ["search", "reputation", "miniapps"]) {
+        const read = await member.api.postOnlyKillSwitchState(systemId)
+          .then(() => null, (err) => err);
+        assert.equal(read?.status, 403, `${systemId} state read refused`);
+        const toggle = await member.api.togglePostOnlyKillSwitch(systemId,
+          { enabled: false, reason: "e2e member attempt" })
+          .then(() => null, (err) => err);
+        assert.equal(toggle?.status, 403, `${systemId} toggle refused`);
+      }
+      const memberHtml = renderApp({
+        hash: "#/ops/kill-switch-post-only", locale: "bn",
+        auth: await authOf(member),
+        killSwitchPostOnlyState: { status: "ready",
+          permissions: memberPermissions, permissionsError: null,
+          systems: {}, busy: null, noticeKey: null, actionError: null,
+          formErrors: {}, reasons: {} } });
+      assert.ok(memberHtml.includes(escapeHtml(t("bn", "po.noAudit"))));
+      assert.ok(!memberHtml.includes(
+        'data-page-form="kill-switch-post-only-toggle"'),
+        "member offered no control");
+
+      // Operator reads the real state surfaces: search + reputation
+      // direct, miniapps honestly unknown (no platform event yet).
+      const opsPermissions = await ops.api.rbacEffective("platform");
+      assert.ok(opsPermissions.permissions.includes("platform.audit.read"));
+      assert.ok(opsPermissions.permissions
+        .includes("platform.kill_switch.toggle"));
+      const readAll = async () => ({
+        search: await ops.api.postOnlyKillSwitchState("search"),
+        reputation: await ops.api.postOnlyKillSwitchState("reputation"),
+        miniapps: await ops.api.postOnlyKillSwitchState("miniapps"),
+      });
+      const initial = await readAll();
+      assert.equal(initial.search.enabled, true, "search starts enabled");
+      assert.equal(initial.reputation.enabled, true);
+      assert.equal(initial.reputation.killReason, null);
+      assert.equal(initial.miniapps.enabled, null,
+        "no platform audit event: unknown, never assumed enabled");
+      assert.equal(initial.miniapps.lastEvent, null);
+
+      const renderOps = async (states, locale = "en") => renderApp({
+        hash: "#/ops/kill-switch-post-only", locale,
+        auth: await authOf(ops),
+        killSwitchPostOnlyState: { status: "ready",
+          permissions: opsPermissions, permissionsError: null,
+          systems: Object.fromEntries(Object.entries(states)
+            .map(([id, state]) => [id, { state, error: null }])),
+          busy: null, noticeKey: null, actionError: null,
+          formErrors: {}, reasons: {} } });
+      const initialHtml = await renderOps(initial);
+      assert.ok(initialHtml.includes(escapeHtml(t("en", "po.auditUnknown"))),
+        "unknown miniapps named in the render");
+      assert.equal((initialHtml.match(
+        /data-page-form="kill-switch-post-only-toggle"/g) ?? []).length, 4,
+        "search flip + reputation flip + both explicit miniapps sets");
+      assert.equal((initialHtml.match(/name="reason"[^>]*required/g) ?? [])
+        .length, 3,
+        "reputation disable + both miniapps sets demand a reason; search none");
+
+      // Server reason rules, refused by the server itself (raw
+      // request bypasses the client's local guard): reputation
+      // disable and miniapps toggle without a reason change nothing.
+      const repNoReason = await ops.api.request(
+        "POST", "/api/v1/reputation/kill-switch",
+        { body: { enabled: false }, csrf: true })
+        .then(() => null, (err) => err);
+      assert.ok(repNoReason?.status >= 400,
+        "server refuses reason-less reputation disable");
+      const miniNoReason = await ops.api.request(
+        "POST", "/api/v1/miniapps/platform/kill-switch",
+        { body: { killed: true }, csrf: true })
+        .then(() => null, (err) => err);
+      assert.ok(miniNoReason?.status >= 400,
+        "server refuses reason-less miniapps toggle");
+      const afterRefusals = await readAll();
+      assert.equal(afterRefusals.reputation.enabled, true,
+        "refused toggles changed nothing");
+      assert.equal(afterRefusals.miniapps.enabled, null);
+
+      // Search: no reason recorded or sent; re-read proves the flip.
+      await ops.api.togglePostOnlyKillSwitch("search", { enabled: false });
+      assert.equal((await ops.api.postOnlyKillSwitchState("search")).enabled,
+        false, "search disabled, proven by stats re-read");
+      await ops.api.togglePostOnlyKillSwitch("search", { enabled: true });
+      assert.equal((await ops.api.postOnlyKillSwitchState("search")).enabled,
+        true, "search restored");
+
+      // Reputation: disable with a reason; status carries the record.
+      await ops.api.togglePostOnlyKillSwitch("reputation",
+        { enabled: false, reason: "e2e reputation freeze" });
+      const repOff = await ops.api.postOnlyKillSwitchState("reputation");
+      assert.equal(repOff.enabled, false);
+      assert.equal(repOff.killReason.reason, "e2e reputation freeze");
+      assert.equal(repOff.killReason.by, ops.accountId,
+        "actor is the session account");
+      await ops.api.togglePostOnlyKillSwitch("reputation", { enabled: true });
+      const repOn = await ops.api.postOnlyKillSwitchState("reputation");
+      assert.equal(repOn.enabled, true, "reputation restored");
+      assert.equal(repOn.killReason, null);
+
+      // Miniapps: explicit set from unknown, then flip; the audit
+      // log's last platform event is the re-read proof each time.
+      await ops.api.togglePostOnlyKillSwitch("miniapps",
+        { enabled: false, reason: "e2e miniapps freeze" });
+      const miniOff = await ops.api.postOnlyKillSwitchState("miniapps");
+      assert.equal(miniOff.enabled, false,
+        "audit-derived state after platform.killed");
+      assert.equal(miniOff.lastEvent.action, "platform.killed");
+      assert.equal(miniOff.lastEvent.reason, "e2e miniapps freeze");
+      assert.equal(miniOff.lastEvent.actorId, ops.accountId);
+      await ops.api.togglePostOnlyKillSwitch("miniapps",
+        { enabled: true, reason: "e2e miniapps restore" });
+      const miniOn = await ops.api.postOnlyKillSwitchState("miniapps");
+      assert.equal(miniOn.enabled, true,
+        "audit-derived state after platform.revived");
+      assert.equal(miniOn.lastEvent.action, "platform.revived");
+
+      // Final render from real answers: all on, one flip form each,
+      // exactly one language toggle, both locales.
+      const final = await readAll();
+      for (const locale of ["bn", "en"]) {
+        const html = await renderOps(final, locale);
+        assert.equal((html.match(
+          /data-page-form="kill-switch-post-only-toggle"/g) ?? []).length, 3,
+          `${locale}: one flip form per known system`);
+        assert.equal((html.match(/data-action="lang"/g) ?? []).length, 1,
+          `${locale}: exactly one toggle`);
+        assert.ok(html.includes(
+          `${t(locale, "po.loaded")}: 3/3`), `${locale}: counted line`);
+        assert.ok(html.includes("platform.revived"),
+          `${locale}: last event from the real audit log`);
       }
     });
   });

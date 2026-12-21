@@ -28,8 +28,8 @@ const ready = (data, errors = {}, extra = {}) =>
 const render = (name, locale, state, auth = AUTHED) =>
   renderApp({ hash: `#/${name}`, locale, auth, pageState: { [name]: state } });
 
-test("routes: 18 remaining pages, one toggle, nav, every module built except identity", () => {
-  assert.equal(REMAINING_PAGE_NAMES.length, 18);
+test("routes: 19 remaining pages, one toggle, nav, every module built except avatars/platform/design/observability/backup", () => {
+  assert.equal(REMAINING_PAGE_NAMES.length, 19);
   for (const name of REMAINING_PAGE_NAMES) {
     assert.ok(PAGE_NAMES.includes(name), name);
     assert.equal(parseRoute(`#/${name}`).name, name);
@@ -45,10 +45,16 @@ test("routes: 18 remaining pages, one toggle, nav, every module built except ide
     }
   }
   // Identity's built page is security settings (#/settings/security,
-  // Wave 22) alongside the auth/profile screens; every API module now
-  // has a built web page.
-  assert.deepEqual(MODULE_SLUGS.filter((s) => !BUILT_MODULE_PAGES[s]), []);
-  assert.equal(PAGE_NAMES.length, 39); // 38 module pages + security settings
+  // Wave 22) alongside the auth/profile screens. Avatars (steps
+  // 56-60), the steps 141-165 platform/observability/backup and
+  // the steps 166-170 design, steps 211-215 academic and
+  // steps 256-260 communication and steps 276-285 certificate/safety modules
+  // are in the catalog but have no built web page yet —
+  // exactly those gaps, counted honestly (UI-not-built, no fake data).
+  assert.deepEqual(MODULE_SLUGS.filter((s) => !BUILT_MODULE_PAGES[s]),
+    ["academic", "communication", "certificate", "safety", "avatars",
+      "platform", "design", "observability", "backup"]);
+  assert.equal(PAGE_NAMES.length, 40); // 39 module pages + security settings
 });
 
 test("honest states: checking, empty, per-section error, anon gates", () => {
@@ -68,7 +74,8 @@ test("honest states: checking, empty, per-section error, anon gates", () => {
   assert.ok(html.includes('data-action="retry-page" data-page="attendance"'));
   // Signed-out: tenant/personal pages gate; public catalogs still render.
   for (const name of ["attendance", "admission", "language", "ads", "automation",
-    "analytics", "domains", "files", "audit", "sso", "billing", "payments", "rbac"]) {
+    "analytics", "domains", "files", "audit", "sso", "billing", "payments", "rbac",
+    "balance"]) {
     const anon = render(name, "en", ready({}), ANON);
     assert.ok(anon.includes(escapeHtml(t("en", "page.signIn"))), `${name} anon gate`);
     assert.ok(!anon.includes("data-page-form="), `${name} no form signed out`);
@@ -375,4 +382,100 @@ test("browser wiring: wave18 jobs/forms/actions, secret memory-only", () => {
     "secret never stored");
   const pages = readFileSync(new URL("../src/remaining-pages.js", import.meta.url), "utf8");
   assert.ok(!/secretHash|storageKey/.test(pages), "no hash/storage fields rendered");
+});
+
+// Regression (steps 66-90 wiring QA P2-2): the web upload form must
+// carry the mandatory upload context, or the live start route
+// answers 422 UPLOAD_CONTEXT_INVALID.
+test("files-upload form carries context; api forwards it", async () => {
+  const base = { filename: "a.png", contentType: "image/png",
+    sizeBytes: "100", sha256: "a".repeat(64), visibility: "private" };
+  const missing = validateRemainingForm("files-upload", base);
+  assert.ok(missing.errors.context, "context required in form");
+  const bad = validateRemainingForm("files-upload",
+    { ...base, context: "nope" });
+  assert.ok(bad.errors.context, "unknown context refused in form");
+  const good = validateRemainingForm("files-upload",
+    { ...base, context: "attachment" });
+  assert.deepEqual(good.errors, {});
+  assert.equal(good.values.context, "attachment");
+  for (const ctx of ["document", "profile_photo", "course_material",
+    "media"])
+    assert.deepEqual(validateRemainingForm("files-upload",
+      { ...base, context: ctx }).errors, {}, ctx);
+  // Rendered form actually shows the field in both locales.
+  for (const locale of LOCALES) {
+    const html = render("files", locale, ready({}));
+    assert.ok(html.includes('name="context"'), `${locale} context field`);
+    assert.ok(html.includes(t(locale, "f.context")), `${locale} label`);
+  }
+  // The API path sends context in the start payload.
+  const calls = [];
+  const api = createApiClient({ fetchImpl: async (url, opts) => {
+    calls.push({ url, opts });
+    return { ok: true, status: 201,
+      json: async () => ({ data: { upload: {} }, requestId: "r" }) };
+  } });
+  await api.filesInitiateUpload(good.values, "idem-ctx");
+  const sent = JSON.parse(calls.at(-1).opts.body);
+  assert.equal(sent.context, "attachment");
+  assert.match(calls.at(-1).url, /\/api\/v1\/files\/uploads$/);
+});
+
+// Steps 96-100: balance page — total/held/usable/points separate,
+// honest zero on an empty ledger, no figures without a wallet id,
+// API bound to GET /api/v1/balance/wallets/:walletId.
+test("balance: separate rows, empty zero, no-id honest, api path", async () => {
+  const view = {
+    walletId: "w-1", currency: "BDT", status: "active",
+    availableMinor: 700, heldMinor: 300, totalMinor: 1000,
+    usableMinor: 700, points: 42, entryCount: 3, isEmpty: false,
+    presentation: {
+      statusLabel: { bn: "সক্রিয়", en: "Active" }, emptyLabel: null,
+    },
+  };
+  for (const locale of LOCALES) {
+    const html = render("balance", locale, ready({ balance: view }, {}, { walletId: "w-1" }));
+    for (const key of ["balance.total", "balance.held", "balance.usable", "balance.points"])
+      assert.ok(html.includes(t(locale, key)), `${locale} ${key} label`);
+    assert.ok(html.includes("10.00 BDT"), "total separate");
+    assert.ok(html.includes("3.00 BDT"), "held separate");
+    assert.ok(html.includes("7.00 BDT"), "usable separate");
+    assert.ok(html.includes(">42<"), "points separate, not money");
+    assert.ok(!html.includes(t(locale, "balance.empty")), "not empty");
+    assert.ok(html.includes('data-page-form="balance-load"'));
+  }
+  const empty = render("balance", "bn", ready({
+    balance: { ...view, availableMinor: 0, heldMinor: 0, totalMinor: 0,
+      usableMinor: 0, points: 0, entryCount: 0, isEmpty: true,
+      presentation: { statusLabel: { bn: "সক্রিয়", en: "Active" },
+        emptyLabel: { bn: t("bn", "balance.empty"), en: t("en", "balance.empty") } } },
+  }, {}, { walletId: "w-1" }));
+  assert.ok(empty.includes(t("bn", "balance.empty")), "honest zero stated");
+  assert.ok(empty.includes("0.00 BDT"), "server-proved zero shown");
+  // No wallet id / no data: honest message, no invented figures.
+  for (const locale of LOCALES) {
+    const noId = render("balance", locale, ready({}));
+    assert.ok(noId.includes(t(locale, "balance.noWalletId")), `${locale} no-id`);
+    assert.ok(!/\d+\.\d{2} BDT/.test(noId), `${locale} no fake figure`);
+  }
+  const err = render("balance", "en", ready({},
+    { balance: { message: "not found", code: "BALANCE_WALLET_NOT_FOUND" } },
+    { walletId: "w-x" }));
+  assert.ok(err.includes("BALANCE_WALLET_NOT_FOUND"), "server error verbatim");
+  assert.ok(validateRemainingForm("balance-load", { walletId: "w-1" }).errors
+    && !validateRemainingForm("balance-load", { walletId: "w-1" }).errors.walletId);
+  assert.ok(validateRemainingForm("balance-load", {}).errors.walletId);
+  const calls = [];
+  const api = createApiClient({ fetchImpl: async (url, opts) => {
+    calls.push({ url, opts });
+    return { ok: true, status: 200,
+      json: async () => ({ data: view, requestId: "r" }) };
+  } });
+  assert.deepEqual(await api.balanceWallet("w 1/x"), view);
+  assert.equal(calls.at(-1).url, "/api/v1/balance/wallets/w%201%2Fx");
+  assert.equal(calls.at(-1).opts.method, "GET");
+  const main = readFileSync(new URL("../src/main.js", import.meta.url), "utf8");
+  assert.ok(main.includes("api.balanceWallet("), "main binds balance API");
+  assert.ok(main.includes('"balance-load"'), "load form wired");
 });

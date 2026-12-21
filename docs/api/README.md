@@ -51,7 +51,7 @@ envelope; the raw document is this directory's `openapi.json`.
   writes to non-public routes, and the pipeline error responses
   (400/401/403/413/415/429/500 as applicable; `GET /health` is
   rate-limit-exempt and claims no 429).
-- **Real body schemas on core routes (362 operations):** auth
+- **Real body schemas on core routes (528 operations):** auth
   register/login/step-up/MFA (9), tenant create/context (2), wallet
   payout-destinations (5), wallet account/balance/top-up/payout/
   points (10), billing checkout/payment-intent/subscription/
@@ -85,7 +85,26 @@ envelope; the raw document is this directory's `openapi.json`.
   events/report/audit/kill-switch (37), automation catalogue/
   definitions/workflows/runs/quota/templates/webhook/kill-switch
   (22) and analytics ingest/batch/summary/timeseries/funnel/
-  retention/breakdown/export/count/privacy/purge/kill-switch (16)
+  retention/breakdown/export/count/privacy/purge/kill-switch (16),
+  and every files upload/list/quota/scan-state/audit/sweep/link/
+  scan-callback/complete/abort/delete/kill-switch (17), audit
+  entries/head/verify/export/legal-hold/retention/kill-switch
+  (10), domains slug check/suggest/claim/rename/release/ban,
+  custom-domain add/reissue/verify/ssl/routing, reserved,
+  resolve, audit and kill-switch (23), language health/
+  enrollments/vocab/frames/packs/cards/drills/progress/attempts/
+  kill-switch (24), ai status/complete/tutor/usage/budgets/
+  kill-switch (7) and earning listings/coupons/orders/
+  entitlements/balance/ledger/payouts/affiliate/reviews/
+  kill-switch (35), and every remaining tenant route incl.
+  kill-switch/list/platform-list/settings/members/invites/accept/
+  decline/revoke/role/remove/submit-review/activate/suspension/
+  exports/quotas (19 more; tenant 23/23), wallet statement/limits/
+  transfers/escrow create/release/refund/dispute/resolve/freeze/
+  unfreeze (10 more; wallet 25/25), billing prices/webhook/refunds/
+  splits (6 more; billing 12/12), payments providers/summary/list/
+  get/reconcile (5 more; payments 9/9) and every rbac matrix/
+  effective/check/assignments/custom-roles route (10)
   route carry
   request/response schemas read
   out of the handlers/services/validation code
@@ -108,7 +127,14 @@ envelope; the raw document is this directory's `openapi.json`.
   developer listing description stored exactly as sent, search
   limit/offset truncation+clamping and future-publishedAt clamping,
   reputation exact-"true" includeRevoked, invite identifier
-  trim/lowercase/@-stripping)
+  trim/lowercase/@-stripping, tenant suspension only-literal-false
+  reactivates and settings brandColor lowercasing vs exact locale,
+  wallet/billing non-string ids treated as "" and statement/price
+  paging parseInt/clamp with non-numeric limit as an empty page,
+  billing taxInclusive/trialDays non-number defaults and split
+  non-array shares as [], payments empty status/providerId filters
+  as no filter, rbac canDelegate Boolean() and activeOnly exact-
+  "true")
   or answers malformed credentials with the generic `AUTH_INVALID`,
   the schema description says so. Query/header parameters are
   documented only where the handler actually reads them
@@ -129,7 +155,16 @@ envelope; the raw document is this directory's `openapi.json`.
   ads eligible context/limit, campaign events status/limit and
   report from/to, automation runs workflowId/status, template
   install and webhook signature/event-id headers, analytics
-  range/name, bucket, retention and breakdown/export params).
+  range/name, bucket, retention and breakdown/export params,
+  files list status/owner/search/limit/cursor, audit entry
+  filters/limit/cursor/order and verify anchors, domains slug
+  check/suggestions and resolve host, language content/due/
+  progress/attempts filters, earning catalog filters, order
+  role, balance/ledger currency and paging, tenant platform-list
+  status/kind/limit/offset, wallet statement walletId/limit/cursor
+  and limits walletId, billing price paging and webhook signature,
+  payments list status/providerId, rbac scope/tenantId/userId/
+  activeOnly and assignment-revoke reason).
   Paid/escrow honesty is in the schemas: the wired app injects no
   freelance escrow verifier (fund is 503, milestone stays
   pending_funding; approve records ledger instructions, not a
@@ -159,6 +194,42 @@ envelope; the raw document is this directory's `openapi.json`.
   installs stay 402); analytics rejects PII-looking keys/values
   (422, never stripped), rates with a zero denominator are null,
   and privacy operations are never kill-switch gated.
+  Infra/AI/earning honesty likewise: file bytes never pass
+  through the JSON server and no transfer/scanner/delivery port
+  is wired, so complete/scan-callback/link-redeem are honest
+  503s (the link is not consumed, no file is reported clean or
+  bytes-deleted); audit evidence has no HTTP append route, reads
+  and legal-hold setting are never kill-switch gated, and an
+  invalid chain verifies as 200 valid:false with named errors;
+  domains has no DNS resolver or SSL provider, so verify stays
+  pending_dns (200 dns_resolver_not_configured) and SSL pending,
+  and servable needs verified + SSL-active + routing evidence;
+  language ships zero content (admin packs with provenance,
+  published-only for learners, CEFR labelled content mastery);
+  ai has no provider/model catalogue and a zero default budget,
+  so complete/tutor are 503 AI_PROVIDER_NOT_CONFIGURED, never
+  fabricated; earning's payment-confirmed route is not mounted
+  over HTTP (paid orders stay pending_payment until the host
+  confirms a verified webhook in-process), refunds/payout-paid
+  record ledger/provider-reference facts without moving money,
+  and raw account-number payout destinations are rejected.
+  Money/tenant/rbac honesty likewise: no licensed wallet provider,
+  billing gateway or payments provider is wired by default
+  (wallets stay pending_provider and outgoing transfers/escrow are
+  refused, billing webhooks/refunds and payment charges are honest
+  503s, the providers list is empty, summaries count recorded
+  settlements only); billing split reads answer 409 (no 404) and a
+  refund.succeeded webhook takes the success-settle path as
+  implemented; tenant identifier invites stay anonymized in the
+  owner list, platform tenant list includes closed tenants, and
+  the membership kill-switch check in accept/decline/revoke/
+  change-role/remove-member sits inside the not-found/self/
+  non-self branches exactly as implemented; rbac bootstrap and
+  kill-switch toggling are host-only (not routed), tenant system
+  roles are managed through membership (409 over rbac assignment),
+  custom-role grants need tenant membership, checks fail closed
+  (empty effective list) while the module switch is off, and
+  revocation is never kill-switch gated.
 - **Envelope-only bodies everywhere else:** the
   route table carries no body schemas, so none are invented. Those
   operations are marked `x-schema-status: "envelope-only"`; success

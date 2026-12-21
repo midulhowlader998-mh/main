@@ -129,6 +129,13 @@ export function createSessionLifecycle({ refreshSession, verifySession, onAnonym
     handleUnauthorized() {
       return recheck();
     },
+
+    /** Page became visible / regained focus: verify the session is
+     * still alive (same single-flight recheck), but never rotate on
+     * focus — rotation stays once per page life (design §2.2/§2.10). */
+    verifyNow() {
+      return recheck();
+    },
   };
 }
 

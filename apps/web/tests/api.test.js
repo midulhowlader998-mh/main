@@ -33,8 +33,10 @@ test("login: posts credentials to the real endpoint, cookie session, no token ha
   assert.equal(calls[0].url, "/api/v1/auth/login");
   assert.equal(calls[0].opts.method, "POST");
   assert.equal(calls[0].opts.credentials, "include");
+  // No label supplied by the caller: the coarse fallback "Web"
+  // (steps 11-15 §2.3 — main.js passes deviceLabelFromUserAgent).
   assert.deepEqual(JSON.parse(calls[0].opts.body),
-    { email: "a@b.example", password: "correct horse 9", rememberMe: false, deviceLabel: "web" });
+    { email: "a@b.example", password: "correct horse 9", rememberMe: false, deviceLabel: "Web" });
 });
 
 test("register/recovery/reset/me/profile hit the identity contract paths", async () => {
