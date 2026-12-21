@@ -65,7 +65,7 @@ test("invite by email/handle is uniform; invitee lists and accepts own invite", 
   const { port } = await app.start(0);
   const base = `http://127.0.0.1:${port}`;
   try {
-    const owner = await makeUser(base, "owner_h");
+    const owner = await makeUser(base, "lead_h");
     const invitee = await makeUser(base, "rahim_h");
     const stranger = await makeUser(base, "stranger_h");
     // Invitee completes email verification (direct repo flip stands in
@@ -77,6 +77,7 @@ test("invite by email/handle is uniform; invitee lists and accepts own invite", 
 
     const created = await owner.client.post("/api/v1/tenants", {
       slug: "shikhor-academy", kind: "school", displayName: "শিখর একাডেমি",
+      idempotencyKey: "tenant-create-shikhor-academy",
     });
     assert.equal(created.status, 201, JSON.stringify(created.json));
     const tenantId = created.data.id;
@@ -86,7 +87,7 @@ test("invite by email/handle is uniform; invitee lists and accepts own invite", 
     const answers = [];
     for (const identifier of [
       "rahim_h@example.com", "ghost@example.com",
-      "owner_h@example.com", "stranger_h@example.com",
+      "lead_h@example.com", "stranger_h@example.com",
     ]) {
       const res = await owner.client.post(
         `/api/v1/tenants/${tenantId}/members/invite`,

@@ -20,6 +20,7 @@ import { BooksService } from "../../modules/books/index.js";
 import { InMemoryWalletStore } from "../../modules/wallet/index.ts";
 import { InMemoryBillingStore } from "../../modules/billing/index.ts";
 import { PaymentsService } from "../../modules/payments/index.js";
+import { InMemoryBalanceSnapshotStore } from "../../modules/balance/index.ts";
 import {
   createDefaultTermsRegistry, hashTermsContent,
 } from "../terms-registry.js";
@@ -29,13 +30,15 @@ import {
 // earning, files/audit/domains/language and sso/ads/automation/
 // analytics wiring included — every discovered module is wired).
 const WIRED_MODULES = [
-  "admission", "ads", "ai", "analytics", "attendance", "audit",
-  "automation", "billing", "booking", "books", "chat",
-  "community", "courses", "creator", "developer", "domains", "earning",
-  "exam", "fees", "files", "freelance", "identity", "institution",
-  "jobs", "language", "learning", "miniapps",
-  "notifications", "payments", "portfolio", "rbac", "reputation",
-  "search", "shop", "site-builder", "sso", "support", "tenant", "wallet",
+  "academic", "admission", "ads", "ai", "analytics", "attendance", "audit",
+  "automation", "backup", "balance", "billing", "booking", "books",
+  "certificate", "chat", "communication", "community", "courses", "creator", "design", "developer",
+  "domains",
+  "earning", "exam", "fees", "files", "freelance", "identity",
+  "institution", "jobs", "language", "learning", "miniapps",
+  "notifications", "observability", "payments", "platform",
+  "portfolio", "rbac", "reputation", "safety", "search", "shop", "site-builder",
+  "sso", "support", "tenant", "wallet",
 ];
 
 async function withWired(options, fn) {
@@ -111,6 +114,7 @@ async function makeUser(base, handle) {
 async function makeTenant(client, slug) {
   const created = await client.post("/api/v1/tenants", {
     slug, kind: "school", displayName: slug,
+    idempotencyKey: `tenant-create-${slug}`,
   });
   assert.equal(created.status, 201, JSON.stringify(created.json));
   return created.data;
@@ -151,8 +155,16 @@ test("register -> login -> session: cookie flags, me/profile, honest failures", 
     assert.equal(me.data.tenantId, null, "fresh login has no tenant context");
     assert.equal(me.data.authMethod, "cookie");
     const profile = await client.get("/api/v1/identity/profile");
-    assert.equal(profile.data.email, "alice_a@example.com");
-    assert.equal(profile.data.emailVerified, false, "no mailer: honestly unverified");
+    // Steps 51-55 owner view: handle/displayName/visibility/version,
+    // and no email/phone/dateOfBirth (identity layer owns those).
+    assert.equal(profile.data.handle, "alice_a");
+    assert.equal(profile.data.displayName, "alice_a");
+    assert.equal(profile.data.canEdit, true);
+    assert.equal(profile.data.version, 1);
+    assert.ok(!("email" in profile.data), "profile view carries no email");
+    assert.ok(!("emailVerified" in profile.data));
+    assert.equal(login.data.emailVerified, false,
+      "no mailer: honestly unverified");
 
     const dupe = await anon.post("/api/v1/identity/accounts", {
       email: "alice_a@example.com", handle: "alice_b", displayName: "B",
@@ -180,11 +192,18 @@ test("register -> login -> session: cookie flags, me/profile, honest failures", 
 test("logout revokes the session server-side; CSRF guards cookie writes", async () => {
   await withWired({}, async (_app, base) => {
     const { client } = await makeUser(base, "bob_b");
+    // Steps 51-55 PATCH contract: expectedVersion is required.
+    const own = await client.get("/api/v1/identity/profile");
+    assert.equal(own.status, 200);
+    const patchBody = { displayName: "Bob", expectedVersion: own.data.version };
     const noCsrf = await client.patch("/api/v1/identity/profile",
-      { displayName: "Bob" }, { csrf: false });
+      patchBody, { csrf: false });
     assert.equal(noCsrf.status, 403);
     assert.equal(noCsrf.error.code, "CSRF_FORBIDDEN");
-    assert.equal((await client.patch("/api/v1/identity/profile", { displayName: "Bob" })).status, 200);
+    const patched = await client.patch("/api/v1/identity/profile", patchBody);
+    assert.equal(patched.status, 200, JSON.stringify(patched.json));
+    assert.equal(patched.data.displayName, "Bob");
+    assert.equal(patched.data.version, own.data.version + 1);
 
     const cookieBefore = [...client.cookies].map(([k, v]) => `${k}=${v}`).join("; ");
     assert.equal((await client.post("/api/v1/auth/logout", {}, { csrf: false })).status, 403);
@@ -253,8 +272,8 @@ test("tenant create binds context and mirrors owner into RBAC", async () => {
 
 test("viewer: context required, dotted gates deny, role change syncs both ways", async () => {
   await withWired({}, async (_app, base) => {
-    const owner = await makeUser(base, "owner_o");
-    const viewer = await makeUser(base, "viewer_v");
+    const owner = await makeUser(base, "lead_o");
+    const viewer = await makeUser(base, "watcher_v");
     const tenant = await makeTenant(owner.client, "owner-school");
 
     // No context + no membership: gate denies before anything leaks.
@@ -352,8 +371,8 @@ test("viewer: context required, dotted gates deny, role change syncs both ways",
 
 test("member removal unbinds context and revokes RBAC; self-leave works", async () => {
   await withWired({}, async (_app, base) => {
-    const owner = await makeUser(base, "owner_r");
-    const member = await makeUser(base, "member_m");
+    const owner = await makeUser(base, "lead_r");
+    const member = await makeUser(base, "person_m");
     const tenant = await makeTenant(owner.client, "remove-school");
     await addMember(owner.client, member, tenant.id, "member");
     await member.client.post("/api/v1/tenants/context", { tenantId: tenant.id });
@@ -381,8 +400,8 @@ test("member removal unbinds context and revokes RBAC; self-leave works", async 
 
 test("rbac routes: system roles via membership only, custom roles end to end", async () => {
   await withWired({}, async (_app, base) => {
-    const owner = await makeUser(base, "owner_c");
-    const member = await makeUser(base, "member_c");
+    const owner = await makeUser(base, "lead_c");
+    const member = await makeUser(base, "person_c");
     const outsider = await makeUser(base, "outsider_x");
     const tenant = await makeTenant(owner.client, "custom-school");
     await addMember(owner.client, member, tenant.id, "member");
@@ -441,7 +460,7 @@ test("rbac routes: system roles via membership only, custom roles end to end", a
 
 test("context is per-session: owner of B bound to A is gated as A until switching", async () => {
   await withWired({}, async (_app, base) => {
-    const ownerA = await makeUser(base, "owner_a");
+    const ownerA = await makeUser(base, "lead_a");
     const user = await makeUser(base, "dual_d");
     const tenantA = await makeTenant(ownerA.client, "alpha-school");
     const tenantB = await makeTenant(user.client, "beta-school");
@@ -458,8 +477,8 @@ test("context is per-session: owner of B bound to A is gated as A until switchin
 
 test("platform review/suspension: owner cannot, platform can; suspension unbinds", async () => {
   await withWired({}, async (app, base) => {
-    const owner = await makeUser(base, "owner_s");
-    const ops = await makeUser(base, "ops_s");
+    const owner = await makeUser(base, "lead_s");
+    const ops = await makeUser(base, "person_s");
     const tenant = await makeTenant(owner.client, "suspend-school");
     // Review approval is a platform decision (SEC-11): the owner can
     // submit, but platform.tenant.review is not theirs to hold.
@@ -503,7 +522,7 @@ test("platform review/suspension: owner cannot, platform can; suspension unbinds
 
 test("platform scope stays separate; host bootstrap enables platform assignment", async () => {
   await withWired({}, async (app, base) => {
-    const root = await makeUser(base, "platform_p");
+    const root = await makeUser(base, "person_p");
     const staff = await makeUser(base, "helper_h");
     const tenant = await makeTenant(root.client, "platform-school");
     // Tenant owner alone cannot grant platform roles.
@@ -513,7 +532,7 @@ test("platform scope stays separate; host bootstrap enables platform assignment"
     app.services.rbac.bootstrapPlatformSuperAdmin(root.accountId,
       { by: "host", reason: "first platform operator" });
     const effective = await root.client.get("/api/v1/rbac/me/effective?scope=platform");
-    assert.equal(effective.data.permissions.length, 25);
+    assert.equal(effective.data.permissions.length, 27);
     assert.ok(effective.data.permissions.includes("platform.tenant.review"));
     const granted = await root.client.post("/api/v1/rbac/assignments",
       { userId: staff.accountId, roleCode: "platform_ops", reason: "staff" });
@@ -582,8 +601,16 @@ test("persistent declaration requires injected stores; with them readiness can g
       persistent: true,
       identityDeps: {
         repo: new InMemoryIdentityRepository(), termsRegistry,
+        // Steps 21-25: persistent mode requires an injected
+        // recovery store (repository mode keeps history/audit in
+        // process and must not be declared durable).
+        passwordRecovery: { store: svc.recoveryStore },
       },
-      tenantDeps: { repo: new InMemoryTenantRepository() },
+      tenantDeps: {
+        repo: new InMemoryTenantRepository(),
+        // Steps 36-40: same for the tenant-creation store.
+        creation: { store: svc.tenantCreationStore },
+      },
       rbacDeps: { store: new RbacStore() },
       learningDeps: { service: new LearningService() },
       coursesDeps: { service: new CoursesService() },
@@ -621,6 +648,13 @@ test("persistent declaration requires injected stores; with them readiness can g
       adsDeps: { service: svc.ads },
       automationDeps: { service: svc.automation },
       analyticsDeps: { service: svc.analytics },
+      // Steps 91-115: balance snapshot store + plan/invoice/adapter
+      // services must be injected too — in-memory defaults must
+      // never be declared durable.
+      balanceDeps: { snapshots: new InMemoryBalanceSnapshotStore() },
+      billingPlanDeps: { service: svc.billingPlans },
+      invoiceDeps: { service: svc.invoices106.service },
+      paymentAdapterDeps: { service: svc.paymentAdapter },
     }, async (_app, base) => {
       const ready = await fetch(`${base}/health/ready`);
       assert.equal(ready.status, 200);
@@ -636,7 +670,9 @@ test("entry point: `node server.js` boots the wired app (no import-cycle deadloc
   const { fileURLToPath } = await import("node:url");
   const entry = fileURLToPath(new URL("../server.js", import.meta.url));
   const child = spawn(process.execPath, [entry], {
-    env: { ...process.env, PORT: "0", SESSION_COOKIE_SECURE: "false" },
+    env: { ...process.env, PORT: "0", SESSION_COOKIE_SECURE: "false",
+      // Subdomain layer (steps 41-45) needs a two-label root domain.
+      TENANT_ROOT_DOMAIN: "example.com" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   try {

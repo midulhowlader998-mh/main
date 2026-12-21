@@ -88,13 +88,19 @@ test("invite notifies invitee in-app once; duplicate does not re-notify", async 
 
     const created = await owner.client.post("/api/v1/tenants", {
       slug: "shikhor-academy", kind: "school", displayName: "শিখর একাডেমি",
+      idempotencyKey: "tenant-create-shikhor-academy",
     });
     assert.equal(created.status, 201, JSON.stringify(created.json));
     const tenantId = created.data.id;
 
     // No invite yet: invitee inbox (no tenant context) is empty,
     // not a 403 — the own-invite exception needs no membership.
-    assert.deepEqual(await inboxOf(invitee), { items: [], unreadCount: 0 });
+    const emptyInbox = await inboxOf(invitee);
+    assert.deepEqual(emptyInbox.items, []);
+    assert.equal(emptyInbox.unreadCount, 0);
+    assert.equal(emptyInbox.total, 0);
+    assert.equal(emptyInbox.nextCursor, null);
+    assert.equal(emptyInbox.push.status, "no_provider");
 
     // 1) Invite by account id -> exactly one in-app notification.
     const invited = await owner.client.post(
@@ -119,8 +125,14 @@ test("invite notifies invitee in-app once; duplicate does not re-notify", async 
 
     // Nobody else sees it: stranger (no context) and the owner
     // (bound to the inviting tenant) both get an empty inbox.
-    assert.deepEqual(await inboxOf(stranger), { items: [], unreadCount: 0 });
-    assert.deepEqual(await inboxOf(owner), { items: [], unreadCount: 0 });
+    const strangerInbox = await inboxOf(stranger);
+    assert.deepEqual(strangerInbox.items, []);
+    assert.equal(strangerInbox.unreadCount, 0);
+    assert.equal(strangerInbox.total, 0);
+    const ownerInbox = await inboxOf(owner);
+    assert.deepEqual(ownerInbox.items, []);
+    assert.equal(ownerInbox.unreadCount, 0);
+    assert.equal(ownerInbox.total, 0);
     // Stranger cannot mark the invitee's notification read.
     assert.equal((await stranger.client.post(
       `/api/v1/notifications/inbox/${firstNotificationId}/read`, {})).status, 404);
@@ -205,6 +217,7 @@ test("invite to a nonexistent identifier notifies nobody", async () => {
     const owner = await makeUser(base, "inv2_owner");
     const created = await owner.client.post("/api/v1/tenants", {
       slug: "ghost-school", kind: "school", displayName: "Ghost School",
+      idempotencyKey: "tenant-create-ghost-school",
       locale: "en",
     });
     assert.equal(created.status, 201, JSON.stringify(created.json));
@@ -214,7 +227,10 @@ test("invite to a nonexistent identifier notifies nobody", async () => {
     assert.equal(res.status, 202);
     assert.deepEqual(res.data, { inviteSent: true });
     assert.equal(app.services.notifications.stats().notifications, 0);
-    assert.deepEqual(await inboxOf(owner), { items: [], unreadCount: 0 });
+    const ownerInbox2 = await inboxOf(owner);
+    assert.deepEqual(ownerInbox2.items, []);
+    assert.equal(ownerInbox2.unreadCount, 0);
+    assert.equal(ownerInbox2.total, 0);
   } finally {
     await app.close();
   }

@@ -88,8 +88,8 @@ test("terms admin HTTP: gate, placeholder immutable, mismatch refuses, publish f
   const base = `http://127.0.0.1:${port}`;
   try {
     const member = await makeUser(base, "ta_member");
-    const staff = await makeUser(base, "ta_staff");
-    const ops = await makeUser(base, "ta_ops");
+    const staff = await makeUser(base, "ta_lead");
+    const ops = await makeUser(base, "ta_person");
     app.services.rbac.bootstrapPlatformSuperAdmin(ops.accountId,
       { by: "host", reason: "terms admin test operator" });
     app.services.rbac.assignRole(ops.accountId, {
@@ -247,7 +247,7 @@ test("terms admin write-back failure rolls the registry back (no fake publish)",
   const { port } = await app.start(0);
   const base = `http://127.0.0.1:${port}`;
   try {
-    const ops = await makeUser(base, "ta_rb_ops");
+    const ops = await makeUser(base, "ta_rb_person");
     app.services.rbac.bootstrapPlatformSuperAdmin(ops.accountId,
       { by: "host", reason: "terms rollback test operator" });
     const refused = await ops.client.post(VERSIONS, {
