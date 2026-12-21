@@ -201,3 +201,20 @@ test("migration 0003 persists chapter seq", () => {
   assert.match(up, /ADD COLUMN seq BIGINT/);
   assert.match(down, /DROP COLUMN seq/);
 });
+
+test("migration 0004 makes user-scoped tables deny-all for main_app", () => {
+  const up = readFileSync(new URL(
+    "../migrations/0004_user_tables_deny_all.sql", import.meta.url), "utf8");
+  const down = readFileSync(new URL(
+    "../migrations/0004_user_tables_deny_all.down.sql", import.meta.url),
+    "utf8");
+  for (const table of ["book_entitlements", "book_progress",
+      "book_bookmarks", "book_library_saves"]) {
+    assert.match(up, new RegExp(
+      `ALTER TABLE ${table} FORCE ROW LEVEL SECURITY`));
+    assert.match(down, new RegExp(
+      `ALTER TABLE ${table} DISABLE ROW LEVEL SECURITY`));
+  }
+  // Deny-all means no policy is created for these tables.
+  assert.doesNotMatch(up, /CREATE POLICY/);
+});

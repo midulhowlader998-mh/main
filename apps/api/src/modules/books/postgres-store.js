@@ -8,8 +8,10 @@ import { BooksService } from "./service.js";
  *   import { createPostgresAdapter } from ".../packages/db/src/index.js";
  *   const pg = new PostgresBooksStore(createPostgresAdapter({ env }));
  *   const service = await pg.hydrate({ serviceOptions }); // BooksService
- * Requires migrations 0001 + 0002 + 0003 applied (0003 persists the
- * chapter insertion seq so reading order round-trips exactly).
+ * Requires migrations 0001 + 0002 + 0003 + 0004 applied (0003
+ * persists the chapter insertion seq so reading order round-trips
+ * exactly; 0004 makes the user-scoped tables deny-all for
+ * main_app).
  *
  * Honest scope: BooksService is synchronous over private in-memory
  * Maps, so this adapter is the durable layer beside it, NOT a drop-in
@@ -32,9 +34,16 @@ import { BooksService } from "./service.js";
  * service role -- under the app role hydrate would see only
  * published-public + own-tenant books and must not be used to build
  * the catalogue. Entitlements/progress/bookmarks/saves are
- * user-scoped with no tenant policy by design (0002); every
- * statement filters user_id explicitly. tenant/owner/user ids are
- * UUID columns, so they must be UUIDs in production.
+ * user-scoped with no tenant policy by design (0002) and deny-all
+ * for main_app since 0004; every statement filters user_id
+ * explicitly and runs plain, so with the tenant module adapter
+ * (Wave 30 app-path routing) they stay on main_service while
+ * tenant book/chapter writes run under main_app + app.tenant_id.
+ * A tenant book id claimed by another tenant fails closed (RLS /
+ * unique refusal on the global id), never a takeover; tenantId is
+ * immutable in the service, so there is no public<->tenant
+ * boundary transition to route. tenant/owner/user ids are UUID
+ * columns, so they must be UUIDs in production.
  *
  * Money/percent: price_minor and reading_seconds are BIGINT (pg
  * returns strings), percents NUMERIC; converted with checks.
