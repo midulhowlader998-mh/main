@@ -15,6 +15,27 @@ admission, analytics, attendance, automation, domains — are
 now routed, 14/39, with fake-pool tests and a pg-proof denial
 step; live PostgreSQL proof is still pending. Miniapps/search
 remain unrouted. See `docs/db/APP-PATH-MODULES.md`.)
+(Wave 29 update: miniapps/search are now routed too, 16/39 —
+miniapps audit split by tenant_id, search app-path only for
+published tenant-visibility documents. The two category-C
+stores were split on the same surface: payments is now
+category B (shape-ready, money-sequenced) and rbac category A
+(shape-ready, routing flip after the live pg-proof store-split
+step); neither is routed yet, so their withTenant writes still
+run under main_service + app.tenant_id. Counted categories
+below are therefore A8 + B3 + C0 + D15 = 26. Live PostgreSQL
+proof is still pending.)
+(Wave 30 update: the two category-B modules whose tenant
+writes move no gateway money — books and fees — are now routed
+too, 18/39. Books routes tenant book/chapters only (public
+catalogue, entitlements/progress/bookmarks/saves and kill
+switch stay service; migration 0004 makes the user-scoped
+tables deny-all for main_app). Fees routes plans/invoices/
+collections/idempotency/tenant audit (kill-switch history
+deny-all service). Payments (B) and rbac (A) remain unrouted
+behind the live pg-proof gate; categories below are unchanged
+A8 + B3 + C0 + D15 = 26. Live PostgreSQL proof is still
+pending.)
 
 Method: for each module, every write method of its
 `postgres-store` was classified by (1) the adapter surface it runs
@@ -32,22 +53,25 @@ in every category — that is the adapter's platform surface, not a
 blocker. Kill-switch writes are plain-query platform writes in
 every module that has one and likewise stay on the service path.
 
-## Categories (counted: 7 + 2 + 2 + 15 = 26)
+## Categories (counted: 8 + 3 + 0 + 15 = 26, Wave 29)
 
-- **A — app-path write-ready (7):** tenant writes already run
+- **A — app-path write-ready (8):** tenant writes already run
   through `withTenant` with FORCE RLS tenant policies on the
   written tables; platform writes (kill switch, tenantless rows,
   hydrate) already run on plain query/transaction. Routing needs
   only the Wave 24/25 treatment: add to
   `POSTGRES_APP_PATH_MODULES`, fake-pool statement tests, pg-proof
   rows. No store refactor.
-- **B — shape-ready, money-sequenced (2):** same split as A, but
+- **B — shape-ready, money-sequenced (3):** same split as A, but
   the writes move money/entitlements, so they wait behind live
   app-path proof like billing/wallet.
-- **C — tenant rows exist, store writes are not split (2):** RLS
+- **C — tenant rows exist, store writes are not split (0):** RLS
   policies exist, but the store writes on plain query/transaction;
   needs a store refactor (tenant writes to `withTenant`, platform
-  rows staying plain) before routing.
+  rows staying plain) before routing. Wave 29 split the last two
+  (payments, rbac), so this category is empty — kept so the
+  counted table still sums to 26 and a future unsplit store has
+  somewhere honest to land.
 - **D — no tenant dimension (15):** tables carry no `tenant_id`
   and no RLS; rows are platform/marketplace/owner-scoped by
   design. There is no tenant write to route; the service path is
@@ -65,22 +89,22 @@ every module that has one and likewise stay on the service path.
 | attendance | A | routines, slots, members, leave, sessions, records, tenant audit (`#scope(scopeId)`) | kill-switch history, tenantless audit, hydrate | route + tests |
 | automation | A | workflows, templates (author tenant), installs, runs/steps, quota, tenant audit (`#tenant(tenantId)`) | kill switch, tenantless audit, hydrate | route + tests |
 | booking | D | none — host/client-scoped, no tenant_id/RLS | offerings, availability, blackouts, slots, bookings, audit, kill switch, hydrate | none; service path correct |
-| books | B | tenant books + chapters (`#scopedBook(tenantId)`) | public catalogue (tenant_id NULL), entitlements/progress/bookmarks/saves (user-scoped, no tenant policy), kill switch, hydrate | money/entitlement sequencing |
+| books | B | tenant books + chapters (`#scopedBook(tenantId)`) | public catalogue (tenant_id NULL), entitlements/progress/bookmarks/saves (user-scoped, deny-all for main_app since 0004), kill switch, hydrate | routed Wave 30 |
 | community | D | none — platform groups, no tenant_id/RLS | groups, memberships, invites, reactions, votes, reports, blocks, suspensions, snapshots, kill switch, hydrate | none; service path correct |
 | courses | D | none — platform catalogue, no tenant_id/RLS | courses, lessons, prerequisites, enrolments, progress, certificates, audit, kill switch, hydrate | none; service path correct |
 | creator | D | none — owner/profile-scoped, no tenant_id/RLS | follows, earnings, payouts, allocations, debits, audit, kill switch, hydrate | none; service path correct |
 | developer | D | none — platform marketplace registry, no tenant_id/RLS | developers, listings, versions, publications, api keys, kill switch, hydrate | none; service path correct |
 | domains | A | slug claims, custom domains, tenant audit (`#scoped(tenantId)`) | tenantless slug tombstones, reserved names, kill switch, hydrate | route + tests |
 | earning | D | none — marketplace orders, no tenant_id/RLS | orders, ledger entries, refunds, kill switch, hydrate | none; service path correct (money, but no tenant dimension) |
-| fees | B | plans, invoices, collections, idempotency claims, audit (`#tenant(tenantId)`) | kill-switch history, hydrate | money sequencing |
+| fees | B | plans, invoices, collections, idempotency claims, audit (`#tenant(tenantId)`) | kill-switch history, hydrate | routed Wave 30 |
 | freelance | D | none — party-scoped marketplace, no tenant_id/RLS | gigs, proposals, contracts, milestones, disputes, evidence, ledger, audit, kill switch, hydrate | none; service path correct |
 | jobs | D | none — employer/applicant-scoped, no tenant_id/RLS | employers, employer members, jobs, applications, notes, saved, reports, audit, kill switch, hydrate | none; service path correct |
-| miniapps | A | installs + consent (`saveInstall` withTenant) | app/version registry, platform kill switch, audit append, hydrate | route + tests |
-| payments | C | none yet — payments/refunds/settlements carry tenant_id under FORCE RLS (0003) but the store writes plain | providers, webhook events (deny-all), audit, kill switch, NULL-tenant platform charges, hydrate | store refactor + money sequencing |
+| miniapps | A | installs + consent (`saveInstall` withTenant), tenant audit entries | app/version registry, platform kill switch, tenantless audit, hydrate | routed Wave 29 |
+| payments | B | tenant payments/refunds + settlement (tenant derived from payment) via withTenant (Wave 29 split) | providers, webhook events (deny-all), audit, kill switch, NULL-tenant platform charges, hydrate | money sequencing + live proof; not routed yet |
 | portfolio | D | none — owner-scoped, no tenant_id/RLS | portfolios, projects, cv entries, skills, reports, idempotency, audit, kill switch, hydrate | none; service path correct |
-| rbac | C | none yet — assignments/custom roles carry tenant_id under FORCE RLS (0003) but the store writes plain | platform assignments/roles (tenant_id NULL), audit, hydrate | store refactor |
+| rbac | A | tenant assignments, custom roles, tenant audit via withTenant (Wave 29 split) | platform assignments/audit (tenant_id NULL), hydrate/list/count | routing flip after live pg-proof store-split step; not routed yet |
 | reputation | D | none — portable across tenants by design, no tenant_id/RLS | events, disputes, badges, privacy, module state, hydrate | none; service path correct |
-| search | A | tenant documents + postings (`#scoped(tenantId)`) | tenantless (public/private/shared) documents, owner purge, kill switch, hydrate | route + tests |
+| search | A | published tenant-visibility documents + postings (steady state) via withTenant | tenantless/public/private/shared/draft documents, boundary transitions, owner purge, kill switch, hydrate | routed Wave 29 |
 | shop | D | none — owner/buyer-scoped marketplace, no tenant_id/RLS | shops, products, orders, entitlements, refunds, ledger, audit, kill switch, hydrate | none; service path correct |
 | site-builder | D | none — site is the isolation unit, no tenant_id/RLS | sites, site members, entries, terms, revisions, audit, kill switch, hydrate | none; service path correct |
 | sso | D | none — client/user-scoped IdP, no tenant_id/RLS | clients, authorization codes, tokens, consents, audit, kill switch, hydrate | none; service path correct |
