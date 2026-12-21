@@ -1,0 +1,10 @@
+BEGIN;
+DROP TABLE IF EXISTS learning_streak_idempotency;
+DROP TABLE IF EXISTS learning_streak_pauses;
+DROP TABLE IF EXISTS learning_streak_settings;
+DROP TABLE IF EXISTS learning_streak_audit;
+DROP TABLE IF EXISTS learning_streak_freezes;
+DROP TABLE IF EXISTS learning_streak_snapshots;
+DROP TABLE IF EXISTS learning_streak_activity_days;
+DROP TABLE IF EXISTS learning_streak_activity_events;
+COMMIT;

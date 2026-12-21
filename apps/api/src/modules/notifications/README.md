@@ -128,3 +128,39 @@ the durable layer beside the synchronous service, not yet wired into
 the live path (host/coordinator work), and is tested against a
 recording fake pool (`tests/postgres-store.test.js`, 8 tests), NOT a
 live PostgreSQL.
+
+## Inbox steps 71-75 (notifications topic)
+
+- Category is fixed by the template; a caller relabelling a
+  learning/marketing message `security` to bypass opt-out/quiet
+  hours is a loud `INVALID_REQUEST`. Preferences are re-checked
+  at dispatch, so opting out while queued stops delivery
+  (security still bypasses opt-out, never the kill-switch).
+- One sorted source feeds list, page and unread count:
+  `listInboxPage`/`listOwnInboxPage` return
+  `{ items, total, unreadCount, nextCursor }` (limit 1-100,
+  opaque cursor, tampered/foreign cursor = `INVALID_CURSOR`);
+  `markAllRead`/`markAllOwnRead` are idempotent (double tap
+  marks 0). Preference scope is JSON `[tenantId, userId]`, never
+  a separator-joined string another id can forge.
+- Optional `action: { type, id?, path }` — internal absolute
+  path only (no scheme/`//host`/backslash). `openOwnNotification`
+  marks read and, when the host's `targetExists` says the
+  subject is gone, returns `action: null, targetMissing: true`
+  for the honest BN/EN "no longer exists" screen state
+  (`presentation.js`: labels, badge 0-hidden/`99+`, empty state,
+  escaped subject/body HTML, honest push `no_provider` wording).
+- Input bounds (`validation.js`): flat scalar vars (<=20,
+  <=2000 chars), ids/keys bounded strings, priority [-100,100],
+  schedule <=366 days, destinations bounded. Views leaving the
+  service redact secret vars (OTP/reset link) and mask
+  email/phone/push-token destinations; stored records unchanged.
+- `routes.js` is the module-owned route table (inbox page,
+  read-all, open, preferences, in_app-only enqueue with
+  session-forced sender; `tenant_invite` system-only), NOT yet
+  mounted by shared wiring — coordinator ports/mounts it and
+  updates OpenAPI. Migration `0006` adds the action column +
+  path/priority/vars checks + unread index (0005 is the mail
+  topic's). Push/SMS still have no provider: `no_provider`,
+  never fake sent/delivered. Tests:
+  `tests/steps-0071-0075.test.js` (18).

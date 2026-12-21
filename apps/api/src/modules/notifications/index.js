@@ -6,5 +6,8 @@ export * from "./mail-config.js";
 export * from "./mail-transports.js";
 export * from "./retry.js";
 export * from "./store.js";
+export * from "./validation.js";
+export * from "./presentation.js";
+export * from "./routes.js";
 export * from "./service.js";
 export * from "./postgres-store.js";

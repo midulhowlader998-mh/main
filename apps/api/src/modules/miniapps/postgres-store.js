@@ -22,7 +22,15 @@ import { InstallService } from "./installs.js";
  *
  * Isolation: installs/consent/audit are FORCE RLS by tenant_id
  * (0002, text tenant ids); install writes run through
- * db.withTenant(tenantId). Apps/versions/platform kill-switch are
+ * db.withTenant(tenantId) -- the consent-history append inside
+ * saveInstall is the install audit trail, and it rides the same
+ * tenant transaction. Registry audit entries carry no tenant
+ * (publisher/platform events), so insertAudit writes them with
+ * tenant_id NULL on the plain connection; an entry that does
+ * carry a tenantId is written through db.withTenant(tenantId)
+ * with tenant_id set, per the 0002 adapter contract -- the
+ * split createTenantModuleAdapter routes on (Wave 29).
+ * Apps/versions/platform kill-switch are
  * platform catalogue with tenant SELECT policies only, so their
  * writes and the whole-store hydrate run on the plain connection,
  * which must be the BYPASSRLS service role. publishedHistory has no
@@ -262,14 +270,29 @@ export class PostgresMiniAppsStore {
     });
   }
 
-  /** Append one registry audit entry ({ at, actorId, action, slug, ...detail }). */
+  /**
+   * Append one registry audit entry
+   * ({ at, actorId, action, slug, tenantId?, ...detail }).
+   * Tenantless (publisher/platform) entries write tenant_id NULL
+   * on the plain connection; a tenant entry runs through
+   * db.withTenant(tenantId) so the audit row lands inside that
+   * tenant's RLS boundary (0002 contract), never as a NULL row
+   * the app role cannot see and the service role must not fake.
+   */
   async insertAudit(entry) {
     return this.#guard(async () => {
-      const { at, actorId, action, slug, ...detail } = entry;
-      await this.db.query(
-        "INSERT INTO miniapps_audit_log (actor_id, action, slug, detail, created_at) " +
-          `VALUES (${placeholders(5)})`,
-        [actorId, action, slug ?? null, JSON.stringify(detail), at]);
+      const { at, actorId, action, slug, tenantId, ...detail } = entry;
+      const run = (q) => q.query(
+        "INSERT INTO miniapps_audit_log " +
+          "(actor_id, action, slug, tenant_id, detail, created_at) " +
+          `VALUES (${placeholders(6)})`,
+        [actorId, action, slug ?? null, tenantId ?? null,
+          JSON.stringify(detail), at]);
+      if (tenantId && typeof this.db.withTenant === "function") {
+        await this.db.withTenant(tenantId, run);
+      } else {
+        await run(this.db);
+      }
     });
   }
 
@@ -325,7 +348,7 @@ export class PostgresMiniAppsStore {
       const versions = await this.db.query(
         `SELECT ${VERSION_COLS} FROM miniapps_versions ORDER BY slug, created_at, version`);
       const audit = await this.db.query(
-        "SELECT actor_id, action, slug, detail, created_at " +
+        "SELECT actor_id, action, slug, tenant_id, detail, created_at " +
           "FROM miniapps_audit_log ORDER BY id");
       const platform = await this.db.query(
         "SELECT killed, actor_id, reason, changed_at " +
@@ -337,7 +360,11 @@ export class PostgresMiniAppsStore {
           "sensitive_scopes, consented_at FROM miniapps_consent_history ORDER BY id");
       const auditEntries = audit.rows.map((r) => ({
         at: iso(r.created_at), actorId: r.actor_id, action: r.action,
-        slug: r.slug ?? null, ...structuredClone(r.detail ?? {}),
+        slug: r.slug ?? null,
+        // Tenant audit rows keep their tenant; platform rows stay
+        // tenantless in shape, exactly as the registry emits them.
+        ...(r.tenant_id ? { tenantId: r.tenant_id } : {}),
+        ...structuredClone(r.detail ?? {}),
       }));
       const consentFor = (install) => consent.rows
         .filter((c) => c.tenant_id === install.tenant_id &&

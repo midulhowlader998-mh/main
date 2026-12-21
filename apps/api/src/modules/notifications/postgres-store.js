@@ -11,7 +11,8 @@ import { MemoryStore } from "./store.js";
  *   const store = await pg.hydrate(tenantId);   // MemoryStore
  *   const service = new NotificationService({ store, providers });
  *   service.killSwitch = await pg.loadKillSwitch();
- * Requires migrations 0001 + 0002 + 0003 + 0004 applied (0003 is
+ * Requires migrations 0001-0006 applied (0006: action target +
+ * bounded priority/vars + unread index; 0003 is
  * the SEC-17 sender-scoped idempotency index; 0004 lets a requeued
  * delivery log attempt 1 again).
  *
@@ -56,7 +57,7 @@ import { MemoryStore } from "./store.js";
 
 const NOTIFICATION_COLS =
   "id, tenant_id, user_id, sender_id, template_id, category, locale, " +
-  "vars, rendered, priority, idempotency_key, payload_hash, dedupe_key, created_at";
+  "vars, rendered, priority, idempotency_key, payload_hash, dedupe_key, created_at, action";
 const DELIVERY_COLS =
   "id, notification_id, tenant_id, user_id, channel, status, reason, " +
   "destination, attempts, next_attempt_at, provider, provider_message_id, " +
@@ -79,6 +80,8 @@ function toNotification(r) {
     senderId: r.sender_id ?? null, templateId: r.template_id,
     category: r.category, locale: r.locale,
     vars: json(r.vars) ?? {}, rendered: json(r.rendered),
+    ...(r.action === null || r.action === undefined
+      ? {} : { action: json(r.action) }),
     idempotencyKey: r.idempotency_key ?? null,
     dedupeKey: r.dedupe_key ?? null, priority: r.priority,
     createdAt: iso(r.created_at),
@@ -88,7 +91,8 @@ function notificationParams(n, payloadHash) {
   return [n.id, n.tenantId, n.userId, n.senderId ?? null, n.templateId,
     n.category, n.locale, JSON.stringify(n.vars ?? {}),
     JSON.stringify(n.rendered), n.priority, n.idempotencyKey ?? null,
-    payloadHash ?? null, n.dedupeKey ?? null, n.createdAt];
+    payloadHash ?? null, n.dedupeKey ?? null, n.createdAt,
+    n.action ? JSON.stringify(n.action) : null];
 }
 function toDelivery(r) {
   return {
@@ -194,7 +198,7 @@ export class PostgresNotificationsStore {
   async insertNotification(notification, deliveries = [], { payloadHash = null } = {}) {
     return this.#scoped(notification.tenantId, async (tx) => {
       const inserted = await tx.query(
-        `INSERT INTO notifications (${NOTIFICATION_COLS}) VALUES (${placeholders(14)}) ` +
+        `INSERT INTO notifications (${NOTIFICATION_COLS}) VALUES (${placeholders(15)}) ` +
           "ON CONFLICT (tenant_id, COALESCE(sender_id, user_id), idempotency_key) " +
           "WHERE idempotency_key IS NOT NULL DO NOTHING " +
           `RETURNING ${NOTIFICATION_COLS}`,
@@ -328,6 +332,18 @@ export class PostgresNotificationsStore {
     return toDelivery(rows[0]);
   }
 
+  /** Mark all unread delivered in-app rows read; returns count.
+   *  Idempotent (second call updates 0 rows). Tenant+user scoped. */
+  async markAllRead(tenantId, userId, at) {
+    const { rows } = await this.#scoped(tenantId, (q) => q.query(
+      "UPDATE notification_deliveries SET read_at = $3::timestamptz, " +
+        "updated_at = $3 WHERE tenant_id = $1 AND user_id = $2 " +
+        "AND channel = 'in_app' AND status = 'delivered' " +
+        "AND read_at IS NULL RETURNING id",
+      [tenantId, userId, at]));
+    return rows.length;
+  }
+
   /** Cancel still-queued deliveries of one notification; returns count. */
   async cancelDeliveries(tenantId, notificationId, at) {
     const { rows } = await this.#scoped(tenantId, (q) => q.query(
@@ -452,7 +468,8 @@ export class PostgresNotificationsStore {
     for (const d of snapshot.deliveries) store.deliveries.set(d.id, d);
     store.attempts.push(...snapshot.attempts);
     for (const { userId, prefs } of snapshot.preferences) {
-      store.preferences.set(`${tenantId}:${userId}`, prefs);
+      // Same JSON scope as service #prefsKey (no separator forging).
+      store.preferences.set(JSON.stringify([tenantId, userId]), prefs);
     }
     return store;
   }

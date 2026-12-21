@@ -148,3 +148,28 @@ test("hydrate rebuilds registry + installs; launch gate and tenant isolation hol
     installs.getInstall({ tenantId: "tenant-1", userId: "user-1", slug: "study-timer" })
       .consentHistory.length, 1);
 });
+
+test("Wave 29 audit split: platform entry tenant_id NULL plain, tenant entry scoped", async () => {
+  const { store, calls } = fakeStore([
+    { match: "INSERT INTO miniapps_audit_log" },
+    { match: "INSERT INTO miniapps_audit_log" },
+  ]);
+  await store.insertAudit({ at: AT, actorId: "pub-1",
+    action: "version.published", slug: "study-timer",
+    version: "1.0.0" });
+  await store.insertAudit({ at: AT, actorId: "admin-1",
+    action: "install.created", slug: "study-timer",
+    tenantId: "tenant-1" });
+  const inserts = calls.filter((c) =>
+    c.sql.includes("INSERT INTO miniapps_audit_log"));
+  assert.equal(inserts.length, 2);
+  assert.match(inserts[0].sql, /tenant_id/);
+  assert.equal(inserts[0].params[3], null,
+    "platform audit row carries tenant_id NULL");
+  assert.equal(inserts[1].params[3], "tenant-1");
+  const contexts = calls
+    .filter((c) => c.sql.includes("set_config('app.tenant_id'"))
+    .map((c) => c.params[0]);
+  assert.deepEqual(contexts, ["tenant-1"],
+    "only the tenant audit entry ran withTenant");
+});
