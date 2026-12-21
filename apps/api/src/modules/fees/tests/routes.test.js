@@ -51,9 +51,9 @@ async function issuedInvoice(routes, payerId = "student-1") {
   return { planId: plan.body.id, invoiceId: invoice.body.id };
 }
 
-test("route table: 21 routes, only fees read/collect/manage gates", () => {
+test("route table: 29 routes, only fees read/collect/manage gates", () => {
   const { routes } = setup();
-  assert.equal(routes.length, 21);
+  assert.equal(routes.length, 29);
   for (const r of routes) {
     assert.match(r.permission, /^tenant\.fees\.(read|collect|manage)$/,
       `${r.method} ${r.path}`);

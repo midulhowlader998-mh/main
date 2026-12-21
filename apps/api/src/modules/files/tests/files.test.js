@@ -93,6 +93,12 @@ test("infected -> quarantined, live links revoked; scan error stays blocked, res
   assert.equal(s.getFile({ tenantId: "t1", actorId: "u1", fileId: id2 }).file.downloadable, false);
   s.recordScanResult({ tenantId: "t1", fileId: id2, scanner: "clamav", result: "clean", signatureVerified: true });
   assert.equal(s.getFile({ tenantId: "t1", actorId: "u1", fileId: id2 }).file.status, "available");
+  // Steps 86-90: infected is terminal — a second scanner's clean/error
+  // cannot launder the quarantined file back; re-reporting infected dedupes.
+  assert.equal(code(() => s.recordScanResult({ tenantId: "t1", fileId: id, scanner: "other", result: "clean", signatureVerified: true })), "SCAN_RESULT_TERMINAL");
+  assert.equal(code(() => s.recordScanResult({ tenantId: "t1", fileId: id, scanner: "other", result: "error", signatureVerified: true })), "SCAN_RESULT_TERMINAL");
+  assert.equal(s.recordScanResult({ tenantId: "t1", fileId: id, scanner: "other", result: "infected", signatureVerified: true }).deduplicated, true);
+  assert.equal(s.getFile({ tenantId: "t1", actorId: "u1", fileId: id }).file.status, "quarantined");
 });
 test("completion checks: size/checksum/magic mismatch reject + release quota", () => {
   const { s } = svc();
@@ -276,4 +282,31 @@ test("SEC-17: upload idempotency is owner-scoped, no cross-owner replay/oracle",
     code(() => s.initiateUpload(decl({ sizeBytes: 3000, idempotencyKey: "sec17-shared-key" }))),
     "IDEMPOTENCY_CONFLICT",
   );
+});
+
+// Regression (steps 66-90 wiring QA P3): double-complete is
+// idempotent in every configuration (scanner or not) — the retry
+// gets the same success, quota is not double-counted, and a retry
+// claiming different bytes conflicts instead of overwriting.
+test("double-complete idempotent without scanner; replay + conflict rules", () => {
+  const { s } = svc({ scannerConfigured: false });
+  const id = uploaded(s);
+  const again = s.completeUpload({ tenantId: "t1", actorId: "u1",
+    fileId: id, actualSizeBytes: 1000, headerBytes: PNG });
+  assert.equal(again.deduplicated, true);
+  assert.equal(again.file.status, "uploaded");
+  assert.equal(again.file.scanStatus, "pending"); // honest, not cleared
+  const replay = s.completedUploadReplay(
+    { tenantId: "t1", actorId: "u1", fileId: id });
+  assert.equal(replay.deduplicated, true);
+  assert.equal(replay.file.id, id);
+  assert.equal(code(() => s.completeUpload({ tenantId: "t1",
+    actorId: "u1", fileId: id, actualSizeBytes: 999,
+    headerBytes: PNG })), "UPLOAD_NOT_PENDING");
+  // Pending upload has no replay; non-owner gets no replay either.
+  const pending = s.initiateUpload(decl({ filename: "p.png" })).file;
+  assert.equal(s.completedUploadReplay(
+    { tenantId: "t1", actorId: "u1", fileId: pending.id }), null);
+  assert.equal(code(() => s.completedUploadReplay(
+    { tenantId: "t1", actorId: "u2", fileId: id })), "FILE_NOT_FOUND");
 });

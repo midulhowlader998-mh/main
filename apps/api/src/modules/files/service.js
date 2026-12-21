@@ -142,10 +142,35 @@ export class FilesService {
              uploadExpiresAt: file.uploadExpiresAt, deduplicated: false };
   }
 
+  /** Idempotent replay of an already-completed upload, or null when
+   * completion has not happened yet. Owner/admin only (same write
+   * gate as completeUpload). Lets a retry answer the same success
+   * instead of a confusing not-configured/not-pending error, with
+   * or without a scanner/transfer port behind it. */
+  completedUploadReplay({ tenantId, actorId, fileId, isAdmin = false } = {}) {
+    this.#requireActor(tenantId, actorId);
+    const f = this.#writable(tenantId, actorId, fileId, { isAdmin });
+    if (!["uploaded", "available", "quarantined"].includes(f.status))
+      return null;
+    return { file: this.#view(f), deduplicated: true };
+  }
+
   completeUpload({ tenantId, actorId, fileId, actualSizeBytes, actualSha256 = null, headerBytes = null, isAdmin = false } = {}) {
     this.killSwitch.assertEnabled("uploads");
     this.#requireActor(tenantId, actorId);
     const f = this.#writable(tenantId, actorId, fileId, { isAdmin });
+    if (["uploaded", "available", "quarantined"].includes(f.status)) {
+      // Retry of a completion that already landed: same answer,
+      // nothing re-counted — unless the retry claims different
+      // bytes, which is a conflict, never a silent overwrite.
+      if ((actualSizeBytes != null && actualSizeBytes !== f.sizeBytes)
+          || (actualSha256 && f.sha256
+              && actualSha256.toLowerCase() !== f.sha256))
+        fail("UPLOAD_NOT_PENDING",
+          `upload already completed as ${f.status} with different declared bytes`,
+          { statusCode: 409 });
+      return { file: this.#view(f), deduplicated: true };
+    }
     if (f.status !== "pending_upload")
       fail("UPLOAD_NOT_PENDING", `upload is ${f.status}, not pending_upload`, { statusCode: 409 });
     if (this.now() > Date.parse(f.uploadExpiresAt)) {
@@ -215,6 +240,16 @@ export class FilesService {
     if (f.status !== "uploaded" && f.status !== "available" && f.status !== "quarantined")
       fail("SCAN_NOT_APPLICABLE", `cannot record a scan for a file in status ${f.status}`, { statusCode: 409 });
     if (f.scanStatus === "clean" && result === "clean") return { file: this.#view(f), deduplicated: true };
+    // Steps 86-90 (coordinator merge): an infected verdict is terminal
+    // for this file record. A later clean/error from another scanner
+    // must not launder it back to available/uploaded (scanner-shopping);
+    // a corrected file is a new upload. Re-reporting infected dedupes.
+    if (f.scanStatus === "infected" || f.status === "quarantined") {
+      if (result === "infected") return { file: this.#view(f), deduplicated: true };
+      fail("SCAN_RESULT_TERMINAL",
+        "file is quarantined by an infected verdict; a later scan result cannot clear it — upload a corrected file",
+        { statusCode: 409 });
+    }
     f.scanStatus = result; f.scanner = scanner; f.scannedAt = this.#iso();
     f.scanDetail = detail ? String(detail).slice(0, 500) : null;
     f.updatedAt = this.#iso();
@@ -273,6 +308,21 @@ export class FilesService {
     // travels in the response body; redeemPath is where the client
     // POSTs it back.
     return { ...link, redeemPath: "/api/v1/files/links/redeem" };
+  }
+  /** Peek (steps 86-90): verify signature/expiry/revocation/purpose and
+   *  resolve the file record WITHOUT consuming a download, so the host
+   *  can run the verification download-gate against the record's own
+   *  tenant/owner/hash before redeeming. A gate failure therefore never
+   *  burns a download. Returns the public file view (no storageKey). */
+  peekSignedLink(token, { purpose = null } = {}) {
+    this.killSwitch.assertEnabled("downloads");
+    const payload = this.links.verify(token);
+    if (purpose && payload.purpose !== purpose)
+      fail("LINK_PURPOSE_MISMATCH", `link is for ${payload.purpose}, not ${purpose}`, { statusCode: 403 });
+    const f = this.store.get(payload.fileId);
+    if (!f || f.tenantId !== payload.tenantId || f.status === "deleted")
+      fail("FILE_NOT_FOUND", "file not found", { statusCode: 404 });
+    return { file: this.#view(f), purpose: payload.purpose, jti: payload.jti };
   }
   /** Redeem: signature, expiry, revocation, tenant binding, live file state
    *  (quarantine/delete/scan) and kill-switch are ALL re-checked now. Returns

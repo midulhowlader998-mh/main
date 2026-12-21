@@ -109,6 +109,7 @@ test("hydrate: paid only from settled proof, sequences never reissued", async ()
       receipt_number: "RCPT-000003", gateway_ref: null, mismatch: null,
       last_error: null, reject_reason: null, reversal: null,
       created_at: new Date(AT), updated_at: new Date(AT) }] },
+    { match: "FROM fees_discounts ORDER BY", rows: [] },
     { match: "FROM fees_idempotency_keys ORDER BY", rows: [{
       tenant_id: "school-1", principal: "account:student-1",
       operation: "createInvoice", idempotency_key: "k1",

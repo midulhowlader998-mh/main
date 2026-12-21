@@ -40,6 +40,9 @@ export const INVOICE_STATUSES = Object.freeze([
 export const COLLECTION_STATUSES = Object.freeze([
   "pending_verification", "settled", "rejected", "failed", "quarantined", "reversed",
 ]);
+export const DISCOUNT_STATUSES = Object.freeze([
+  "pending", "approved", "rejected", "cancelled", "reversed",
+]);
 export const COLLECTION_METHODS = Object.freeze([
   "cash", "bank_transfer", "mobile_banking_manual", "gateway",
 ]);
@@ -77,19 +80,29 @@ function validateItems(items) {
     const code = reqString(it?.code, "items[].code", 64);
     if (seen.has(code)) fail("INVALID_INPUT", `duplicate fee head code: ${code}`);
     seen.add(code);
-    return { code, label: reqString(it?.label, "items[].label"), amountMinor: assertAmountMinor(it?.amountMinor, "items[].amountMinor"), kind: "fee" };
+    const labelBn = optString(it?.labelBn, "items[].labelBn");
+    const labelEn = optString(it?.labelEn, "items[].labelEn");
+    let classIds = [];
+    if (it?.classIds != null) {
+      if (!Array.isArray(it.classIds) || it.classIds.length > 50) fail("INVALID_INPUT", "items[].classIds must be an array of at most 50 class ids");
+      classIds = [...new Set(it.classIds.map((c) => reqString(c, "items[].classIds[]", 128)))];
+    }
+    return { code, label: reqString(it?.label, "items[].label"), labelBn, labelEn, classIds, amountMinor: assertAmountMinor(it?.amountMinor, "items[].amountMinor"), kind: "fee" };
   });
 }
 const fingerprint = (obj) => JSON.stringify(obj, Object.keys(obj).sort());
 
 export class FeesService {
-  constructor({ enabled = true, flags = {}, now = () => new Date().toISOString(), paymentVerifier = null } = {}) {
+  constructor({ enabled = true, flags = {}, now = () => new Date().toISOString(), paymentVerifier = null, mutationLimitPerMinute = 600 } = {}) {
+    this.mutationLimitPerMinute = mutationLimitPerMinute;
+    this.mutationRate = new Map(); // tenant+actor+minute -> count (abuse cap, in-memory)
     this.now = now;
     this.killSwitch = new KillSwitch({ enabled, flags, now });
     this.paymentVerifier = paymentVerifier; // async port; null = no gateway, honestly unavailable
     this.plans = new Map();
     this.invoices = new Map();
     this.collections = new Map();
+    this.discounts = new Map(); // steps 251-255: fee_discounts
     this.idempotency = new Map(); // SEC-17 scope JSON [tenant, principal, op, key] -> {fingerprint, kind, id}
     this.invoiceSeq = new Map(); // tenantId -> last invoice number
     this.receiptSeq = new Map();
@@ -106,11 +119,20 @@ export class FeesService {
   }
   #requireStaff(actor, roles = STAFF) {
     if (actor.isOps || !roles.has(actor.role)) fail("FORBIDDEN", "insufficient role for this operation");
+    // Abuse cap on money mutations (reads stay unlimited). Host
+    // rate limiting still applies in front of this.
+    const bucket = JSON.stringify([actor.tenantId, actor.accountId, this.now().slice(0, 16)]);
+    const n = (this.mutationRate.get(bucket) ?? 0) + 1;
+    this.mutationRate.set(bucket, n);
+    if (n > this.mutationLimitPerMinute) fail("RATE_LIMITED", "too many fee mutations; retry in a minute");
   }
   #canReadInvoice(actor, inv) {
     if (actor.isOps) return true;
     if (READ_ROLES.has(actor.role)) return true;
-    return actor.accountId === inv.payerAccountId; // payer/student: own invoices only
+    if (actor.accountId === inv.payerAccountId) return true; // payer/student: own only
+    // Guardian: only children the host session links to this actor
+    // (childAccountIds is a host claim, never read from a request body).
+    return Array.isArray(actor.childAccountIds) && actor.childAccountIds.includes(inv.payerAccountId);
   }
   #log(tenantId, type, actor, entityId, detail = {}) {
     this.audit.push({ id: randomUUID(), tenantId, type, actorId: actor?.accountId ?? null, entityId, detail, at: this.now() });
@@ -141,13 +163,14 @@ export class FeesService {
       if (c.status === "settled") settledMinor += c.amountMinor;
       else if (c.status === "pending_verification" || c.status === "quarantined") pendingMinor += c.amountMinor;
     }
-    const payableMinor = inv.totalMinor - inv.waiverMinor;
-    return { settledMinor, pendingMinor, payableMinor, outstandingMinor: payableMinor - settledMinor };
+    const discountMinor = inv.discountMinor ?? 0;
+    const payableMinor = inv.totalMinor - inv.waiverMinor - discountMinor;
+    return { settledMinor, pendingMinor, discountMinor, payableMinor, outstandingMinor: payableMinor - settledMinor };
   }
   #deriveStatus(inv) {
     if (inv.status === "draft" || inv.status === "void") return inv.status;
     const { settledMinor, outstandingMinor } = this.#amounts(inv);
-    if (outstandingMinor === 0) return settledMinor === 0 && inv.waiverMinor > 0 ? "waived" : "paid";
+    if (outstandingMinor === 0) return settledMinor === 0 && (inv.waiverMinor > 0 || (inv.discountMinor ?? 0) > 0) ? "waived" : "paid";
     return settledMinor > 0 ? "partially_paid" : "issued";
   }
   #view(inv) {
@@ -159,8 +182,13 @@ export class FeesService {
       ...clone(inv), ...a, status,
       effectiveStatus: isOverdue ? "overdue" : status,
       isOverdue,
-      settlementBasis: status === "paid" ? (inv.waiverMinor > 0 ? "payment_and_waiver" : "payment")
-        : status === "waived" ? "waiver" : null,
+      settlementBasis: (() => {
+        const parts = [];
+        if (a.settledMinor > 0) parts.push("payment");
+        if (a.discountMinor > 0) parts.push("discount");
+        if (inv.waiverMinor > 0) parts.push("waiver");
+        return (status === "paid" || status === "waived") && parts.length ? parts.join("_and_") : null;
+      })(),
     };
   }
   #getInvoice(tenantId, actor, invoiceId) {
@@ -214,15 +242,24 @@ export class FeesService {
   }
 
   // ---- invoices ---------------------------------------------------------
-  #buildInvoice(tenantId, actor, { payerAccountId, plan, items, currency, periodLabel, dueDate }) {
+  #buildInvoice(tenantId, actor, { payerAccountId, plan, items, currency, periodLabel, dueDate, classId = null }) {
     return {
-      id: randomUUID(), tenantId, payerAccountId,
+      id: randomUUID(), tenantId, payerAccountId, classId,
       feePlanId: plan?.id ?? null, periodLabel, currency,
       items: clone(items), totalMinor: sumMinor(items.map((i) => i.amountMinor)),
-      waiverMinor: 0, status: "draft", invoiceNumber: null, dueDate,
+      waiverMinor: 0, discountMinor: 0, status: "draft", invoiceNumber: null, dueDate,
       issuedAt: null, voidReason: null, createdBy: actor.accountId,
       createdAt: this.now(), updatedAt: this.now(),
     };
+  }
+  // A fee head applies to every class when classIds is empty, else
+  // only to the listed classes. Charging a class snapshots only its
+  // applicable heads, so a later plan edit can never rewrite a charge.
+  #applicableItems(items, classId) {
+    if (!classId) return items;
+    const applicable = items.filter((i) => !i.classIds?.length || i.classIds.includes(classId));
+    if (!applicable.length) fail("INVALID_INPUT", `no fee head applies to class ${classId}`);
+    return applicable;
   }
   createInvoice(input = {}) {
     const { tenantId, actor, idempotencyKey } = input;
@@ -232,6 +269,7 @@ export class FeesService {
     const payerAccountId = reqString(input.payerAccountId, "payerAccountId", 128);
     const periodLabel = reqString(input.periodLabel, "periodLabel", 64);
     const dueDate = assertDate(input.dueDate, "dueDate");
+    const classId = optString(input.classId, "classId", 128);
     let plan = null, items, currency;
     if (input.feePlanId) {
       plan = this.plans.get(input.feePlanId);
@@ -241,10 +279,11 @@ export class FeesService {
     } else {
       items = validateItems(input.items); currency = assertCurrency(input.currency);
     }
-    const fp = fingerprint({ payerAccountId, periodLabel, dueDate, feePlanId: plan?.id ?? "", items: JSON.stringify(items), currency });
+    items = this.#applicableItems(items, classId);
+    const fp = fingerprint({ payerAccountId, periodLabel, dueDate, classId: classId ?? "", feePlanId: plan?.id ?? "", items: JSON.stringify(items), currency });
     const prior = this.#idem(tenantId, `account:${payerAccountId}`, "createInvoice", idempotencyKey, fp);
     if (prior) return { ...this.#view(this.invoices.get(prior.id)), duplicate: true };
-    const inv = this.#buildInvoice(tenantId, actor, { payerAccountId, plan, items, currency, periodLabel, dueDate });
+    const inv = this.#buildInvoice(tenantId, actor, { payerAccountId, plan, items, currency, periodLabel, dueDate, classId });
     this.invoices.set(inv.id, inv);
     this.#claimIdem(tenantId, `account:${payerAccountId}`, "createInvoice", idempotencyKey, fp, "invoice", inv.id);
     this.#log(tenantId, "invoice.created", actor, inv.id, { payerAccountId, periodLabel, totalMinor: inv.totalMinor, currency });
@@ -277,6 +316,8 @@ export class FeesService {
     const plan = this.plans.get(feePlanId);
     if (!plan || plan.tenantId !== tenantId) fail("NOT_FOUND", "fee plan not found");
     if (!plan.active) fail("PLAN_INACTIVE", "fee plan is deactivated");
+    const classId = optString(input.classId, "classId", 128);
+    const items = this.#applicableItems(plan.items, classId); // validate before any write
     // Validate everything before writing anything (atomic bulk).
     const created = [], skipped = [];
     for (const payerAccountId of payers) {
@@ -284,7 +325,7 @@ export class FeesService {
         i.tenantId === tenantId && i.payerAccountId === payerAccountId &&
         i.feePlanId === plan.id && i.periodLabel === periodLabel && i.status !== "void");
       if (existing) { skipped.push({ payerAccountId, invoiceId: existing.id, reason: "already_exists" }); continue; }
-      const inv = this.#buildInvoice(tenantId, actor, { payerAccountId, plan, items: plan.items, currency: plan.currency, periodLabel, dueDate });
+      const inv = this.#buildInvoice(tenantId, actor, { payerAccountId, plan, items, currency: plan.currency, periodLabel, dueDate, classId });
       this.invoices.set(inv.id, inv);
       created.push(this.issueInvoice({ tenantId, actor, invoiceId: inv.id }));
     }
@@ -513,6 +554,151 @@ export class FeesService {
     };
   }
 
+  // ---- discounts (steps 251-255): requested by staff, approved by a
+  // DIFFERENT admin; never self-approved, never counted as money. ----
+  requestDiscount(input = {}) {
+    const { tenantId, actor, invoiceId, idempotencyKey } = input;
+    this.#actor(tenantId, actor); this.#requireStaff(actor);
+    this.killSwitch.assertEnabled("adjustments");
+    assertNoForbiddenFields(input);
+    const inv = this.#getInvoice(tenantId, actor, invoiceId);
+    const reason = reqString(input.reason, "reason");
+    const kind = input.kind ?? "fixed";
+    if (!["fixed", "percent"].includes(kind)) fail("INVALID_INPUT", "kind must be fixed or percent");
+    let amountMinor, percent = null;
+    if (kind === "percent") {
+      percent = input.percent;
+      if (!Number.isInteger(percent) || percent < 1 || percent > 100) fail("INVALID_INPUT", "percent must be an integer 1-100");
+      // Server-computed on the charged total, floored to minor units;
+      // the computed amount is snapshotted and disclosed, never rounded up.
+      amountMinor = Math.floor((inv.totalMinor * percent) / 100);
+      if (amountMinor < 1) fail("INVALID_AMOUNT", "percent discount computes to zero minor units");
+    } else {
+      amountMinor = assertAmountMinor(input.amountMinor);
+    }
+    const fp = fingerprint({ invoiceId, kind, amountMinor, percent: percent ?? 0, reason });
+    const prior = this.#idem(tenantId, `resource:invoice:${inv.id}`, "requestDiscount", idempotencyKey, fp);
+    if (prior) return { ...clone(this.discounts.get(prior.id)), duplicate: true, invoice: this.#view(inv) };
+    const status = this.#deriveStatus(inv);
+    if (!["issued", "partially_paid"].includes(status)) fail("INVALID_STATE", `cannot discount a ${status} invoice`);
+    const { outstandingMinor, pendingMinor } = this.#amounts(inv);
+    if (amountMinor > outstandingMinor - pendingMinor) fail("DISCOUNT_EXCEEDS_OUTSTANDING", "discount exceeds outstanding minus pending collections");
+    const d = {
+      id: randomUUID(), tenantId, invoiceId, kind, percent, amountMinor, reason,
+      status: "pending", requestedBy: actor.accountId, decidedBy: null, decidedAt: null,
+      decisionReason: null, reversal: null, createdAt: this.now(), updatedAt: this.now(),
+    };
+    this.discounts.set(d.id, d);
+    this.#claimIdem(tenantId, `resource:invoice:${inv.id}`, "requestDiscount", idempotencyKey, fp, "discount", d.id);
+    this.#log(tenantId, "discount.requested", actor, d.id, { invoiceId, kind, percent, amountMinor });
+    return { ...clone(d), invoice: this.#view(inv) }; // pending discount changes no amount
+  }
+  #getDiscount(tenantId, actor, discountId) {
+    const d = this.discounts.get(discountId);
+    if (!d || d.tenantId !== tenantId) fail("NOT_FOUND", "discount not found");
+    this.#getInvoice(tenantId, actor, d.invoiceId); // payer/guardian scope
+    return d;
+  }
+  approveDiscount({ tenantId, actor, discountId } = {}) {
+    this.#actor(tenantId, actor); this.#requireStaff(actor, ADMIN);
+    this.killSwitch.assertEnabled("adjustments");
+    const d = this.#getDiscount(tenantId, actor, discountId);
+    if (d.status !== "pending") fail("INVALID_STATE", `discount is ${d.status}`);
+    if (d.requestedBy === actor.accountId) fail("FOUR_EYES_REQUIRED", "the requester cannot approve their own discount");
+    const inv = this.invoices.get(d.invoiceId);
+    const status = this.#deriveStatus(inv);
+    if (!["issued", "partially_paid"].includes(status)) fail("INVALID_STATE", `cannot discount a ${status} invoice`);
+    const { outstandingMinor, pendingMinor } = this.#amounts(inv);
+    if (d.amountMinor > outstandingMinor - pendingMinor) fail("DISCOUNT_EXCEEDS_OUTSTANDING", "discount no longer fits outstanding minus pending collections");
+    inv.discountMinor = (inv.discountMinor ?? 0) + d.amountMinor; inv.updatedAt = this.now();
+    d.status = "approved"; d.decidedBy = actor.accountId; d.decidedAt = this.now(); d.updatedAt = this.now();
+    this.#log(tenantId, "discount.approved", actor, d.id, { invoiceId: d.invoiceId, amountMinor: d.amountMinor });
+    return { ...clone(d), invoice: this.#view(inv) };
+  }
+  rejectDiscount({ tenantId, actor, discountId, reason } = {}) {
+    this.#actor(tenantId, actor); this.#requireStaff(actor, ADMIN);
+    this.killSwitch.assertEnabled("adjustments");
+    const d = this.#getDiscount(tenantId, actor, discountId);
+    reqString(reason, "reason");
+    if (d.status !== "pending") fail("INVALID_STATE", `discount is ${d.status}`);
+    if (d.requestedBy === actor.accountId) fail("FOUR_EYES_REQUIRED", "the requester cannot reject their own discount; cancel it instead");
+    d.status = "rejected"; d.decidedBy = actor.accountId; d.decidedAt = this.now();
+    d.decisionReason = reason.trim(); d.updatedAt = this.now();
+    this.#log(tenantId, "discount.rejected", actor, d.id, { invoiceId: d.invoiceId, reason: d.decisionReason });
+    return { ...clone(d), invoice: this.#view(this.invoices.get(d.invoiceId)) };
+  }
+  cancelDiscount({ tenantId, actor, discountId } = {}) {
+    this.#actor(tenantId, actor); this.#requireStaff(actor);
+    this.killSwitch.assertEnabled("adjustments");
+    const d = this.#getDiscount(tenantId, actor, discountId);
+    if (d.status !== "pending") fail("INVALID_STATE", `discount is ${d.status}`);
+    if (d.requestedBy !== actor.accountId && !ADMIN.has(actor.role)) fail("FORBIDDEN", "only the requester or an admin can cancel a pending discount");
+    d.status = "cancelled"; d.decidedBy = actor.accountId; d.decidedAt = this.now(); d.updatedAt = this.now();
+    this.#log(tenantId, "discount.cancelled", actor, d.id, { invoiceId: d.invoiceId });
+    return { ...clone(d), invoice: this.#view(this.invoices.get(d.invoiceId)) };
+  }
+  /** Undo an approved discount; honestly re-opens the outstanding amount. */
+  reverseDiscount({ tenantId, actor, discountId, reason } = {}) {
+    this.#actor(tenantId, actor); this.#requireStaff(actor, ADMIN);
+    this.killSwitch.assertEnabled("adjustments");
+    const d = this.#getDiscount(tenantId, actor, discountId);
+    reqString(reason, "reason");
+    if (d.status !== "approved") fail("INVALID_STATE", `only an approved discount can be reversed (current: ${d.status})`);
+    if (d.decidedBy === actor.accountId) fail("FOUR_EYES_REQUIRED", "the approver cannot reverse their own discount approval");
+    const inv = this.invoices.get(d.invoiceId);
+    if (inv.status === "void") fail("INVALID_STATE", "invoice is void");
+    inv.discountMinor = (inv.discountMinor ?? 0) - d.amountMinor; inv.updatedAt = this.now();
+    d.status = "reversed"; d.reversal = { reason: reason.trim(), by: actor.accountId, at: this.now() }; d.updatedAt = this.now();
+    this.#log(tenantId, "discount.reversed", actor, d.id, { invoiceId: d.invoiceId, amountMinor: d.amountMinor, reason: d.reversal.reason });
+    return { ...clone(d), invoice: this.#view(inv) };
+  }
+  listDiscounts({ tenantId, actor, invoiceId = null, status = null } = {}) {
+    this.#actor(tenantId, actor);
+    if (status && !DISCOUNT_STATUSES.includes(status)) fail("INVALID_INPUT", `unknown status: ${status}`);
+    if (invoiceId) this.#getInvoice(tenantId, actor, invoiceId);
+    return [...this.discounts.values()]
+      .filter((d) => d.tenantId === tenantId && (!invoiceId || d.invoiceId === invoiceId) && (!status || d.status === status))
+      .filter((d) => this.#canReadInvoice(actor, this.invoices.get(d.invoiceId)))
+      .map(clone)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+  }
+  /** Guardian/self/staff statement: charges, discount, waiver, settled,
+   * pending and outstanding kept separate; pending is never "paid". */
+  payerStatement({ tenantId, actor, payerAccountId } = {}) {
+    this.#actor(tenantId, actor);
+    reqString(payerAccountId, "payerAccountId", 128);
+    const allowed = actor.isOps || READ_ROLES.has(actor.role) ||
+      actor.accountId === payerAccountId ||
+      (Array.isArray(actor.childAccountIds) && actor.childAccountIds.includes(payerAccountId));
+    if (!allowed) fail("NOT_FOUND", "statement not found");
+    const invoices = [...this.invoices.values()]
+      .filter((i) => i.tenantId === tenantId && i.payerAccountId === payerAccountId && i.status !== "draft" && i.status !== "void")
+      .map((i) => this.#view(i))
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+    const sum = (f) => invoices.reduce((t, i) => t + f(i), 0);
+    return {
+      tenantId, payerAccountId, invoiceCount: invoices.length, invoices,
+      totalMinor: sum((i) => i.totalMinor), discountMinor: sum((i) => i.discountMinor),
+      waiverMinor: sum((i) => i.waiverMinor), payableMinor: sum((i) => i.payableMinor),
+      settledMinor: sum((i) => i.settledMinor), pendingMinor: sum((i) => i.pendingMinor),
+      outstandingMinor: sum((i) => i.outstandingMinor),
+    };
+  }
+  /** Anti-forgery check: a receipt number is valid only while its
+   * collection stays settled; other payers learn nothing (NOT_FOUND). */
+  verifyReceipt({ tenantId, actor, receiptNumber } = {}) {
+    this.#actor(tenantId, actor);
+    reqString(receiptNumber, "receiptNumber", 64);
+    const c = [...this.collections.values()].find((x) => x.tenantId === tenantId && x.receiptNumber === receiptNumber.trim());
+    if (!c || !this.#canReadInvoice(actor, this.invoices.get(c.invoiceId))) fail("NOT_FOUND", "receipt not found");
+    const inv = this.invoices.get(c.invoiceId);
+    return {
+      valid: c.status === "settled", status: c.status, receiptNumber: c.receiptNumber,
+      invoiceNumber: inv.invoiceNumber, payerAccountId: inv.payerAccountId,
+      amountMinor: c.amountMinor, currency: c.currency, verifiedAt: c.verifiedAt,
+    };
+  }
+
   // ---- reporting / audit --------------------------------------------------
   /** Collected = settled only. Pending/quarantined are reported separately, never as income. */
   collectionSummary({ tenantId, actor, currency = null } = {}) {
@@ -523,14 +709,14 @@ export class FeesService {
       .filter((i) => !currency || i.currency === currency)
       .map((i) => this.#view(i));
     const byStatus = Object.fromEntries(INVOICE_STATUSES.map((s) => [s, 0]));
-    let payableMinor = 0, collectedMinor = 0, outstandingMinor = 0, pendingVerificationMinor = 0, waivedMinor = 0;
+    let payableMinor = 0, collectedMinor = 0, outstandingMinor = 0, pendingVerificationMinor = 0, waivedMinor = 0, discountMinor = 0;
     for (const i of invoices) {
       byStatus[i.effectiveStatus] += 1;
       payableMinor += i.payableMinor; collectedMinor += i.settledMinor;
       outstandingMinor += i.outstandingMinor; pendingVerificationMinor += i.pendingMinor;
-      waivedMinor += i.waiverMinor;
+      waivedMinor += i.waiverMinor; discountMinor += i.discountMinor;
     }
-    return { tenantId, currency, invoiceCount: invoices.length, byStatus, payableMinor, collectedMinor, outstandingMinor, pendingVerificationMinor, waivedMinor };
+    return { tenantId, currency, invoiceCount: invoices.length, byStatus, payableMinor, collectedMinor, outstandingMinor, pendingVerificationMinor, waivedMinor, discountMinor };
   }
   auditLog({ tenantId, actor } = {}) {
     this.#actor(tenantId, actor);

@@ -132,3 +132,37 @@ shapes the service produces. Honest scope: this is the durable layer
 beside the in-memory service. Wave 18 Dev3 wired write-through persistence into the live service (`server/money-content-write-through.js`): mutations resolve only after the diff is persisted, and a persistence failure rolls back with 503 `PERSISTENCE_FAILED`. The service/BYPASSRLS connection for hydrate remains host work. Tests
 (`tests/postgres-store.test.js`) run the real `packages/db` adapter over a
 recording fake pool; no live PostgreSQL has been exercised.
+
+## Steps 251–255 (ফি): class heads, discounts, guardian view
+
+- Fee heads carry `labelBn`/`labelEn` and optional `classIds`
+  (empty = every class). Charging with `classId` snapshots only the
+  applicable heads into the invoice (`class_id`, migration 0005);
+  a later plan change never rewrites an existing charge.
+- **Discounts** (`requestDiscount` → `approveDiscount` /
+  `rejectDiscount` / `cancelDiscount` / `reverseDiscount`) are
+  separate from waivers and from money: staff request (fixed or
+  percent, server-computed, floored to minor units), a **different**
+  admin approves; pending discounts reduce nothing, approved ones
+  reduce payable and are disclosed in `settlementBasis`
+  (`payment_and_discount`, full discount = `waived`, never `paid`)
+  and in `collectionSummary.discountMinor`, never as collected.
+  Reversal by a different admin honestly re-opens outstanding.
+  Discount routes are deliberately **not** exposed yet: the
+  coordinator must add the five methods to the write-through
+  mutating list plus a `discounts` collection (`upsertDiscount`)
+  and apply migration 0005, so an approved discount can never look
+  final and then vanish on restart.
+- **Guardian view**: `payerStatement` + actor `childAccountIds`
+  (host session claim only) let a guardian read only their own
+  children's invoices/collections/receipts/statement; anyone else
+  gets `NOT_FOUND`. Statement keeps total/discount/waiver/settled/
+  pending/outstanding separate. Routes:
+  `GET /api/v1/fees/payers/:id/statement`,
+  `GET /api/v1/fees/receipts/:number/verify` (anti-forgery: valid
+  only while the collection stays settled). 23 routes total.
+- `screen.js`: admin fee board, guardian statement and receipt in
+  Bangla/English, honest empty state, pending labelled "not paid",
+  discount/waiver lines disclosed, ≥44px rows, escaped values.
+- Money mutations are rate-capped per actor (default 600/minute,
+  `RATE_LIMITED`); reads stay available.

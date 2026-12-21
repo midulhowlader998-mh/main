@@ -20,6 +20,10 @@
  * them to their own invoices/collections/receipts. Fee plans are a
  * price catalog with no personal data, so any fees.read holder may
  * list them. Ops read access is not routed (host-only).
+ * Discount request/approve (steps 251-255) routes opened by the
+ * coordinator merge together with the write-through mutating list
+ * + discounts collection, so an approved discount cannot vanish on
+ * restart while looking final.
  *
  * Permissions (RBAC catalog): tenant.fees.read (viewer+),
  * tenant.fees.collect (manager+, delegatable accountant role),
@@ -42,7 +46,8 @@ const STATUS_BY_CODE = {
   IDEMPOTENCY_CONFLICT: 409, OVERPAYMENT: 409, PENDING_COLLECTIONS: 409,
   WAIVER_EXCEEDS_OUTSTANDING: 409,
   INVALID_STATE: 422, PLAN_INACTIVE: 422, NOT_SETTLED: 422,
-  PROVIDER_NOT_CONFIGURED: 503, MODULE_DISABLED: 503,
+  PROVIDER_NOT_CONFIGURED: 503, MODULE_DISABLED: 503, RATE_LIMITED: 429,
+  DISCOUNT_EXCEEDS_OUTSTANDING: 409,
   PROVIDER_ERROR: 502,
 };
 
@@ -52,6 +57,7 @@ const BN_BY_STATUS = {
   404: "খুঁজে পাওয়া যায়নি",
   409: "একই তথ্য আগেই আছে বা অবস্থা বদলে গেছে",
   422: "বর্তমান অবস্থায় এই কাজ করা যাবে না",
+  429: "অনেকবার চেষ্টা করা হয়েছে; কিছুক্ষণ পরে আবার চেষ্টা করুন",
   502: "পেমেন্ট যাচাই করা যায়নি; আবার চেষ্টা করুন",
   503: "এই সেবা সাময়িকভাবে বন্ধ আছে",
 };
@@ -92,6 +98,9 @@ export function createFeesRoutes(svc) {
   };
   const actor = (ctx) => ({
     accountId: ctx.accountId, tenantId: ctx.tenantId, role: role(ctx),
+    // Guardian link claim from the host session only (never the body):
+    // a guardian reads only these children's fees.
+    ...(Array.isArray(ctx.childAccountIds) ? { childAccountIds: ctx.childAccountIds } : {}),
   });
   const base = (ctx) => ({ tenantId: ctx.tenantId, actor: actor(ctx) });
   const idempotencyKey = (ctx) =>
@@ -118,12 +127,12 @@ export function createFeesRoutes(svc) {
     { method: "POST", path: "/api/v1/fees/invoices/generate", permission: "tenant.fees.collect",
       handler: wrap(201, (ctx) => svc.generateInvoices({
         ...base(ctx),
-        ...pick(ctx.body, ["feePlanId", "periodLabel", "dueDate", "payerAccountIds"]),
+        ...pick(ctx.body, ["feePlanId", "periodLabel", "dueDate", "payerAccountIds", "classId"]),
       })) },
     { method: "POST", path: "/api/v1/fees/invoices", permission: "tenant.fees.collect",
       handler: wrap(201, (ctx) => svc.createInvoice({
         ...base(ctx),
-        ...pick(ctx.body, ["payerAccountId", "feePlanId", "items", "currency", "periodLabel", "dueDate"]),
+        ...pick(ctx.body, ["payerAccountId", "feePlanId", "items", "currency", "periodLabel", "dueDate", "classId"]),
         idempotencyKey: idempotencyKey(ctx),
       })) },
     { method: "GET", path: "/api/v1/fees/invoices", permission: "tenant.fees.read",
@@ -186,6 +195,47 @@ export function createFeesRoutes(svc) {
         ...base(ctx), collectionId: ctx.params.id,
         ...pick(ctx.body, ["reason", "proofRef"]),
       })) },
+
+    // ---- guardian/self statement + receipt anti-forgery (read-only) ----
+    { method: "GET", path: "/api/v1/fees/payers/:id/statement", permission: "tenant.fees.read",
+      handler: wrap(200, (ctx) => svc.payerStatement({ ...base(ctx), payerAccountId: ctx.params.id })) },
+    { method: "GET", path: "/api/v1/fees/receipts/:number/verify", permission: "tenant.fees.read",
+      handler: wrap(200, (ctx) => svc.verifyReceipt({ ...base(ctx), receiptNumber: ctx.params.number })) },
+
+    // ---- discounts (steps 251-255): staff request, admin decides,
+    // four-eyes in the service; pending discount reduces nothing ----
+    { method: "POST", path: "/api/v1/fees/invoices/:id/discounts",
+      permission: "tenant.fees.collect",
+      handler: wrap(201, (ctx) => svc.requestDiscount({
+        ...base(ctx), invoiceId: ctx.params.id,
+        ...pick(ctx.body, ["kind", "amountMinor", "percent", "reason"]),
+        idempotencyKey: idempotencyKey(ctx),
+      })) },
+    { method: "GET", path: "/api/v1/fees/discounts",
+      permission: "tenant.fees.read",
+      handler: wrap(200, (ctx) => ({ discounts: svc.listDiscounts({
+        ...base(ctx),
+        invoiceId: ctx.query?.invoiceId || null,
+        status: ctx.query?.status || null,
+      }) })) },
+    { method: "POST", path: "/api/v1/fees/discounts/:id/approve",
+      permission: "tenant.fees.manage",
+      handler: wrap(200, (ctx) => svc.approveDiscount({
+        ...base(ctx), discountId: ctx.params.id })) },
+    { method: "POST", path: "/api/v1/fees/discounts/:id/reject",
+      permission: "tenant.fees.manage",
+      handler: wrap(200, (ctx) => svc.rejectDiscount({
+        ...base(ctx), discountId: ctx.params.id,
+        ...pick(ctx.body, ["reason"]) })) },
+    { method: "POST", path: "/api/v1/fees/discounts/:id/cancel",
+      permission: "tenant.fees.collect",
+      handler: wrap(200, (ctx) => svc.cancelDiscount({
+        ...base(ctx), discountId: ctx.params.id })) },
+    { method: "POST", path: "/api/v1/fees/discounts/:id/reverse",
+      permission: "tenant.fees.manage",
+      handler: wrap(200, (ctx) => svc.reverseDiscount({
+        ...base(ctx), discountId: ctx.params.id,
+        ...pick(ctx.body, ["reason"]) })) },
 
     // ---- reporting ----
     { method: "GET", path: "/api/v1/fees/summary", permission: "tenant.fees.collect",
