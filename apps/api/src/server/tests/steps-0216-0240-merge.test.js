@@ -141,7 +141,7 @@ test("216-240 routes mounted once with exact gates; anonymous refused except pub
       assert.ok(!summary.wired.includes(phantom), phantom);
     assert.deepEqual(summary.noEntry, []);
     assert.equal(summary.discovered, 49); // +certificate, +safety (266-290) // no new module name
-    assert.equal(app.router.size, 1853); // +96 steps 441-465, +100 steps 416-440, +88 steps 391-415, +49 steps 366-390, +22 steps 341-365, +34 steps 316-340 // +87 steps 291-315 // +84 steps 266-290 // 1157 + 88
+    assert.equal(app.router.size, 1940); // +87 steps 466-490, +96 steps 441-465, +100 steps 416-440, +88 steps 391-415, +49 steps 366-390, +22 steps 341-365, +34 steps 316-340 // +87 steps 291-315 // +84 steps 266-290 // 1157 + 88
     // No hard-delete except the routine draft-slot removal.
     const deletes = ALL.filter(([m]) => m === "DELETE");
     assert.deepEqual(deletes.map(([, p]) => p),
