@@ -19,7 +19,7 @@ platform operations. Permission codes are scope-prefixed (`platform.*` /
 `tenant.*`) so the separation shows in every log line and is enforced again
 by a SQL trigger in the migration.
 
-## Matrix (71 permissions: 25 platform + 46 tenant; 9 system roles, 198 grants)
+## Matrix (72 permissions: 26 platform + 46 tenant; 9 system roles, 200 grants)
 
 | Role | Scope | Permissions | Notes |
 |---|---|---|---|

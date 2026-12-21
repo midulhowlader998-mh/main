@@ -29,7 +29,7 @@ const p = (code, description, opts = {}) => Object.freeze({
 });
 
 export const PERMISSIONS = Object.freeze([
-  // ---- platform scope (25) ----
+  // ---- platform scope (27) ----
   p("platform.tenant.read", "View tenants on the platform"),
   p("platform.tenant.review", "Review and activate tenants submitted for review"),
   p("platform.tenant.create", "Create / provision a tenant"),
@@ -44,6 +44,10 @@ export const PERMISSIONS = Object.freeze([
   p("platform.audit.export", "Export the platform audit log", { sensitive: true }),
   p("platform.billing.read", "View platform billing"),
   p("platform.billing.refund", "Issue refunds", { sensitive: true, delegatable: false }),
+  // Steps 101-105: plan catalog management is its own sensitive power,
+  // separable from billing read/refund. Only platform_super_admin
+  // holds it (via PLATFORM_PERMISSIONS); ops/auditor deliberately do not.
+  p("platform.billing.plan.manage", "Create, publish and deactivate billing plans", { sensitive: true, delegatable: false }),
   // Money operations (Wave 11): wallet/payment ops are platform-only so a
   // tenant admin can never execute their own payout, confirm their own
   // top-up, mint points, or refund a payment to themselves. The services
@@ -64,6 +68,8 @@ export const PERMISSIONS = Object.freeze([
   // Only platform_super_admin holds it (via PLATFORM_PERMISSIONS);
   // platform_ops deliberately does not.
   p("platform.terms.manage", "Register and make effective platform terms versions", { sensitive: true, delegatable: false }),
+  // Steps 46-50: ops-added reserved names (brand protection).
+  p("platform.reserved_names.manage", "Add or remove ops reserved names", { sensitive: true, delegatable: false }),
   // ---- tenant scope (46) ----
   p("tenant.profile.read", "View the tenant profile / public site identity"),
   p("tenant.profile.update", "Update the tenant profile"),
@@ -144,6 +150,7 @@ export const ROLE_DEFINITIONS = Object.freeze([
     "platform.rbac.read", "platform.audit.read", "platform.billing.read",
     "platform.wallet.read", "platform.payment.read",
     "platform.content.moderate", "platform.support.read", "platform.support.reply",
+    "platform.reserved_names.manage",
   ]),
   role("platform_support", "platform", "Support desk only", [
     "platform.tenant.read", "platform.user.read", "platform.rbac.read",
