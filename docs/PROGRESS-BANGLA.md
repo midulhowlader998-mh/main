@@ -51,7 +51,13 @@ QA Engineer → Security চক্র; সমস্যা পেলে Architect
 | ২৯১–৩১৫ | পাঠ/বই/অগ্রগতি/মূল্যায়ন/ভাষা শেখা | কোড-স্তর পাস; port আটকানো সৎ | ১১১/১১১, wiring ৮৭ route, merge QA নিচে |
 | ৩১৬–৩৪০ | অনুশীলন/ভুলের খাতা/ধারাবাহিকতা/AI শিক্ষক/অভিভাবক সংযোগ | কোড-স্তর পাস; port আটকানো সৎ | ১২৯/১২৯, wiring ৩৪ route, merge QA নিচে |
 | ৩৪১–৩৬৫ | শিক্ষক ড্যাশবোর্ড/ছাত্র ড্যাশবোর্ড/প্রতিষ্ঠান ড্যাশবোর্ড/মোবাইল শেখা/খালি অবস্থা | কোড-স্তর পাস; port আটকানো সৎ | ১৩১/১৩১, wiring ২২ route, merge QA নিচে |
-| ৩৬৬–১০০০ | বাকি ১২৭ বিষয় | সমান্তরাল চক্র চলমান | ধাপের দরজা দিয়ে যাচাই না হলে সম্পন্ন ধরা হয় না |
+| ৩৬৬–৩৯০ | দ্বিভাষিক/অফলাইন খসড়া/অগ্রগতি প্রতিবেদন/ডিজিটাল দোকান/পণ্য তালিকা | কোড-স্তর পাস; port আটকানো সৎ | wiring ৪৯ route, merge QA নিচে |
+| ৩৯১–৪১৫ | চেকআউট/অর্ডার/ফেরত প্রবাহ/ক্রিয়েটর প্রোফাইল/প্রকাশনা | কোড-স্তর পাস; port আটকানো সৎ | ১৫৩/১৫৩, wiring ৮৮ route, merge QA নিচে |
+| ৪১৬–৪৪০ | আয় খাতা/ক্রিয়েটর পেআউট/রিভিউ/ফ্রিল্যান্স কাজ/প্রস্তাব | কোড-স্তর পাস; port আটকানো সৎ | ১৬০/১৬০, wiring ১০০ route, merge QA নিচে |
+| ৪৪১–৪৬৫ | এসক্রো অবস্থা/বিরোধ/সুনাম সংযোগ/পোর্টফোলিও/ব্যক্তিগত প্রজেক্ট | কোড-স্তর পাস; port আটকানো সৎ | ১৩৯/১৩৯, wiring ৯৬ route, merge QA নিচে |
+| ৪৬৬–৪৯০ | অ্যাফিলিয়েট/কুপন/বান্ডল/কমিউনিটি গ্রুপ/ফোরাম | কোড-স্তর পাস; port আটকানো সৎ | ১৩১/১৩১, wiring ৮৭ route, merge QA নিচে |
+| ৪৯১–৫১৫ | চ্যাট/মডারেশন/রিপোর্ট ব্যবস্থা/অনুসন্ধান মান/প্রতারণা প্রতিরোধ | কোড-স্তর পাস; port আটকানো সৎ | ১৪৩/১৪৩, wiring ৭৭ route, merge QA নিচে |
+| ৫১৬–১০০০ | বাকি ৯৭ বিষয় | সমান্তরাল চক্র চলমান | ধাপের দরজা দিয়ে যাচাই না হলে সম্পন্ন ধরা হয় না |
 
 ## ধাপ ১–৫-এর গোনা প্রমাণ
 
@@ -932,12 +938,132 @@ QA Engineer → Security চক্র; সমস্যা পেলে Architect
   সংগ্রহ। কোনোটিই পাস বলে চালানো হয়নি। গ্রাহক ০, আয়
   ০, পাইলট ০।
 
+## ধাপ ৪৯১–৫১৫-এর গোনা প্রমাণ
+
+- পাঁচ বিষয় সমান্তরাল চক্র, সংঘর্ষ নেই: চ্যাট কোর
+  `chat/chat-core` ২২/২২, মডারেশন
+  `community/moderation` ২৮/২৮, রিপোর্ট ব্যবস্থা
+  `community/report-system` ২৫/২৫, অনুসন্ধান মান
+  `search/search-quality` ৩৬/৩৬, প্রতারণা প্রতিরোধ
+  `platform/fraud-prevention` ৩২/৩২ — মোট ১৪৩/১৪৩,
+  Coordinator নিজে চালিয়ে যাচাই। স্থিতিশীলতা
+  যাচাইয়ের পর merge।
+- Coordinator ৭৭টি route জীবন্ত পথে বসিয়েছেন (চ্যাট
+  ২২, মডারেশন ২১, রিপোর্ট ১৪, অনুসন্ধান মান ১০,
+  প্রতারণা ১০), প্রতিটি ঠিক একবার, নতুন RBAC code
+  ছাড়া; মডিউল নাম chat/community/search/platform
+  (ভুয়া নাম নেই), catalog ৪৯-ই থাকে। Router
+  ১৯৪০ → ২০১৭। সংঘর্ষ মেলানো: মডারেশন ও রিপোর্ট
+  ব্যবস্থা দুটোই `POST /api/reports` দাবি করে বলে
+  মডারেশনের জমা `moderation/reports`-এ — রিপোর্ট
+  ব্যবস্থার `reports` পৃষ্ঠ অক্ষত।
+- ভূমিকা tenant membership থেকে ও বয়সের শ্রেণি
+  child-safety store থেকে প্রতি অনুরোধে; অজানা বয়স
+  প্রাপ্তবয়স্ক প্রমাণ নয়। মডারেটর grant না থাকলে
+  বাতিল — কোনো tenant ব্যবহারকারী চ্যাট/মডারেশন
+  মডারেটর, রিপোর্ট পর্যালোচক, অনুসন্ধান platform
+  admin বা প্রতারণার internal/reviewer নন; অনুসন্ধান
+  tenant admin কেবল আসল owner/admin membership থেকে।
+- বাঁধা বনাম আটকানো সৎ: প্রতারণা প্রতিরোধের audit
+  chain বাঁধা (fail-closed); চ্যাটের context/delivery/
+  notification/file বাঁধা নয় (তৈরি সৎ ৫০৩
+  `CONTEXT_REQUIRED`, তালিকা গণনা-করা খালি, পৌঁছানো
+  কখনো দাবি নয়), মডারেশনের content/effect/
+  reputation/notify বাঁধা নয় (জমা সৎ ৫০৩
+  `CONTENT_PORT_NOT_CONNECTED`), রিপোর্টের resolver/
+  executor/notifier/evidence বাঁধা নয় (জমা সৎ ৫০৩
+  `TARGET_UNVERIFIABLE`, আমার অভিযোগ গণনা-করা খালি),
+  অনুসন্ধানের source বাঁধা নয় (ফল গণনা-করা খালি,
+  পুনঃসূচক সৎ ৫০৩ `NOT_CONNECTED`)।
+- pg-proof পুনঃগণনা: scope ১২১ → ১২৬ (১২৫ মডিউল
+  scope + platform; নতুন chat-chat-core,
+  community-moderation, community-report-system,
+  search-search-quality, platform-fraud-prevention),
+  migration ২০৩ → ২০৮, প্রতিটির down আছে (আসল
+  PostgreSQL প্রয়োগ প্রমাণিত নয়)।
+- গোনা ফল: merge regression আসল HTTP-তে ২/২, syntax
+  ১৪৮৪/১৪৮৪, OpenAPI ২০১৭ operation (৬৬৯ আসল
+  schema, ১৩৪৮ envelope-only), ১৭৭৬ path, ৪৯
+  মডিউল, drift নেই; পুরো রিপো ৪৮৫৩/৪৮৫৩ পাস,
+  ব্যর্থ ০, typecheck ত্রুটি ০। বিস্তারিত
+  `docs/qa/steps-0491-0515-merge-qa.md`।
+- আটকানো: আসল PostgreSQL migration/RLS ও জীবন্ত
+  pg-proof, চ্যাটের প্রসঙ্গ/পৌঁছানো/ফাইল port,
+  মডারেশনের বিষয়বস্তু ও কার্যকর ব্যবস্থা, রিপোর্টের
+  লক্ষ্য যাচাই ও কার্যকর ব্যবস্থা, অনুসন্ধানের সূচক
+  উৎস, moderator/reviewer/internal grant, ওয়েব/
+  মোবাইল পর্দা, স্থায়ী সংগ্রহ। কোনোটিই পাস বলে
+  চালানো হয়নি। গ্রাহক ০, আয় ০, পাইলট ০।
+
+## ধাপ ৫১৬–৫৪০-এর গোনা প্রমাণ
+
+- পাঁচ বিষয় সমান্তরাল চক্র, সংঘর্ষ নেই: বিজ্ঞাপন
+  কাঠামো `ads/ads-structure` ৩২/৩২, বিশ্লেষণ
+  `analytics/analytics-core` ২২/২২, বহু বিক্রেতা
+  `shop/multi-vendor` ৪৬/৪৬, সদস্যপদ
+  `billing/membership` ৩৪/৩৪, অনলাইন বুকিং
+  `booking/online-booking` ২৬/২৬ — মোট ১৬০/১৬০,
+  Coordinator নিজে চালিয়ে যাচাই। স্থিতিশীলতা
+  যাচাইয়ের পর merge।
+- Coordinator ৮৯টি route জীবন্ত পথে বসিয়েছেন
+  (বিজ্ঞাপন ১৯, বিশ্লেষণ ৯, বহু বিক্রেতা ২৪, সদস্যপদ
+  ২০, অনলাইন বুকিং ১৭), প্রতিটি ঠিক একবার, নতুন
+  RBAC code ছাড়া; মডিউল নাম
+  ads/analytics/shop/billing/booking (ভুয়া নাম নেই),
+  catalog ৪৯-ই থাকে। Router ২০১৭ → ২১০৬। সংঘর্ষ
+  মেলানো: জীবন্ত ads পৃষ্ঠে campaigns submit/pause/
+  report ও জীবন্ত analytics পৃষ্ঠে POST events আগেই
+  থাকায় নতুন পরিবার দুটো `ads-structure` ও
+  `analytics-core` পথে — জীবন্ত পৃষ্ঠ অক্ষত।
+- ভূমিকা tenant membership থেকে ও বয়সের শ্রেণি
+  child-safety store থেকে প্রতি অনুরোধে; অজানা বয়স
+  প্রাপ্তবয়স্ক প্রমাণ নয় (বিজ্ঞাপন পরিবেশিত হয় না,
+  বুকিং ধরা যায় না)। কর্মী grant না থাকলে বাতিল —
+  কোনো tenant ব্যবহারকারী বিজ্ঞাপন পর্যালোচক/platform
+  admin, বিশ্লেষণের internal/director/super admin,
+  marketplace admin/internal service, সদস্যপদের
+  platform admin/billing manager বা বুকিং platform
+  admin নন; মুখের কথায় টাকা/প্রাপ্তবয়স্ক/ops দাবি
+  হয় না।
+- বাঁধা বনাম আটকানো সৎ: বিজ্ঞাপন/বিশ্লেষণ/বহু
+  বিক্রেতার audit chain বাঁধা (fail-closed); বিজ্ঞাপনের
+  payment/bot সংকেত বাঁধা নয় (অর্থায়ন সৎ ৫০৩
+  `PAYMENT_NOT_BOUND`), বিশ্লেষণের ঘটনা-উৎপাদক/scope
+  উৎস বাঁধা নয় (গণনা-করা শূন্য/লেখা ঘটনাই), বহু
+  বিক্রেতার order/refund/payout বাঁধা নয়
+  (অনুমোদনের আগে সব বাতিল, পেআউট সৎ
+  `PAYOUT_UNAVAILABLE`), সদস্যপদের payment/refund
+  বাঁধা নয় (পরিকল্পনা তালিকা গণনা-করা খালি, অধিকার
+  সৎ `none`), বুকিংয়ের payment/refund বাঁধা নয়
+  (নিশ্চিতকরণ সৎ ৫০৩ `PAYMENT_PORT_UNBOUND`, ফেরত
+  অপেক্ষমাণ)।
+- pg-proof পুনঃগণনা: scope ১২৬ → ১৩১ (১৩০ মডিউল
+  scope + platform; নতুন ads-ads-structure,
+  analytics-analytics-core, shop-multi-vendor,
+  billing-membership, booking-online-booking),
+  migration ২০৮ → ২১৩, প্রতিটির down আছে (আসল
+  PostgreSQL প্রয়োগ প্রমাণিত নয়)।
+- গোনা ফল: merge regression আসল HTTP-তে ২/২, syntax
+  ১৫২৩/১৫২৩, OpenAPI ২১০৬ operation (৬৬৯ আসল
+  schema, ১৪৩৭ envelope-only), ১৮৬১ path, ৪৯
+  মডিউল, drift নেই; পুরো রিপো ৫০১৫/৫০১৫ পাস,
+  ব্যর্থ ০, typecheck ত্রুটি ০। বিস্তারিত
+  `docs/qa/steps-0516-0540-merge-qa.md`।
+- আটকানো: আসল PostgreSQL migration/RLS ও জীবন্ত
+  pg-proof, বিজ্ঞাপনের অর্থ সংগ্রহ ও bot সংকেত,
+  বিশ্লেষণের ঘটনা-উৎপাদক ও scope উৎস, বহু বিক্রেতার
+  অর্ডার/ফেরত/পেআউট, সদস্যপদ ও বুকিংয়ের পরিশোধ/
+  ফেরত, reviewer/marketplace-admin/billing/internal/
+  platform grant, ওয়েব/মোবাইল পর্দা, স্থায়ী সংগ্রহ।
+  কোনোটিই পাস বলে চালানো হয়নি। গ্রাহক ০, আয় ০,
+  পাইলট ০।
+
 ## পরের ধাপ
 
-ধাপ ৪৯১ থেকে সমান্তরাল ৫ বিষয় (২৫ ধাপ): চ্যাট
-(৪৯১–৪৯৫), মডারেশন (৪৯৬–৫০০), রিপোর্ট ব্যবস্থা
-(৫০১–৫০৫), অনুসন্ধান মান (৫০৬–৫১০), প্রতারণা
-প্রতিরোধ (৫১১–৫১৫) — পরস্পর-ছোঁয়াহীন ফাইল, যৌথ
-ফাইল Coordinator-এর, প্রতি বিষয়ে Architect →
-Developer → QA → Security, সংঘর্ষে থামা, মান আগে।
-বাকি ধাপ ৪৯১–১০০০, বাকি ১০২ বিষয়।
+ধাপ ৫৪১ থেকে সমান্তরাল ৫ বিষয় (২৫ ধাপ): পডকাস্ট
+(৫৪১–৫৪৫), অনলাইন ইভেন্ট (৫৪৬–৫৫০), থিম কাঠামো
+(৫৫১–৫৫৫), প্লাগইন স্যান্ডবক্স (৫৫৬–৫৬০), SDK
+(৫৬১–৫৬৫) — পরস্পর-ছোঁয়াহীন ফাইল, যৌথ ফাইল
+Coordinator-এর, প্রতি বিষয়ে Architect → Developer →
+QA → Security, সংঘর্ষে থামা, মান আগে।
+বাকি ধাপ ৫৪১–১০০০, বাকি ৯২ বিষয়।

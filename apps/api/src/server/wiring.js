@@ -533,6 +533,56 @@
  * AGE_RESTRICTED, counted-empty lists — never fake
  * success, commission, discount redemption, entitlement
  * or adult verification).
+ *
+ * Steps 491-515 (wiring-steps-0491-0515.js): chat core,
+ * moderation, report system, search quality and fraud
+ * prevention mount 77 operations under chat/community/
+ * search/platform (catalog stays 49), router 1940 ->
+ * 2017; all five teams finished with no collision
+ * (module tests 143/143). Moderation and the report
+ * system both claim POST /api/reports, so moderation
+ * filing mounts under /api/v1/moderation/reports... and
+ * the report system keeps /api/v1/reports.... Membership
+ * and child-safety age band re-read per request; unknown
+ * age is never proven adult. Moderator grant absent =
+ * denied: no tenant user is a chat/moderation moderator,
+ * report reviewer, search platform admin or fraud
+ * internal/reviewer/platform admin by claim. Fraud audit
+ * binds to the tenant audit chain, fail-closed. Chat
+ * context/delivery/notification/file, moderation content/
+ * effect/reputation/notify, report resolver/executor/
+ * notifier/evidence and search source ports stay unbound
+ * by default (honest 503 CONTEXT_REQUIRED /
+ * CONTENT_PORT_NOT_CONNECTED / TARGET_UNVERIFIABLE /
+ * NOT_CONNECTED, counted-empty lists — never fake
+ * delivery, hiding, enforcement or search results).
+ *
+ * Steps 516-540 (wiring-steps-0516-0540.js): ads
+ * structure, analytics core, multi-vendor, membership
+ * and online booking mount 89 operations under
+ * ads/analytics/shop/billing/booking (catalog stays
+ * 49), router 2017 -> 2106; all five teams finished
+ * with no collision (module tests 160/160). The live
+ * ads surface already owns campaigns submit/pause/
+ * report and live analytics owns POST events, so those
+ * families mount under /api/v1/ads-structure/... and
+ * /api/v1/analytics-core/... with live surfaces intact.
+ * Membership and child-safety age band re-read per
+ * request; unknown age is never proven adult, so no ad
+ * is served to an unproven audience. Staff grant absent
+ * = denied: no tenant user is an ads reviewer/platform
+ * admin, analytics internal/director/super admin,
+ * marketplace admin/internal service, membership
+ * platform admin/billing manager or booking platform
+ * admin by claim. Ads/analytics/multi-vendor audits
+ * bind to the tenant audit chain, fail-closed. Ads
+ * payment/bot signal, analytics producers/scope source,
+ * multi-vendor order/refund/payout, membership
+ * payment/refund and booking payment/refund ports stay
+ * unbound by default (honest 503 PAYMENT_NOT_BOUND /
+ * PAYOUT_UNAVAILABLE / PAYMENT_PORT_UNBOUND, counted-
+ * empty lists and ledgers — never fake funding, payout,
+ * entitlement, confirmation or audience).
  */
 import { createApp } from "./app.js";
 import { sessionTokenFromHeaders } from "./session.js";
@@ -729,6 +779,25 @@ import {
   COMMUNITY_GROUP_ROUTE_PERMISSIONS,
   createForumWiring, FORUM_ROUTE_PERMISSIONS,
 } from "./wiring-steps-0466-0490.js";
+import {
+  createChatCoreWiring, CHAT_CORE_ROUTE_PERMISSIONS,
+  createModerationWiring, MODERATION_ROUTE_PERMISSIONS,
+  createReportSystemWiring, REPORT_SYSTEM_ROUTE_PERMISSIONS,
+  createSearchQualityWiring, SEARCH_QUALITY_ROUTE_PERMISSIONS,
+  createFraudPreventionWiring,
+  FRAUD_PREVENTION_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0491-0515.js";
+import {
+  createAdsStructureWiring,
+  ADS_STRUCTURE_ROUTE_PERMISSIONS,
+  createAnalyticsCoreWiring,
+  ANALYTICS_CORE_ROUTE_PERMISSIONS,
+  createMultiVendorWiring,
+  MULTI_VENDOR_ROUTE_PERMISSIONS,
+  createMembershipWiring, MEMBERSHIP_ROUTE_PERMISSIONS,
+  createOnlineBookingWiring,
+  ONLINE_BOOKING_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0516-0540.js";
 
 export { PASSKEY_RATE_LIMITS } from "./passkey-wiring.js";
 
@@ -1232,6 +1301,38 @@ export async function createWiredApp({
   bundleDeps = {},
   communityGroupDeps = {},
   forumDeps = {},
+  // Steps 491-515 host seams: chatCoreDeps { service,
+  // contextChecker, deliveryPort, notificationPort,
+  // fileChecker }, moderationDeps { service, contentPort,
+  // effectPort, reputationPort, notifyPort },
+  // reportSystemDeps { service, targetResolver,
+  // actionExecutor, notifier, evidenceStore },
+  // searchQualityDeps { service, sourcePort },
+  // fraudPreventionDeps { service, auditPort }. Fraud
+  // audit defaults bind to the real tenant audit chain;
+  // context, delivery, content-effect, resolver and
+  // search-source ports stay unbound by default (honest
+  // blocked states, never delivered/hidden/enforced).
+  chatCoreDeps = {},
+  moderationDeps = {},
+  reportSystemDeps = {},
+  searchQualityDeps = {},
+  fraudPreventionDeps = {},
+  // Steps 516-540 host seams: adsStructureDeps { service,
+  // auditPort, paymentPort }, analyticsCoreDeps { service,
+  // audit }, multiVendorDeps { service, orderPort,
+  // refundPort, payoutPort, auditSink }, membershipDeps
+  // { service, paymentPort, refundPort }, onlineBookingDeps
+  // { service, paymentPort, refundPort }. Ads/analytics/
+  // multi-vendor audits default bind to the real tenant
+  // audit chain; payment/order/refund/payout/producer
+  // ports stay unbound by default (honest blocked states,
+  // never fake funding, payout, entitlement or booking).
+  adsStructureDeps = {},
+  analyticsCoreDeps = {},
+  multiVendorDeps = {},
+  membershipDeps = {},
+  onlineBookingDeps = {},
   persistent = false,
   // Wave 17: { env } | { pool } | { adapter } — see postgres-wiring.js.
   // null (default) keeps the in-memory path exactly as before;
@@ -4121,6 +4222,227 @@ export async function createWiredApp({
     ...forumDeps,
     resolveActor: memberActor466,
   });
+  // ---- steps 491-515 construction ----
+  // Membership + child-safety age band re-read per request;
+  // unknown age stays "unknown" (never proven adult), so
+  // child-safety gates stay closed. Moderator grant absent
+  // = denied: every moderator/reviewer/ops/system/platform
+  // flag is false for tenant users until a real staff grant
+  // exists. Search tenant admin only from owner/admin
+  // membership; fraud role stays "member" (never internal,
+  // risk reviewer or platform admin).
+  const memberActor491 = async (ctx) => {
+    const actor = await steps341Actor(() => "member")(ctx);
+    return { ...actor,
+      ageBand: actor.ageBand === "adult" ? "adult"
+        : actor.ageBand === "under13" ||
+          actor.ageBand === "13-17" ? "minor" : "unknown",
+      isModerator: false, isPlatformModerator: false,
+      isReviewer: false, isPlatformAdmin: false,
+      isOps: false, isSystem: false };
+  };
+  const searchActor506 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      r === "owner" || r === "admin" ? "tenant_admin"
+        : "member")(ctx);
+    return { ...actor,
+      ageBand: actor.ageBand === "adult" ? "adult"
+        : actor.ageBand === "under13" ||
+          actor.ageBand === "13-17" ? "minor" : "unknown",
+      isModerator: false, isPlatformModerator: false,
+      isReviewer: false, isPlatformAdmin: false,
+      isOps: false, isSystem: false };
+  };
+  // Chat context/delivery/notification/file: host-only,
+  // unbound by default (creation honest 503
+  // CONTEXT_REQUIRED, no delivery is ever claimed).
+  const chatCore491 = createChatCoreWiring({
+    ...chatCoreDeps,
+    resolveActor: memberActor491,
+  });
+  // Moderation content/effect/reputation/notify: host-only,
+  // unbound by default (filing honest 503
+  // CONTENT_PORT_NOT_CONNECTED, no case invented).
+  const moderation496 = createModerationWiring({
+    ...moderationDeps,
+    resolveActor: memberActor491,
+  });
+  // Report resolver/executor/notifier/evidence: host-only,
+  // unbound by default (filing honest 503
+  // TARGET_UNVERIFIABLE, my-reports counted-empty).
+  const reportSystem501 = createReportSystemWiring({
+    ...reportSystemDeps,
+    resolveActor: memberActor491,
+  });
+  // Search source: host-only, unbound by default (results
+  // counted-empty, reindex honest 503 NOT_CONNECTED).
+  const searchQuality506 = createSearchQualityWiring({
+    ...searchQualityDeps,
+    resolveActor: searchActor506,
+  });
+  // Fraud audit binds to the tenant chain, fail-closed
+  // inside the module; internal/reviewer surfaces refuse
+  // tenant users (role "member").
+  const fraudPrevention511 = createFraudPreventionWiring({
+    ...fraudPreventionDeps,
+    ...(fraudPreventionDeps.now ? {}
+      : { now: () => nowMs() }),
+    ...(fraudPreventionDeps.auditPort ||
+        fraudPreventionDeps.service ? {} : {
+      auditPort: {
+        record: (entry) => tenantAuditAppend({
+          tenantId: entry.tenantId,
+          actorId: entry.actorId ?? entry.actorHash,
+          actorType: "user",
+          action: entry.action,
+          resourceType: "risk_assessment",
+          resourceId: entry.assessmentId ?? undefined,
+          outcome: "success",
+          metadata: {
+            ...(entry.decision ? { decision: entry.decision } : {}),
+            ...(entry.outcome ? { outcome: entry.outcome } : {}),
+            ...(entry.reasonCode
+              ? { reasonCode: entry.reasonCode } : {}),
+            ...(entry.ruleVersion !== undefined
+              ? { ruleVersion: entry.ruleVersion } : {}),
+            ...(entry.count !== undefined
+              ? { count: entry.count } : {}),
+          },
+        }),
+      } }),
+    resolveActor: memberActor491,
+  });
+  // ---- steps 516-540 construction ----
+  // Membership + child-safety age band re-read per
+  // request; unknown age stays "unknown" (never proven
+  // adult), so the ads audience is "unknown" and nothing
+  // is served, and booking child-safety gates stay
+  // closed. Staff grant absent = denied: reviewer,
+  // platform, marketplace-admin, billing and internal
+  // roles are never minted for tenant users.
+  const adsActor516 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      r === "owner" || r === "admin" || r === "staff" ||
+      r === "teacher" ? "advertiser" : "viewer")(ctx);
+    return { ...actor,
+      audience: actor.ageBand === "adult" ? "adult"
+        : "unknown",
+      ageBand: actor.ageBand === "adult" ? "adult"
+        : actor.ageBand === "under13" ||
+          actor.ageBand === "13-17" ? "minor" : "unknown" };
+  };
+  const analyticsActor521 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      r === "owner" || r === "admin" ? "institution_admin"
+        : r === "teacher" ? "teacher" : "member")(ctx);
+    return { ...actor,
+      ageBand: actor.ageBand === "adult" ? "adult"
+        : actor.ageBand === "under13" ||
+          actor.ageBand === "13-17" ? "minor" : "unknown" };
+  };
+  const vendorActor526 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      r === "owner" || r === "admin" || r === "staff" ||
+      r === "teacher" ? "seller" : "buyer")(ctx);
+    return { ...actor,
+      ageBand: actor.ageBand === "adult" ? "adult"
+        : actor.ageBand === "under13" ||
+          actor.ageBand === "13-17" ? "minor" : "unknown" };
+  };
+  const membershipActor531 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      r === "owner" || r === "admin" ? "institution_admin"
+        : "member")(ctx);
+    return { ...actor,
+      ageBand: actor.ageBand === "adult" ? "adult"
+        : actor.ageBand === "under13" ||
+          actor.ageBand === "13-17" ? "minor" : "unknown" };
+  };
+  const bookingActor536 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      r === "owner" || r === "admin" ? "institution_admin"
+        : r === "teacher" ? "teacher" : "learner")(ctx);
+    return { ...actor,
+      ageBand: actor.ageBand === "adult" ? "adult"
+        : actor.ageBand === "under13" ||
+          actor.ageBand === "13-17" ? "minor" : "unknown",
+      guardianConsent: actor.guardianConsent === true };
+  };
+  const auditChainFor = (resourceType) => (entry) =>
+    tenantAuditAppend({
+      tenantId: entry.tenantId,
+      actorId: entry.actorId ?? entry.accountId ?? "system",
+      actorType: "user",
+      // Module actions without a namespace (analytics
+      // overview_read, vendor application_submitted) gain
+      // the resource namespace the audit chain requires.
+      action: entry.action.includes(".") ? entry.action
+        : `${resourceType}.${entry.action}`,
+      resourceType,
+      resourceId: entry.campaignId ?? entry.subjectId ??
+        entry.eventName ?? undefined,
+      outcome: "success",
+      metadata: {
+        ...(entry.role ? { role: entry.role } : {}),
+        ...(entry.detail && typeof entry.detail === "object"
+          ? Object.fromEntries(Object.entries(entry.detail)
+              .filter(([, v]) =>
+                ["string", "number", "boolean"]
+                  .includes(typeof v)))
+          : {}),
+      },
+    });
+  // Ads payment/bot signal: host-only, unbound by
+  // default (funding honest 503 PAYMENT_NOT_BOUND, no
+  // bot verdict claimed). Audit binds to the tenant
+  // chain, fail-closed inside the module.
+  const adsStructure516 = createAdsStructureWiring({
+    ...adsStructureDeps,
+    ...(adsStructureDeps.now ? {} : { now: () => nowMs() }),
+    ...(adsStructureDeps.auditPort ||
+        adsStructureDeps.service ? {} : {
+      auditPort: { record: auditChainFor("ad_campaign") } }),
+    resolveActor: adsActor516,
+  });
+  // Analytics producers/scope source: host-only, unbound
+  // by default (counted recorded events only, scoped
+  // teacher reads fail closed). Audit binds to the
+  // tenant chain, fail-closed inside the module.
+  const analyticsCore521 = createAnalyticsCoreWiring({
+    ...analyticsCoreDeps,
+    ...(analyticsCoreDeps.audit ||
+        analyticsCoreDeps.service ? {} : {
+      audit: auditChainFor("analytics_read") }),
+    resolveActor: analyticsActor521,
+  });
+  // Multi-vendor order/refund/payout: host-only, unbound
+  // by default (payout honest PAYOUT_UNAVAILABLE, sale/
+  // refund internal paths refuse tenant users). Audit
+  // binds to the tenant chain, fail-closed.
+  const multiVendor526 = createMultiVendorWiring({
+    ...multiVendorDeps,
+    ...(multiVendorDeps.auditSink ||
+        multiVendorDeps.service ? {} : {
+      auditSink: auditChainFor("multi_vendor") }),
+    resolveActor: vendorActor526,
+  });
+  // Membership payment/refund: host-only, unbound by
+  // default (join pending_payment, zero entitlement,
+  // confirmation honest 503; no plan without a platform
+  // grant, plan list counted-empty).
+  const membership531 = createMembershipWiring({
+    ...membershipDeps,
+    ...(membershipDeps.now ? {} : { now: () => nowMs() }),
+    resolveActor: membershipActor531,
+  });
+  // Booking payment/refund: host-only, unbound by
+  // default (paid confirmation honest
+  // PAYMENT_PORT_UNBOUND, refunds pending/owed).
+  const onlineBooking536 = createOnlineBookingWiring({
+    ...onlineBookingDeps,
+    ...(onlineBookingDeps.now ? {} : { now: () => nowMs() }),
+    resolveActor: bookingActor536,
+  });
   const app = await createApp({
     hostGuard: (ctx) => hostGuardRef ? hostGuardRef(ctx) : undefined,
     modulesDir,
@@ -5338,6 +5660,30 @@ export async function createWiredApp({
     { name: "community", routes: communityGroup481.routes });
   app.registry.registerModule(
     { name: "community", routes: forum486.routes });
+  // ---- steps 491-515: chat core, moderation, report
+  // system, search quality, fraud prevention ----
+  app.registry.registerModule(
+    { name: "chat", routes: chatCore491.routes });
+  app.registry.registerModule(
+    { name: "community", routes: moderation496.routes });
+  app.registry.registerModule(
+    { name: "community", routes: reportSystem501.routes });
+  app.registry.registerModule(
+    { name: "search", routes: searchQuality506.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: fraudPrevention511.routes });
+  // ---- steps 516-540: ads structure, analytics core,
+  // multi-vendor, membership, online booking ----
+  app.registry.registerModule(
+    { name: "ads", routes: adsStructure516.routes });
+  app.registry.registerModule(
+    { name: "analytics", routes: analyticsCore521.routes });
+  app.registry.registerModule(
+    { name: "shop", routes: multiVendor526.routes });
+  app.registry.registerModule(
+    { name: "billing", routes: membership531.routes });
+  app.registry.registerModule(
+    { name: "booking", routes: onlineBooking536.routes });
   const aiEarning = registerAiEarningModules(app, {
     identity, rbac, now, aiDeps, earningDeps,
   });
@@ -5575,6 +5921,26 @@ export async function createWiredApp({
       communityGroupWiring: communityGroup481,
       forum486: forum486.service,
       forumWiring: forum486,
+      chatCore491: chatCore491.service,
+      chatCoreWiring: chatCore491,
+      moderation496: moderation496.service,
+      moderationWiring: moderation496,
+      reportSystem501: reportSystem501.service,
+      reportSystemWiring: reportSystem501,
+      searchQuality506: searchQuality506.service,
+      searchQualityWiring: searchQuality506,
+      fraudPrevention511: fraudPrevention511.service,
+      fraudPreventionWiring: fraudPrevention511,
+      adsStructure516: adsStructure516.service,
+      adsStructureWiring: adsStructure516,
+      analyticsCore521: analyticsCore521.service,
+      analyticsCoreWiring: analyticsCore521,
+      multiVendor526: multiVendor526.service,
+      multiVendorWiring: multiVendor526,
+      membership531: membership531.service,
+      membershipWiring: membership531,
+      onlineBooking536: onlineBooking536.service,
+      onlineBookingWiring: onlineBooking536,
       ...education, ...marketplace, ...aiEarning, ...infra, ...growth,
     },
     persistence: persistent ? "injected" : pg ? "postgres-partial" : "in-memory",

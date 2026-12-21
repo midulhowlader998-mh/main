@@ -1,3 +1,1903 @@
+                                        "description": "Catalogue action id (condition, transform, set_variable, log, delay, http_request, send_webhook, send_notification, send_email, create_record, update_record, ai_generate, or a registered definition). code/script/eval/shell/sql/... are forbidden."
+                                      },
+                                      "config": {
+                                        "type": "object",
+                                        "additionalProperties": true,
+                                        "description": "Validated strictly against the action's field defs (unknown keys fail); url fields must be public https, secret_ref is a reference id, never a secret value."
+                                      },
+                                      "retry": {
+                                        "type": "object",
+                                        "required": [],
+                                        "properties": {
+                                          "maxAttempts": {
+                                            "type": "integer",
+                                            "minimum": 1,
+                                            "maximum": 3,
+                                            "description": "Default 1."
+                                          },
+                                          "backoffMs": {
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "maximum": 60000
+                                          }
+                                        },
+                                        "additionalProperties": false
+                                      },
+                                      "onError": {
+                                        "description": "\"fail\" (default) | \"continue\" | { goto: stepId }.",
+                                        "oneOf": [
+                                          {
+                                            "type": "string",
+                                            "enum": [
+                                              "fail",
+                                              "continue"
+                                            ]
+                                          },
+                                          {
+                                            "type": "object",
+                                            "required": [
+                                              "goto"
+                                            ],
+                                            "properties": {
+                                              "goto": {
+                                                "type": "string"
+                                              }
+                                            },
+                                            "additionalProperties": false
+                                          }
+                                        ]
+                                      },
+                                      "next": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ],
+                                        "description": "Next step id; not allowed on condition steps."
+                                      },
+                                      "onTrue": {
+                                        "type": "string",
+                                        "description": "Condition steps only, required there."
+                                      },
+                                      "onFalse": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ],
+                                        "description": "Condition steps only."
+                                      }
+                                    },
+                                    "additionalProperties": true
+                                  },
+                                  "minItems": 1,
+                                  "maxItems": 50,
+                                  "description": "1-50 steps forming a DAG: no cycles, no unreachable steps."
+                                },
+                                "entryStepId": {
+                                  "type": "string",
+                                  "description": "Defaults to steps[0].id."
+                                },
+                                "limits": {
+                                  "type": "object",
+                                  "required": [],
+                                  "properties": {
+                                    "maxStepsPerRun": {
+                                      "type": "integer",
+                                      "minimum": 1,
+                                      "maximum": 50,
+                                      "description": "Default 50."
+                                    },
+                                    "maxCostUnitsPerRun": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 100000,
+                                      "description": "Default 500; the worst-path estimate must fit inside it."
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                }
+                              },
+                              "additionalProperties": true
+                            },
+                            "estimatedMaxCostUnits": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "createdAt": {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            "updatedAt": {
+                              "type": "string",
+                              "format": "date-time"
+                            }
+                          },
+                          "additionalProperties": false
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "402": {
+            "description": "402 PAYMENT_REQUIRED — paid template without a host-verified payment confirmation matching price+currency exactly.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "description": "404 TEMPLATE_NOT_FOUND — missing, or not approved and not own-tenant.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "422 TEMPLATE_NOT_APPROVED / SECRET_MAPPING_REQUIRED / VALIDATION_FAILED (installed definition invalid).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "description": "503 MODULE_DISABLED — module kill-switch off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/automation/templates/{id}/review": {
+      "post": {
+        "operationId": "automation_post_api_v1_automation_templates_by_id_review",
+        "summary": "Approve or reject a pending template (moderator)",
+        "description": "Verified session plus the RBAC grant `platform.content.moderate` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "automation"
+        ],
+        "x-module": "automation",
+        "x-permission": "platform.content.moderate",
+        "x-schema-status": "documented",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The author cannot review their own template (403 SELF_REVIEW).",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "decision"
+                ],
+                "properties": {
+                  "decision": {
+                    "type": "string",
+                    "enum": [
+                      "approved",
+                      "rejected"
+                    ]
+                  },
+                  "reason": {
+                    "description": "Required (truthy) when rejecting; stored as sent."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The reviewed template.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "authorTenantId",
+                        "authorId",
+                        "slug",
+                        "installs",
+                        "createdAt",
+                        "name",
+                        "description",
+                        "category",
+                        "priceMinor",
+                        "currency",
+                        "version",
+                        "definition",
+                        "requiredSecrets",
+                        "status",
+                        "review",
+                        "updatedAt"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "authorTenantId": {
+                          "type": "string"
+                        },
+                        "authorId": {
+                          "type": "string"
+                        },
+                        "slug": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9-]{2,63}$"
+                        },
+                        "installs": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "name": {
+                          "type": "object",
+                          "required": [
+                            "bn",
+                            "en"
+                          ],
+                          "properties": {
+                            "bn": {
+                              "type": "string",
+                              "minLength": 1,
+                              "description": "Non-blank Bangla text (required)."
+                            },
+                            "en": {
+                              "type": "string",
+                              "minLength": 1,
+                              "description": "Non-blank English text (required)."
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "description": {
+                          "type": "object",
+                          "required": [
+                            "bn",
+                            "en"
+                          ],
+                          "properties": {
+                            "bn": {
+                              "type": "string",
+                              "minLength": 1,
+                              "description": "Non-blank Bangla text (required)."
+                            },
+                            "en": {
+                              "type": "string",
+                              "minLength": 1,
+                              "description": "Non-blank English text (required)."
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "category": {
+                          "type": "string",
+                          "enum": [
+                            "education",
+                            "productivity",
+                            "finance",
+                            "commerce",
+                            "communication",
+                            "utility",
+                            "other"
+                          ]
+                        },
+                        "priceMinor": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "currency": {
+                          "type": "string",
+                          "pattern": "^[A-Z]{3}$"
+                        },
+                        "version": {
+                          "type": "string",
+                          "pattern": "^\\d+\\.\\d+\\.\\d+$"
+                        },
+                        "definition": {
+                          "type": "object",
+                          "required": [
+                            "name",
+                            "trigger",
+                            "steps"
+                          ],
+                          "description": "Workflow definition with every secretRef stripped into a $secret:<name> placeholder — a template carries no secrets.",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "minLength": 3,
+                              "maxLength": 120
+                            },
+                            "trigger": {
+                              "type": "object",
+                              "required": [
+                                "type"
+                              ],
+                              "properties": {
+                                "type": {
+                                  "type": "string",
+                                  "description": "Catalogue trigger id: manual | schedule (config.cron 5-field, config.timezone IANA) | webhook (config.secretRef required) | event (config.event dotted name, optional config.filter equality match)."
+                                },
+                                "config": {
+                                  "type": "object",
+                                  "additionalProperties": true
+                                }
+                              },
+                              "additionalProperties": false
+                            },
+                            "steps": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "required": [
+                                  "id",
+                                  "action"
+                                ],
+                                "description": "One DAG step. Extra keys are preserved as sent. Templates in config may reference {{trigger.*}}, {{vars.*}} and {{steps.<id>.output.*}} only.",
+                                "properties": {
+                                  "id": {
+                                    "type": "string",
+                                    "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+                                  },
+                                  "action": {
+                                    "type": "string",
+                                    "description": "Catalogue action id (condition, transform, set_variable, log, delay, http_request, send_webhook, send_notification, send_email, create_record, update_record, ai_generate, or a registered definition). code/script/eval/shell/sql/... are forbidden."
+                                  },
+                                  "config": {
+                                    "type": "object",
+                                    "additionalProperties": true,
+                                    "description": "Validated strictly against the action's field defs (unknown keys fail); url fields must be public https, secret_ref is a reference id, never a secret value."
+                                  },
+                                  "retry": {
+                                    "type": "object",
+                                    "required": [],
+                                    "properties": {
+                                      "maxAttempts": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 3,
+                                        "description": "Default 1."
+                                      },
+                                      "backoffMs": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "maximum": 60000
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  },
+                                  "onError": {
+                                    "description": "\"fail\" (default) | \"continue\" | { goto: stepId }.",
+                                    "oneOf": [
+                                      {
+                                        "type": "string",
+                                        "enum": [
+                                          "fail",
+                                          "continue"
+                                        ]
+                                      },
+                                      {
+                                        "type": "object",
+                                        "required": [
+                                          "goto"
+                                        ],
+                                        "properties": {
+                                          "goto": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "additionalProperties": false
+                                      }
+                                    ]
+                                  },
+                                  "next": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ],
+                                    "description": "Next step id; not allowed on condition steps."
+                                  },
+                                  "onTrue": {
+                                    "type": "string",
+                                    "description": "Condition steps only, required there."
+                                  },
+                                  "onFalse": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ],
+                                    "description": "Condition steps only."
+                                  }
+                                },
+                                "additionalProperties": true
+                              },
+                              "minItems": 1,
+                              "maxItems": 50,
+                              "description": "1-50 steps forming a DAG: no cycles, no unreachable steps."
+                            },
+                            "entryStepId": {
+                              "type": "string",
+                              "description": "Defaults to steps[0].id."
+                            },
+                            "limits": {
+                              "type": "object",
+                              "required": [],
+                              "properties": {
+                                "maxStepsPerRun": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 50,
+                                  "description": "Default 50."
+                                },
+                                "maxCostUnitsPerRun": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 100000,
+                                  "description": "Default 500; the worst-path estimate must fit inside it."
+                                }
+                              },
+                              "additionalProperties": false
+                            }
+                          },
+                          "additionalProperties": true
+                        },
+                        "requiredSecrets": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "name",
+                              "placeholder"
+                            ],
+                            "properties": {
+                              "name": {
+                                "type": "string"
+                              },
+                              "placeholder": {
+                                "type": "string"
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "pending_review",
+                            "approved",
+                            "rejected"
+                          ]
+                        },
+                        "review": {
+                          "oneOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "type": "object",
+                              "required": [
+                                "reviewerId",
+                                "decision",
+                                "reason",
+                                "at"
+                              ],
+                              "properties": {
+                                "reviewerId": {
+                                  "type": "string"
+                                },
+                                "decision": {
+                                  "type": "string",
+                                  "enum": [
+                                    "approved",
+                                    "rejected"
+                                  ]
+                                },
+                                "reason": {
+                                  "description": "Reason as sent; null when absent."
+                                },
+                                "at": {
+                                  "type": "string",
+                                  "format": "date-time"
+                                }
+                              },
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400 DECISION_INVALID / REASON_REQUIRED (reject without a reason).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "403 SELF_REVIEW — author reviewing their own template.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404 TEMPLATE_NOT_FOUND — no such template.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "422 TEMPLATE_NOT_PENDING — template is not pending review.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/v1/automation/tenants/{tenantId}/quota": {
+      "post": {
+        "operationId": "automation_post_api_v1_automation_tenants_by_tenantId_quota",
+        "summary": "Set a tenant's quota limits (platform configure)",
+        "description": "Verified session plus the RBAC grant `platform.system.configure` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "automation"
+        ],
+        "x-module": "automation",
+        "x-permission": "platform.system.configure",
+        "x-schema-status": "documented",
+        "parameters": [
+          {
+            "name": "tenantId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Only fields present change; merged limits must all be non-negative integers (400 QUOTA_INVALID).",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "maxRunsPerPeriod": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "maxStepsPerPeriod": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "maxCostUnitsPerPeriod": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "maxConcurrentRuns": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The tenant's effective limits.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "tenantId",
+                        "limits"
+                      ],
+                      "properties": {
+                        "tenantId": {
+                          "type": "string"
+                        },
+                        "limits": {
+                          "type": "object",
+                          "required": [
+                            "maxRunsPerPeriod",
+                            "maxStepsPerPeriod",
+                            "maxCostUnitsPerPeriod",
+                            "maxConcurrentRuns"
+                          ],
+                          "properties": {
+                            "maxRunsPerPeriod": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "maxStepsPerPeriod": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "maxCostUnitsPerPeriod": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "maxConcurrentRuns": {
+                              "type": "integer",
+                              "minimum": 0
+                            }
+                          },
+                          "additionalProperties": false
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400 QUOTA_INVALID — a limit is not a non-negative integer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/v1/automation/tenants/{tenantId}/workflows/{id}/webhook": {
+      "post": {
+        "operationId": "automation_post_api_v1_automation_tenants_by_tenantId_workflows_by_id_webhook",
+        "summary": "Inbound signed webhook firing a webhook-trigger workflow",
+        "description": "Signed webhook: no session; the handler verifies the provider signature before acting.",
+        "tags": [
+          "automation"
+        ],
+        "x-module": "automation",
+        "x-permission": "public:signature-verified",
+        "x-schema-status": "documented",
+        "security": [],
+        "parameters": [
+          {
+            "name": "tenantId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-automation-signature",
+            "in": "header",
+            "required": true,
+            "description": "t=<unix>,v1=<hmac-sha256 hex> over \"<t>.<rawBody>\" with the workflow's resolved secret; 300s freshness window. The tenant id in the path is addressing, not authority — the signature is.",
+            "schema": {
+              "type": "string",
+              "pattern": "^t=\\d+,v1=[0-9a-fA-F]{64}$"
+            }
+          },
+          {
+            "name": "x-automation-event-id",
+            "in": "header",
+            "required": true,
+            "description": "Replay-protection id; becomes the run idempotency key.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "description": "The webhook payload object; signed over the exact raw bytes, then parsed as JSON (non-JSON 400 PAYLOAD_INVALID)."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Replayed event id: the original run, deduplicated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "matched",
+                        "run",
+                        "deduplicated"
+                      ],
+                      "properties": {
+                        "matched": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        },
+                        "run": {
+                          "type": "object",
+                          "required": [
+                            "id",
+                            "tenantId",
+                            "workflowId",
+                            "workflowVersion",
+                            "status",
+                            "reason",
+                            "source",
+                            "idempotencyKey",
+                            "payloadHash",
+                            "context",
+                            "steps",
+                            "logs",
+                            "executedSteps",
+                            "costUnits",
+                            "runQuotaCharged",
+                            "cancelRequested",
+                            "nextStepId",
+                            "resumeAt",
+                            "createdAt",
+                            "updatedAt",
+                            "startedAt",
+                            "finishedAt"
+                          ],
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "tenantId": {
+                              "type": "string"
+                            },
+                            "workflowId": {
+                              "type": "string"
+                            },
+                            "workflowVersion": {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "queued",
+                                "held_disabled",
+                                "running",
+                                "waiting",
+                                "succeeded",
+                                "failed",
+                                "quota_exceeded",
+                                "cancelled"
+                              ]
+                            },
+                            "reason": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "description": "executions_disabled | concurrency_limit | quota_* | max_steps_per_run | max_cost_units_per_run | cancelled_by_caller | failing step's error code; null otherwise."
+                            },
+                            "source": {
+                              "type": "string",
+                              "description": "Trigger type that fired the run."
+                            },
+                            "idempotencyKey": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "payloadHash": {
+                              "type": "string",
+                              "description": "SHA-256 of payload+source, for idempotency comparison."
+                            },
+                            "context": {
+                              "type": "object",
+                              "required": [
+                                "trigger",
+                                "vars",
+                                "steps"
+                              ],
+                              "properties": {
+                                "trigger": {
+                                  "type": "object",
+                                  "additionalProperties": true
+                                },
+                                "vars": {
+                                  "type": "object",
+                                  "additionalProperties": true
+                                },
+                                "steps": {
+                                  "type": "object",
+                                  "additionalProperties": {
+                                    "type": "object",
+                                    "required": [
+                                      "output",
+                                      "status"
+                                    ],
+                                    "properties": {
+                                      "output": {
+                                        "description": "Step output or null."
+                                      },
+                                      "status": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  }
+                                }
+                              },
+                              "additionalProperties": false
+                            },
+                            "steps": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "required": [
+                                  "id",
+                                  "action",
+                                  "status",
+                                  "attempts",
+                                  "output",
+                                  "error",
+                                  "errorCode",
+                                  "reason",
+                                  "startedAt",
+                                  "finishedAt"
+                                ],
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "action": {
+                                    "type": "string"
+                                  },
+                                  "status": {
+                                    "type": "string",
+                                    "enum": [
+                                      "pending",
+                                      "running",
+                                      "waiting",
+                                      "succeeded",
+                                      "failed",
+                                      "no_handler",
+                                      "quota_exceeded",
+                                      "cancelled",
+                                      "skipped"
+                                    ]
+                                  },
+                                  "attempts": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "required": [
+                                        "attempt",
+                                        "at",
+                                        "outcome"
+                                      ],
+                                      "properties": {
+                                        "attempt": {
+                                          "type": "integer",
+                                          "minimum": 1
+                                        },
+                                        "at": {
+                                          "type": "string",
+                                          "format": "date-time"
+                                        },
+                                        "outcome": {
+                                          "type": "string",
+                                          "description": "\"running\", then \"error\" on a failed attempt."
+                                        },
+                                        "errorCode": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "output": {
+                                    "description": "Step output object, or null before/without success."
+                                  },
+                                  "error": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "errorCode": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "reason": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ],
+                                    "description": "e.g. max_steps_per_run, max_cost_units_per_run, quota_runs/steps/costUnits."
+                                  },
+                                  "startedAt": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ],
+                                    "format": "date-time"
+                                  },
+                                  "finishedAt": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ],
+                                    "format": "date-time"
+                                  }
+                                },
+                                "additionalProperties": false
+                              }
+                            },
+                            "logs": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "required": [
+                                  "at",
+                                  "stepId",
+                                  "message"
+                                ],
+                                "properties": {
+                                  "at": {
+                                    "type": "string",
+                                    "format": "date-time"
+                                  },
+                                  "stepId": {
+                                    "type": "string"
+                                  },
+                                  "message": {
+                                    "type": "string",
+                                    "maxLength": 500
+                                  }
+                                },
+                                "additionalProperties": false
+                              }
+                            },
+                            "executedSteps": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "costUnits": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "runQuotaCharged": {
+                              "type": "boolean"
+                            },
+                            "cancelRequested": {
+                              "type": "boolean"
+                            },
+                            "nextStepId": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "resumeAt": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "format": "date-time"
+                            },
+                            "createdAt": {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            "updatedAt": {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            "startedAt": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "format": "date-time"
+                            },
+                            "finishedAt": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "format": "date-time"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "deduplicated": {
+                          "type": "boolean",
+                          "description": "True when an idempotency key replayed an existing run (200 instead of 201)."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Run created from the webhook payload.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "matched",
+                        "run",
+                        "deduplicated"
+                      ],
+                      "properties": {
+                        "matched": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        },
+                        "run": {
+                          "type": "object",
+                          "required": [
+                            "id",
+                            "tenantId",
+                            "workflowId",
+                            "workflowVersion",
+                            "status",
+                            "reason",
+                            "source",
+                            "idempotencyKey",
+                            "payloadHash",
+                            "context",
+                            "steps",
+                            "logs",
+                            "executedSteps",
+                            "costUnits",
+                            "runQuotaCharged",
+                            "cancelRequested",
+                            "nextStepId",
+                            "resumeAt",
+                            "createdAt",
+                            "updatedAt",
+                            "startedAt",
+                            "finishedAt"
+                          ],
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "tenantId": {
+                              "type": "string"
+                            },
+                            "workflowId": {
+                              "type": "string"
+                            },
+                            "workflowVersion": {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "queued",
+                                "held_disabled",
+                                "running",
+                                "waiting",
+                                "succeeded",
+                                "failed",
+                                "quota_exceeded",
+                                "cancelled"
+                              ]
+                            },
+                            "reason": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "description": "executions_disabled | concurrency_limit | quota_* | max_steps_per_run | max_cost_units_per_run | cancelled_by_caller | failing step's error code; null otherwise."
+                            },
+                            "source": {
+                              "type": "string",
+                              "description": "Trigger type that fired the run."
+                            },
+                            "idempotencyKey": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "payloadHash": {
+                              "type": "string",
+                              "description": "SHA-256 of payload+source, for idempotency comparison."
+                            },
+                            "context": {
+                              "type": "object",
+                              "required": [
+                                "trigger",
+                                "vars",
+                                "steps"
+                              ],
+                              "properties": {
+                                "trigger": {
+                                  "type": "object",
+                                  "additionalProperties": true
+                                },
+                                "vars": {
+                                  "type": "object",
+                                  "additionalProperties": true
+                                },
+                                "steps": {
+                                  "type": "object",
+                                  "additionalProperties": {
+                                    "type": "object",
+                                    "required": [
+                                      "output",
+                                      "status"
+                                    ],
+                                    "properties": {
+                                      "output": {
+                                        "description": "Step output or null."
+                                      },
+                                      "status": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  }
+                                }
+                              },
+                              "additionalProperties": false
+                            },
+                            "steps": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "required": [
+                                  "id",
+                                  "action",
+                                  "status",
+                                  "attempts",
+                                  "output",
+                                  "error",
+                                  "errorCode",
+                                  "reason",
+                                  "startedAt",
+                                  "finishedAt"
+                                ],
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "action": {
+                                    "type": "string"
+                                  },
+                                  "status": {
+                                    "type": "string",
+                                    "enum": [
+                                      "pending",
+                                      "running",
+                                      "waiting",
+                                      "succeeded",
+                                      "failed",
+                                      "no_handler",
+                                      "quota_exceeded",
+                                      "cancelled",
+                                      "skipped"
+                                    ]
+                                  },
+                                  "attempts": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "required": [
+                                        "attempt",
+                                        "at",
+                                        "outcome"
+                                      ],
+                                      "properties": {
+                                        "attempt": {
+                                          "type": "integer",
+                                          "minimum": 1
+                                        },
+                                        "at": {
+                                          "type": "string",
+                                          "format": "date-time"
+                                        },
+                                        "outcome": {
+                                          "type": "string",
+                                          "description": "\"running\", then \"error\" on a failed attempt."
+                                        },
+                                        "errorCode": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "output": {
+                                    "description": "Step output object, or null before/without success."
+                                  },
+                                  "error": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "errorCode": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "reason": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ],
+                                    "description": "e.g. max_steps_per_run, max_cost_units_per_run, quota_runs/steps/costUnits."
+                                  },
+                                  "startedAt": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ],
+                                    "format": "date-time"
+                                  },
+                                  "finishedAt": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ],
+                                    "format": "date-time"
+                                  }
+                                },
+                                "additionalProperties": false
+                              }
+                            },
+                            "logs": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "required": [
+                                  "at",
+                                  "stepId",
+                                  "message"
+                                ],
+                                "properties": {
+                                  "at": {
+                                    "type": "string",
+                                    "format": "date-time"
+                                  },
+                                  "stepId": {
+                                    "type": "string"
+                                  },
+                                  "message": {
+                                    "type": "string",
+                                    "maxLength": 500
+                                  }
+                                },
+                                "additionalProperties": false
+                              }
+                            },
+                            "executedSteps": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "costUnits": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "runQuotaCharged": {
+                              "type": "boolean"
+                            },
+                            "cancelRequested": {
+                              "type": "boolean"
+                            },
+                            "nextStepId": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "resumeAt": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "format": "date-time"
+                            },
+                            "createdAt": {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            "updatedAt": {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            "startedAt": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "format": "date-time"
+                            },
+                            "finishedAt": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "format": "date-time"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "deduplicated": {
+                          "type": "boolean",
+                          "description": "True when an idempotency key replayed an existing run (200 instead of 201)."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400 EVENT_ID_REQUIRED / PAYLOAD_INVALID — missing event-id header, non-JSON or oversized/forbidden payload.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401 SIGNATURE_INVALID — malformed, stale or mismatched signature (details.reason).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404 WORKFLOW_NOT_FOUND — missing or another tenant's workflow.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409 IDEMPOTENCY_CONFLICT — event id reused with a different payload.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "422 TRIGGER_MISMATCH (not a webhook workflow) / WORKFLOW_NOT_ENABLED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "description": "503 MODULE_DISABLED (webhookInbound off) / NO_HANDLER (no secret resolver injected — nothing runs) / SECRET_NOT_FOUND.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/automation/workflows": {
+      "get": {
+        "operationId": "automation_get_api_v1_automation_workflows",
+        "summary": "List the bound tenant's workflows",
+        "description": "Verified session plus the RBAC grant `tenant.integration.manage` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "automation"
+        ],
+        "x-module": "automation",
+        "x-permission": "tenant.integration.manage",
+        "x-schema-status": "documented",
+        "responses": {
+          "200": {
+            "description": "Workflows of the session-bound tenant only.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "workflows"
+                      ],
+                      "properties": {
+                        "workflows": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "id",
+                              "tenantId",
+                              "ownerId",
+                              "name",
+                              "status",
+                              "version",
+                              "definition",
+                              "estimatedMaxCostUnits",
+                              "createdAt",
+                              "updatedAt"
+                            ],
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "tenantId": {
+                                "type": "string",
+                                "description": "The session-bound tenant."
+                              },
+                              "ownerId": {
+                                "type": "string",
+                                "description": "Creating account."
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "draft",
+                                  "enabled",
+                                  "disabled"
+                                ]
+                              },
+                              "version": {
+                                "type": "integer",
+                                "minimum": 1
+                              },
+                              "definition": {
+                                "type": "object",
+                                "required": [
+                                  "name",
+                                  "trigger",
+                                  "steps"
+                                ],
+                                "description": "Workflow builder definition (max 256KB JSON, nesting depth 8, forbidden code keys anywhere are refused). The stored value is normalised: entryStepId/limits defaults filled, schedule timezone defaults to Asia/Dhaka, step config/retry/onError/next defaults filled. Extra top-level keys are preserved as sent.",
+                                "properties": {
+                                  "name": {
+                                    "type": "string",
+                                    "minLength": 3,
+                                    "maxLength": 120
+                                  },
+                                  "trigger": {
+                                    "type": "object",
+                                    "required": [
+                                      "type"
+                                    ],
+                                    "properties": {
+                                      "type": {
+                                        "type": "string",
+                                        "description": "Catalogue trigger id: manual | schedule (config.cron 5-field, config.timezone IANA) | webhook (config.secretRef required) | event (config.event dotted name, optional config.filter equality match)."
+                                      },
+                                      "config": {
+                                        "type": "object",
+                                        "additionalProperties": true
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  },
+                                  "steps": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "required": [
+                                        "id",
+                                        "action"
+                                      ],
+                                      "description": "One DAG step. Extra keys are preserved as sent. Templates in config may reference {{trigger.*}}, {{vars.*}} and {{steps.<id>.output.*}} only.",
+                                      "properties": {
+                                        "id": {
+                                          "type": "string",
+                                          "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+                                        },
+                                        "action": {
+                                          "type": "string",
+                                          "description": "Catalogue action id (condition, transform, set_variable, log, delay, http_request, send_webhook, send_notification, send_email, create_record, update_record, ai_generate, or a registered definition). code/script/eval/shell/sql/... are forbidden."
+                                        },
+                                        "config": {
+                                          "type": "object",
+                                          "additionalProperties": true,
+                                          "description": "Validated strictly against the action's field defs (unknown keys fail); url fields must be public https, secret_ref is a reference id, never a secret value."
+                                        },
+                                        "retry": {
+                                          "type": "object",
+                                          "required": [],
+                                          "properties": {
+                                            "maxAttempts": {
+                                              "type": "integer",
+                                              "minimum": 1,
+                                              "maximum": 3,
+                                              "description": "Default 1."
+                                            },
+                                            "backoffMs": {
+                                              "type": "integer",
+                                              "minimum": 0,
+                                              "maximum": 60000
+                                            }
+                                          },
+                                          "additionalProperties": false
+                                        },
+                                        "onError": {
+                                          "description": "\"fail\" (default) | \"continue\" | { goto: stepId }.",
+                                          "oneOf": [
+                                            {
+                                              "type": "string",
+                                              "enum": [
+                                                "fail",
+                                                "continue"
+                                              ]
+                                            },
+                                            {
+                                              "type": "object",
+                                              "required": [
+                                                "goto"
+                                              ],
+                                              "properties": {
+                                                "goto": {
+                                                  "type": "string"
+                                                }
+                                              },
+                                              "additionalProperties": false
+                                            }
+                                          ]
+                                        },
+                                        "next": {
+                                          "type": [
+                                            "string",
+                                            "null"
+                                          ],
+                                          "description": "Next step id; not allowed on condition steps."
+                                        },
+                                        "onTrue": {
+                                          "type": "string",
+                                          "description": "Condition steps only, required there."
+                                        },
+                                        "onFalse": {
+                                          "type": [
+                                            "string",
+                                            "null"
+                                          ],
+                                          "description": "Condition steps only."
+                                        }
+                                      },
+                                      "additionalProperties": true
+                                    },
+                                    "minItems": 1,
+                                    "maxItems": 50,
+                                    "description": "1-50 steps forming a DAG: no cycles, no unreachable steps."
+                                  },
+                                  "entryStepId": {
+                                    "type": "string",
+                                    "description": "Defaults to steps[0].id."
+                                  },
+                                  "limits": {
+                                    "type": "object",
+                                    "required": [],
+                                    "properties": {
+                                      "maxStepsPerRun": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 50,
+                                        "description": "Default 50."
+                                      },
+                                      "maxCostUnitsPerRun": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "maximum": 100000,
+                                        "description": "Default 500; the worst-path estimate must fit inside it."
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "additionalProperties": true
+                              },
+                              "estimatedMaxCostUnits": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "createdAt": {
+                                "type": "string",
+                                "format": "date-time"
+                              },
+                              "updatedAt": {
+                                "type": "string",
+                                "format": "date-time"
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      },
+      "post": {
+        "operationId": "automation_post_api_v1_automation_workflows",
+        "summary": "Create a draft workflow in the bound tenant",
+        "description": "Verified session plus the RBAC grant `tenant.integration.manage` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "automation"
+        ],
+        "x-module": "automation",
+        "x-permission": "tenant.integration.manage",
+        "x-schema-status": "documented",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Body tenantId/actorId are never read; tenant and actor come from the session.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "definition"
+                ],
+                "properties": {
+                  "definition": {
+                    "type": "object",
+                    "required": [
+                      "name",
+                      "trigger",
+                      "steps"
+                    ],
                     "description": "Workflow builder definition (max 256KB JSON, nesting depth 8, forbidden code keys anywhere are refused). The stored value is normalised: entryStepId/limits defaults filled, schedule timezone defaults to Asia/Dhaka, step config/retry/onError/next defaults filled. Extra top-level keys are preserved as sent.",
                     "properties": {
                       "name": {
@@ -6975,2469 +8875,3 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/book-catalog/books/{id}/archive": {
-      "post": {
-        "operationId": "books_post_api_v1_book_catalog_books_by_id_archive",
-        "summary": "POST /api/v1/book-catalog/books/:id/archive",
-        "description": "Verified session plus the RBAC grant `tenant.resource.update` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "tenant.resource.update",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/book-catalog/books/{id}/audit": {
-      "get": {
-        "operationId": "books_get_api_v1_book_catalog_books_by_id_audit",
-        "summary": "GET /api/v1/book-catalog/books/:id/audit",
-        "description": "Verified session plus the RBAC grant `tenant.audit.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "tenant.audit.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/book-catalog/books/{id}/chapters": {
-      "post": {
-        "operationId": "books_post_api_v1_book_catalog_books_by_id_chapters",
-        "summary": "POST /api/v1/book-catalog/books/:id/chapters",
-        "description": "Verified session plus the RBAC grant `tenant.resource.update` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "tenant.resource.update",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/book-catalog/books/{id}/chapters/{chapterId}": {
-      "delete": {
-        "operationId": "books_delete_api_v1_book_catalog_books_by_id_chapters_by_chapterId",
-        "summary": "DELETE /api/v1/book-catalog/books/:id/chapters/:chapterId",
-        "description": "Verified session plus the RBAC grant `tenant.resource.update` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "tenant.resource.update",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "chapterId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/book-catalog/books/{id}/chapters/{chapterId}/file": {
-      "post": {
-        "operationId": "books_post_api_v1_book_catalog_books_by_id_chapters_by_chapterId_file",
-        "summary": "POST /api/v1/book-catalog/books/:id/chapters/:chapterId/file",
-        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "tenant.resource.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "chapterId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/book-catalog/books/{id}/chapters/{chapterId}/read": {
-      "post": {
-        "operationId": "books_post_api_v1_book_catalog_books_by_id_chapters_by_chapterId_read",
-        "summary": "POST /api/v1/book-catalog/books/:id/chapters/:chapterId/read",
-        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "tenant.resource.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "chapterId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/book-catalog/books/{id}/chapters/{chapterId}/reorder": {
-      "post": {
-        "operationId": "books_post_api_v1_book_catalog_books_by_id_chapters_by_chapterId_reorder",
-        "summary": "POST /api/v1/book-catalog/books/:id/chapters/:chapterId/reorder",
-        "description": "Verified session plus the RBAC grant `tenant.resource.update` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "tenant.resource.update",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "chapterId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/book-catalog/books/{id}/edition": {
-      "post": {
-        "operationId": "books_post_api_v1_book_catalog_books_by_id_edition",
-        "summary": "POST /api/v1/book-catalog/books/:id/edition",
-        "description": "Verified session plus the RBAC grant `tenant.resource.update` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "tenant.resource.update",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/book-catalog/books/{id}/price": {
-      "post": {
-        "operationId": "books_post_api_v1_book_catalog_books_by_id_price",
-        "summary": "POST /api/v1/book-catalog/books/:id/price",
-        "description": "Verified session plus the RBAC grant `tenant.resource.update` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "tenant.resource.update",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/book-catalog/books/{id}/review": {
-      "post": {
-        "operationId": "books_post_api_v1_book_catalog_books_by_id_review",
-        "summary": "POST /api/v1/book-catalog/books/:id/review",
-        "description": "Verified session plus the RBAC grant `tenant.resource.publish` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "tenant.resource.publish",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/book-catalog/books/{id}/reviews": {
-      "get": {
-        "operationId": "books_get_api_v1_book_catalog_books_by_id_reviews",
-        "summary": "GET /api/v1/book-catalog/books/:id/reviews",
-        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "tenant.resource.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/book-catalog/books/{id}/screen": {
-      "get": {
-        "operationId": "books_get_api_v1_book_catalog_books_by_id_screen",
-        "summary": "GET /api/v1/book-catalog/books/:id/screen",
-        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "tenant.resource.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/book-catalog/books/{id}/submit": {
-      "post": {
-        "operationId": "books_post_api_v1_book_catalog_books_by_id_submit",
-        "summary": "POST /api/v1/book-catalog/books/:id/submit",
-        "description": "Verified session plus the RBAC grant `tenant.resource.update` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "tenant.resource.update",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/book-catalog/books/{id}/transfer": {
-      "post": {
-        "operationId": "books_post_api_v1_book_catalog_books_by_id_transfer",
-        "summary": "POST /api/v1/book-catalog/books/:id/transfer",
-        "description": "Verified session plus the RBAC grant `tenant.resource.update` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "tenant.resource.update",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/book-catalog/books/{id}/versions": {
-      "get": {
-        "operationId": "books_get_api_v1_book_catalog_books_by_id_versions",
-        "summary": "GET /api/v1/book-catalog/books/:id/versions",
-        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "tenant.resource.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/book-catalog/books/{id}/withdraw": {
-      "post": {
-        "operationId": "books_post_api_v1_book_catalog_books_by_id_withdraw",
-        "summary": "POST /api/v1/book-catalog/books/:id/withdraw",
-        "description": "Verified session plus the RBAC grant `tenant.resource.update` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "tenant.resource.update",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/book-catalog/my-books": {
-      "get": {
-        "operationId": "books_get_api_v1_book_catalog_my_books",
-        "summary": "GET /api/v1/book-catalog/my-books",
-        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "books"
-        ],
-        "x-module": "books",
-        "x-permission": "tenant.resource.read",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/admin/audit": {
-      "get": {
-        "operationId": "booking_get_api_v1_booking_admin_audit",
-        "summary": "GET /api/v1/booking/admin/audit",
-        "description": "Verified session plus the RBAC grant `platform.audit.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "platform.audit.read",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/admin/bookings": {
-      "get": {
-        "operationId": "booking_get_api_v1_booking_admin_bookings",
-        "summary": "GET /api/v1/booking/admin/bookings",
-        "description": "Verified session plus the RBAC grant `platform.support.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "platform.support.read",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/admin/summary": {
-      "get": {
-        "operationId": "booking_get_api_v1_booking_admin_summary",
-        "summary": "GET /api/v1/booking/admin/summary",
-        "description": "Verified session plus the RBAC grant `platform.billing.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "platform.billing.read",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/availability/{id}": {
-      "delete": {
-        "operationId": "booking_delete_api_v1_booking_availability_by_id",
-        "summary": "DELETE /api/v1/booking/availability/:id",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/blackouts/{id}": {
-      "delete": {
-        "operationId": "booking_delete_api_v1_booking_blackouts_by_id",
-        "summary": "DELETE /api/v1/booking/blackouts/:id",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/bookings/{id}": {
-      "get": {
-        "operationId": "booking_get_api_v1_booking_bookings_by_id",
-        "summary": "Get a booking (client, host or admin)",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The booking; an unpaid hold past its deadline reads as expired, and meetingRef is present only for a confirmed/completed booking.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "id",
-                        "slotId",
-                        "offeringId",
-                        "clientId",
-                        "status",
-                        "priceMinor",
-                        "currency",
-                        "policy",
-                        "paymentId",
-                        "paidAt",
-                        "holdExpiresAt",
-                        "refundStatus",
-                        "refundAmountMinor",
-                        "refundId",
-                        "refundedAt",
-                        "refundReason",
-                        "cancelledAt",
-                        "cancelReason",
-                        "notes",
-                        "createdAt",
-                        "updatedAt",
-                        "startAt",
-                        "endAt",
-                        "hostId",
-                        "meetingRef"
-                      ],
-                      "properties": {
-                        "id": {
-                          "type": "string"
-                        },
-                        "slotId": {
-                          "type": "string"
-                        },
-                        "offeringId": {
-                          "type": "string"
-                        },
-                        "clientId": {
-                          "type": "string"
-                        },
-                        "status": {
-                          "type": "string",
-                          "enum": [
-                            "pending_payment",
-                            "confirmed",
-                            "cancelled_by_client",
-                            "cancelled_by_host",
-                            "completed",
-                            "no_show_client",
-                            "no_show_host",
-                            "expired"
-                          ],
-                          "description": "A paid booking starts pending_payment (a time-boxed hold, default 15 minutes) and is confirmed only by host-verified payment; a free booking is confirmed at once. An unpaid hold past holdExpiresAt reads as expired."
-                        },
-                        "priceMinor": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "maximum": 9007199254740991
-                        },
-                        "currency": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "pattern": "^[A-Z]{3}$"
-                        },
-                        "policy": {
-                          "type": "object",
-                          "required": [
-                            "fullRefundBeforeHours",
-                            "partialRefundBeforeHours",
-                            "partialRefundPercent"
-                          ],
-                          "properties": {
-                            "fullRefundBeforeHours": {
-                              "type": "integer",
-                              "minimum": 0,
-                              "maximum": 8760
-                            },
-                            "partialRefundBeforeHours": {
-                              "type": [
-                                "integer",
-                                "null"
-                              ],
-                              "minimum": 0,
-                              "maximum": 8760
-                            },
-                            "partialRefundPercent": {
-                              "type": [
-                                "integer",
-                                "null"
-                              ],
-                              "minimum": 1,
-                              "maximum": 99
-                            }
-                          },
-                          "additionalProperties": false
-                        },
-                        "paymentId": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "paidAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "format": "date-time"
-                        },
-                        "holdExpiresAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "format": "date-time"
-                        },
-                        "refundStatus": {
-                          "type": "string",
-                          "enum": [
-                            "none",
-                            "not_eligible",
-                            "pending",
-                            "failed",
-                            "refunded"
-                          ],
-                          "description": "pending means a refund is owed but NOT yet paid — only an exact-echo refund processor confirmation may set refunded; the wired app injects none, so refunds stay pending today."
-                        },
-                        "refundAmountMinor": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "maximum": 9007199254740991
-                        },
-                        "refundId": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "refundedAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "format": "date-time"
-                        },
-                        "refundReason": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "cancelledAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "format": "date-time"
-                        },
-                        "cancelReason": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "notes": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "createdAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "updatedAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "startAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "endAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "hostId": {
-                          "type": "string"
-                        },
-                        "meetingRef": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "description": "Revealed only to the client/host/admin of a confirmed or completed booking; null otherwise."
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "description": "403 FORBIDDEN — only the client, host or an admin can view it.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "404 BOOKING_NOT_FOUND — unknown booking id.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/bookings/{id}/cancel": {
-      "post": {
-        "operationId": "booking_post_api_v1_booking_bookings_by_id_cancel",
-        "summary": "Cancel a booking (refund owed is pending, never claimed paid)",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "description": "Host/admin cancel owes 100% of a paid price; client cancel follows the booking's policy snapshot (full/partial/none). The refund is recorded as refundStatus pending — no money moves in this call, and with no refund processor wired it stays pending. Cancellation is never kill-switch gated.",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "reason": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "maxLength": 500,
-                    "description": "Absent or null means none; a string is stored as sent (empty allowed). On an already-cancelled booking the call is idempotent and the reason is not even validated."
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "The cancelled booking (or the unchanged already-cancelled one) with its refund state.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "id",
-                        "slotId",
-                        "offeringId",
-                        "clientId",
-                        "status",
-                        "priceMinor",
-                        "currency",
-                        "policy",
-                        "paymentId",
-                        "paidAt",
-                        "holdExpiresAt",
-                        "refundStatus",
-                        "refundAmountMinor",
-                        "refundId",
-                        "refundedAt",
-                        "refundReason",
-                        "cancelledAt",
-                        "cancelReason",
-                        "notes",
-                        "createdAt",
-                        "updatedAt",
-                        "startAt",
-                        "endAt",
-                        "hostId",
-                        "meetingRef"
-                      ],
-                      "properties": {
-                        "id": {
-                          "type": "string"
-                        },
-                        "slotId": {
-                          "type": "string"
-                        },
-                        "offeringId": {
-                          "type": "string"
-                        },
-                        "clientId": {
-                          "type": "string"
-                        },
-                        "status": {
-                          "type": "string",
-                          "enum": [
-                            "pending_payment",
-                            "confirmed",
-                            "cancelled_by_client",
-                            "cancelled_by_host",
-                            "completed",
-                            "no_show_client",
-                            "no_show_host",
-                            "expired"
-                          ],
-                          "description": "A paid booking starts pending_payment (a time-boxed hold, default 15 minutes) and is confirmed only by host-verified payment; a free booking is confirmed at once. An unpaid hold past holdExpiresAt reads as expired."
-                        },
-                        "priceMinor": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "maximum": 9007199254740991
-                        },
-                        "currency": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "pattern": "^[A-Z]{3}$"
-                        },
-                        "policy": {
-                          "type": "object",
-                          "required": [
-                            "fullRefundBeforeHours",
-                            "partialRefundBeforeHours",
-                            "partialRefundPercent"
-                          ],
-                          "properties": {
-                            "fullRefundBeforeHours": {
-                              "type": "integer",
-                              "minimum": 0,
-                              "maximum": 8760
-                            },
-                            "partialRefundBeforeHours": {
-                              "type": [
-                                "integer",
-                                "null"
-                              ],
-                              "minimum": 0,
-                              "maximum": 8760
-                            },
-                            "partialRefundPercent": {
-                              "type": [
-                                "integer",
-                                "null"
-                              ],
-                              "minimum": 1,
-                              "maximum": 99
-                            }
-                          },
-                          "additionalProperties": false
-                        },
-                        "paymentId": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "paidAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "format": "date-time"
-                        },
-                        "holdExpiresAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "format": "date-time"
-                        },
-                        "refundStatus": {
-                          "type": "string",
-                          "enum": [
-                            "none",
-                            "not_eligible",
-                            "pending",
-                            "failed",
-                            "refunded"
-                          ],
-                          "description": "pending means a refund is owed but NOT yet paid — only an exact-echo refund processor confirmation may set refunded; the wired app injects none, so refunds stay pending today."
-                        },
-                        "refundAmountMinor": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "maximum": 9007199254740991
-                        },
-                        "refundId": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "refundedAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "format": "date-time"
-                        },
-                        "refundReason": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "cancelledAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "format": "date-time"
-                        },
-                        "cancelReason": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "notes": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "createdAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "updatedAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "startAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "endAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "hostId": {
-                          "type": "string"
-                        },
-                        "meetingRef": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "description": "Revealed only to the client/host/admin of a confirmed or completed booking; null otherwise."
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "400 VALIDATION_FAILED — reason over 500 chars.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "description": "403 FORBIDDEN — only the client, host or an admin can cancel.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "404 BOOKING_NOT_FOUND — unknown booking id.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "409 INVALID_STATE — completed/no-show/expired bookings cannot be cancelled.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "422": {
-            "description": "422 SESSION_ALREADY_STARTED — mark completed/no-show instead.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/bookings/{id}/complete": {
-      "post": {
-        "operationId": "booking_post_api_v1_booking_bookings_by_id_complete",
-        "summary": "POST /api/v1/booking/bookings/:id/complete",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/bookings/{id}/confirm-payment": {
-      "post": {
-        "operationId": "booking_post_api_v1_booking_bookings_by_id_confirm_payment",
-        "summary": "Confirm a paid booking by verified payment id",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "description": "Confirmation needs the injected paymentVerifier to report succeeded with the exact price/currency/client/offering snapshot. The wired app injects no verifier, so today a pending_payment booking answers 503 and stays pending_payment — it is never confirmed on a client claim.",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "paymentId"
-                ],
-                "properties": {
-                  "paymentId": {
-                    "type": "string",
-                    "maxLength": 200,
-                    "description": "Non-blank payment reference <= 200 chars (stored as sent, not trimmed). One paymentId confirms exactly one booking, ever; replaying it on its own confirmed booking returns the booking unchanged."
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "The confirmed booking, meetingRef now revealed to the client.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "id",
-                        "slotId",
-                        "offeringId",
-                        "clientId",
-                        "status",
-                        "priceMinor",
-                        "currency",
-                        "policy",
-                        "paymentId",
-                        "paidAt",
-                        "holdExpiresAt",
-                        "refundStatus",
-                        "refundAmountMinor",
-                        "refundId",
-                        "refundedAt",
-                        "refundReason",
-                        "cancelledAt",
-                        "cancelReason",
-                        "notes",
-                        "createdAt",
-                        "updatedAt",
-                        "startAt",
-                        "endAt",
-                        "hostId",
-                        "meetingRef"
-                      ],
-                      "properties": {
-                        "id": {
-                          "type": "string"
-                        },
-                        "slotId": {
-                          "type": "string"
-                        },
-                        "offeringId": {
-                          "type": "string"
-                        },
-                        "clientId": {
-                          "type": "string"
-                        },
-                        "status": {
-                          "type": "string",
-                          "enum": [
-                            "pending_payment",
-                            "confirmed",
-                            "cancelled_by_client",
-                            "cancelled_by_host",
-                            "completed",
-                            "no_show_client",
-                            "no_show_host",
-                            "expired"
-                          ],
-                          "description": "A paid booking starts pending_payment (a time-boxed hold, default 15 minutes) and is confirmed only by host-verified payment; a free booking is confirmed at once. An unpaid hold past holdExpiresAt reads as expired."
-                        },
-                        "priceMinor": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "maximum": 9007199254740991
-                        },
-                        "currency": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "pattern": "^[A-Z]{3}$"
-                        },
-                        "policy": {
-                          "type": "object",
-                          "required": [
-                            "fullRefundBeforeHours",
-                            "partialRefundBeforeHours",
-                            "partialRefundPercent"
-                          ],
-                          "properties": {
-                            "fullRefundBeforeHours": {
-                              "type": "integer",
-                              "minimum": 0,
-                              "maximum": 8760
-                            },
-                            "partialRefundBeforeHours": {
-                              "type": [
-                                "integer",
-                                "null"
-                              ],
-                              "minimum": 0,
-                              "maximum": 8760
-                            },
-                            "partialRefundPercent": {
-                              "type": [
-                                "integer",
-                                "null"
-                              ],
-                              "minimum": 1,
-                              "maximum": 99
-                            }
-                          },
-                          "additionalProperties": false
-                        },
-                        "paymentId": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "paidAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "format": "date-time"
-                        },
-                        "holdExpiresAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "format": "date-time"
-                        },
-                        "refundStatus": {
-                          "type": "string",
-                          "enum": [
-                            "none",
-                            "not_eligible",
-                            "pending",
-                            "failed",
-                            "refunded"
-                          ],
-                          "description": "pending means a refund is owed but NOT yet paid — only an exact-echo refund processor confirmation may set refunded; the wired app injects none, so refunds stay pending today."
-                        },
-                        "refundAmountMinor": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "maximum": 9007199254740991
-                        },
-                        "refundId": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "refundedAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "format": "date-time"
-                        },
-                        "refundReason": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "cancelledAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "format": "date-time"
-                        },
-                        "cancelReason": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "notes": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "createdAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "updatedAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "startAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "endAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "hostId": {
-                          "type": "string"
-                        },
-                        "meetingRef": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "description": "Revealed only to the client/host/admin of a confirmed or completed booking; null otherwise."
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "400 VALIDATION_FAILED — paymentId missing, blank or over 200 chars.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "description": "403 FORBIDDEN — only the booking's client can confirm its payment.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "404 BOOKING_NOT_FOUND — unknown booking id.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "409 PAYMENT_ALREADY_USED (payment confirmed another booking) or INVALID_STATE (booking not pending_payment, incl. a free confirmed booking).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "422": {
-            "description": "422 HOLD_EXPIRED (hold lapsed, slot released) or PAYMENT_NOT_VERIFIED (verifier did not confirm the exact snapshot).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "503": {
-            "description": "503 PAYMENT_VERIFIER_NOT_CONFIGURED (no verifier wired — the current wired default; booking stays pending_payment) or MODULE_DISABLED.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/booking/bookings/{id}/no-show": {
-      "post": {
-        "operationId": "booking_post_api_v1_booking_bookings_by_id_no_show",
-        "summary": "POST /api/v1/booking/bookings/:id/no-show",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/bookings/{id}/process-refund": {
-      "post": {
-        "operationId": "booking_post_api_v1_booking_bookings_by_id_process_refund",
-        "summary": "POST /api/v1/booking/bookings/:id/process-refund",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/bookings/{id}/reschedule": {
-      "post": {
-        "operationId": "booking_post_api_v1_booking_bookings_by_id_reschedule",
-        "summary": "POST /api/v1/booking/bookings/:id/reschedule",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/my-bookings": {
-      "get": {
-        "operationId": "booking_get_api_v1_booking_my_bookings",
-        "summary": "GET /api/v1/booking/my-bookings",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/my-offerings": {
-      "get": {
-        "operationId": "booking_get_api_v1_booking_my_offerings",
-        "summary": "GET /api/v1/booking/my-offerings",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/my-offerings/{id}": {
-      "get": {
-        "operationId": "booking_get_api_v1_booking_my_offerings_by_id",
-        "summary": "GET /api/v1/booking/my-offerings/:id",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/my-slots": {
-      "get": {
-        "operationId": "booking_get_api_v1_booking_my_slots",
-        "summary": "GET /api/v1/booking/my-slots",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/booking/offerings": {
-      "get": {
-        "operationId": "booking_get_api_v1_booking_offerings",
-        "summary": "Public offering catalog (published only)",
-        "description": "Public: no session required.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "public",
-        "x-schema-status": "documented",
-        "security": [],
-        "responses": {
-          "200": {
-            "description": "Published offerings oldest first; meetingRef is always null here.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "offerings"
-                      ],
-                      "properties": {
-                        "offerings": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "required": [
-                              "id",
-                              "slug",
-                              "hostId",
-                              "title",
-                              "description",
-                              "durationMinutes",
-                              "priceMinor",
-                              "currency",
-                              "capacity",
-                              "bufferMinutes",
-                              "minNoticeMinutes",
-                              "maxAdvanceDays",

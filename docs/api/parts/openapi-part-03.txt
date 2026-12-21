@@ -1,3 +1,1831 @@
+                                  "language-learning",
+                                  "design",
+                                  "music-streaming"
+                                ]
+                              },
+                              "maxItems": 20
+                            },
+                            "languages": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "pattern": "^[a-z]{2,3}(-[a-z]{2})?$"
+                              },
+                              "maxItems": 20
+                            },
+                            "ageBands": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "18-24",
+                                  "25-34",
+                                  "35-44",
+                                  "45-54",
+                                  "55-60"
+                                ]
+                              },
+                              "maxItems": 5
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "frequencyCapPerDay": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "minimum": 1,
+                          "maximum": 1000
+                        },
+                        "currency": {
+                          "type": "string",
+                          "pattern": "^[A-Z]{3}$"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "draft",
+                            "pending_review",
+                            "approved",
+                            "rejected",
+                            "active",
+                            "paused",
+                            "suspended",
+                            "completed",
+                            "archived"
+                          ]
+                        },
+                        "submittedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "reviewedBy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "reviewedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "reviewReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "maxLength": 500
+                        },
+                        "suspendedFrom": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Status to restore on reinstate; null when not suspended."
+                        },
+                        "completedReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "\"manual\" or \"budget_exhausted\" once completed."
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "spendMinor": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Counted from billable recorded events only."
+                        },
+                        "remainingMinor": {
+                          "type": "integer",
+                          "description": "totalBudgetMinor - spendMinor."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "description": "404 NOT_FOUND — missing, or not yours and not ops (moderate/audit): a non-owner probing another advertiser/campaign/ad sees the same 404.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "422 INVALID_STATE — the entity is not in a status that allows this transition.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "description": "503 MODULE_DISABLED — module kill-switch off (reads/reporting stay available).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ads/campaigns/{id}/events": {
+      "get": {
+        "operationId": "ads_get_api_v1_ads_campaigns_by_id_events",
+        "summary": "List a campaign's recorded events, newest last (owner or ops)",
+        "description": "Any verified session.",
+        "tags": [
+          "ads"
+        ],
+        "x-module": "ads",
+        "x-permission": "authenticated",
+        "x-schema-status": "documented",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "Filter by event status; an unknown value simply matches nothing.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "valid",
+                "invalid",
+                "duplicate"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Max events returned (the latest ones); default 100, integer 1-1000 — non-integer is 400 INVALID_QUERY, out of range 400 VALIDATION.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Recorded events without viewer/ip hashes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "events"
+                      ],
+                      "properties": {
+                        "events": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "id",
+                              "clientEventId",
+                              "type",
+                              "adId",
+                              "campaignId",
+                              "advertiserId",
+                              "status",
+                              "invalidReason",
+                              "billable",
+                              "costMinor",
+                              "currency",
+                              "context",
+                              "impressionEventId",
+                              "at"
+                            ],
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "clientEventId": {
+                                "type": "string",
+                                "description": "The caller-supplied eventId."
+                              },
+                              "type": {
+                                "type": "string",
+                                "enum": [
+                                  "impression",
+                                  "click"
+                                ]
+                              },
+                              "adId": {
+                                "type": "string"
+                              },
+                              "campaignId": {
+                                "type": "string"
+                              },
+                              "advertiserId": {
+                                "type": "string"
+                              },
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "valid",
+                                  "invalid",
+                                  "duplicate"
+                                ]
+                              },
+                              "invalidReason": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "description": "bot | self_traffic | duplicate_window | advertiser_suspended | campaign_not_active | ad_not_approved | outside_schedule | targeting_mismatch | no_valid_impression | frequency_cap | velocity_exceeded | budget_exhausted | daily_budget_exhausted; null when valid. Invalid/duplicate events are recorded, never billable."
+                              },
+                              "billable": {
+                                "type": "boolean"
+                              },
+                              "costMinor": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description": "Bid charged when billable, else 0."
+                              },
+                              "currency": {
+                                "type": "string",
+                                "pattern": "^[A-Z]{3}$"
+                              },
+                              "context": {
+                                "oneOf": [
+                                  {
+                                    "type": "null"
+                                  },
+                                  {
+                                    "type": "object",
+                                    "required": [
+                                      "category",
+                                      "language",
+                                      "ageBand"
+                                    ],
+                                    "properties": {
+                                      "category": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ],
+                                        "enum": [
+                                          "education",
+                                          "software",
+                                          "online-course",
+                                          "ebook",
+                                          "digital-service",
+                                          "saas",
+                                          "online-event",
+                                          "podcast",
+                                          "newsletter",
+                                          "app",
+                                          "game",
+                                          "finance-education",
+                                          "career",
+                                          "language-learning",
+                                          "design",
+                                          "music-streaming",
+                                          null
+                                        ]
+                                      },
+                                      "language": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "ageBand": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ],
+                                        "enum": [
+                                          "18-24",
+                                          "25-34",
+                                          "35-44",
+                                          "45-54",
+                                          "55-60",
+                                          null
+                                        ]
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  }
+                                ]
+                              },
+                              "impressionEventId": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "at": {
+                                "type": "string",
+                                "format": "date-time",
+                                "description": "Server time; client timestamps are never trusted."
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400 INVALID_QUERY / VALIDATION — limit shape/range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "description": "404 NOT_FOUND — missing, or not yours and not ops (moderate/audit): a non-owner probing another campaign sees the same 404.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/v1/ads/campaigns/{id}/pause": {
+      "post": {
+        "operationId": "ads_post_api_v1_ads_campaigns_by_id_pause",
+        "summary": "Pause an active campaign",
+        "description": "Any verified session.",
+        "tags": [
+          "ads"
+        ],
+        "x-module": "ads",
+        "x-permission": "authenticated",
+        "x-schema-status": "documented",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "No body fields are read; an empty JSON object (or empty body) is the whole request and unknown fields are ignored.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The paused campaign.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "advertiserId",
+                        "name",
+                        "pricingModel",
+                        "bidMinor",
+                        "totalBudgetMinor",
+                        "dailyBudgetMinor",
+                        "startsAt",
+                        "endsAt",
+                        "targeting",
+                        "frequencyCapPerDay",
+                        "currency",
+                        "status",
+                        "submittedAt",
+                        "reviewedBy",
+                        "reviewedAt",
+                        "reviewReason",
+                        "suspendedFrom",
+                        "completedReason",
+                        "createdAt",
+                        "updatedAt",
+                        "spendMinor",
+                        "remainingMinor"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "advertiserId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string",
+                          "minLength": 2,
+                          "maxLength": 120
+                        },
+                        "pricingModel": {
+                          "type": "string",
+                          "enum": [
+                            "cpc",
+                            "cpi"
+                          ],
+                          "description": "cpc pays per valid click, cpi per valid impression; the bid is the exact price (no auction, no CPM)."
+                        },
+                        "bidMinor": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991,
+                          "description": "Integer minor units (poisha/cents); floats are refused, never rounded (400 VALIDATION)."
+                        },
+                        "totalBudgetMinor": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991,
+                          "description": "Integer minor units (poisha/cents); floats are refused, never rounded (400 VALIDATION)."
+                        },
+                        "dailyBudgetMinor": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "minimum": 1
+                        },
+                        "startsAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "endsAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "targeting": {
+                          "type": "object",
+                          "required": [
+                            "categories",
+                            "languages",
+                            "ageBands"
+                          ],
+                          "properties": {
+                            "categories": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "education",
+                                  "software",
+                                  "online-course",
+                                  "ebook",
+                                  "digital-service",
+                                  "saas",
+                                  "online-event",
+                                  "podcast",
+                                  "newsletter",
+                                  "app",
+                                  "game",
+                                  "finance-education",
+                                  "career",
+                                  "language-learning",
+                                  "design",
+                                  "music-streaming"
+                                ]
+                              },
+                              "maxItems": 20
+                            },
+                            "languages": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "pattern": "^[a-z]{2,3}(-[a-z]{2})?$"
+                              },
+                              "maxItems": 20
+                            },
+                            "ageBands": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "18-24",
+                                  "25-34",
+                                  "35-44",
+                                  "45-54",
+                                  "55-60"
+                                ]
+                              },
+                              "maxItems": 5
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "frequencyCapPerDay": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "minimum": 1,
+                          "maximum": 1000
+                        },
+                        "currency": {
+                          "type": "string",
+                          "pattern": "^[A-Z]{3}$"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "draft",
+                            "pending_review",
+                            "approved",
+                            "rejected",
+                            "active",
+                            "paused",
+                            "suspended",
+                            "completed",
+                            "archived"
+                          ]
+                        },
+                        "submittedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "reviewedBy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "reviewedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "reviewReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "maxLength": 500
+                        },
+                        "suspendedFrom": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Status to restore on reinstate; null when not suspended."
+                        },
+                        "completedReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "\"manual\" or \"budget_exhausted\" once completed."
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "spendMinor": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Counted from billable recorded events only."
+                        },
+                        "remainingMinor": {
+                          "type": "integer",
+                          "description": "totalBudgetMinor - spendMinor."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "description": "404 NOT_FOUND — missing, or not yours and not ops (moderate/audit): a non-owner probing another advertiser/campaign/ad sees the same 404.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "422 INVALID_STATE — the entity is not in a status that allows this transition.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "description": "503 MODULE_DISABLED — module kill-switch off (reads/reporting stay available).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ads/campaigns/{id}/reinstate": {
+      "post": {
+        "operationId": "ads_post_api_v1_ads_campaigns_by_id_reinstate",
+        "summary": "Reinstate a suspended campaign (never auto-resumes serving)",
+        "description": "Verified session plus the RBAC grant `platform.content.moderate` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "ads"
+        ],
+        "x-module": "ads",
+        "x-permission": "platform.content.moderate",
+        "x-schema-status": "documented",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "No body fields are read; an empty JSON object (or empty body) is the whole request and unknown fields are ignored.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Campaign back to paused (or its pre-approval status) for the owner to re-activate.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "advertiserId",
+                        "name",
+                        "pricingModel",
+                        "bidMinor",
+                        "totalBudgetMinor",
+                        "dailyBudgetMinor",
+                        "startsAt",
+                        "endsAt",
+                        "targeting",
+                        "frequencyCapPerDay",
+                        "currency",
+                        "status",
+                        "submittedAt",
+                        "reviewedBy",
+                        "reviewedAt",
+                        "reviewReason",
+                        "suspendedFrom",
+                        "completedReason",
+                        "createdAt",
+                        "updatedAt",
+                        "spendMinor",
+                        "remainingMinor"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "advertiserId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string",
+                          "minLength": 2,
+                          "maxLength": 120
+                        },
+                        "pricingModel": {
+                          "type": "string",
+                          "enum": [
+                            "cpc",
+                            "cpi"
+                          ],
+                          "description": "cpc pays per valid click, cpi per valid impression; the bid is the exact price (no auction, no CPM)."
+                        },
+                        "bidMinor": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991,
+                          "description": "Integer minor units (poisha/cents); floats are refused, never rounded (400 VALIDATION)."
+                        },
+                        "totalBudgetMinor": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991,
+                          "description": "Integer minor units (poisha/cents); floats are refused, never rounded (400 VALIDATION)."
+                        },
+                        "dailyBudgetMinor": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "minimum": 1
+                        },
+                        "startsAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "endsAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "targeting": {
+                          "type": "object",
+                          "required": [
+                            "categories",
+                            "languages",
+                            "ageBands"
+                          ],
+                          "properties": {
+                            "categories": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "education",
+                                  "software",
+                                  "online-course",
+                                  "ebook",
+                                  "digital-service",
+                                  "saas",
+                                  "online-event",
+                                  "podcast",
+                                  "newsletter",
+                                  "app",
+                                  "game",
+                                  "finance-education",
+                                  "career",
+                                  "language-learning",
+                                  "design",
+                                  "music-streaming"
+                                ]
+                              },
+                              "maxItems": 20
+                            },
+                            "languages": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "pattern": "^[a-z]{2,3}(-[a-z]{2})?$"
+                              },
+                              "maxItems": 20
+                            },
+                            "ageBands": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "18-24",
+                                  "25-34",
+                                  "35-44",
+                                  "45-54",
+                                  "55-60"
+                                ]
+                              },
+                              "maxItems": 5
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "frequencyCapPerDay": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "minimum": 1,
+                          "maximum": 1000
+                        },
+                        "currency": {
+                          "type": "string",
+                          "pattern": "^[A-Z]{3}$"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "draft",
+                            "pending_review",
+                            "approved",
+                            "rejected",
+                            "active",
+                            "paused",
+                            "suspended",
+                            "completed",
+                            "archived"
+                          ]
+                        },
+                        "submittedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "reviewedBy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "reviewedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "reviewReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "maxLength": 500
+                        },
+                        "suspendedFrom": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Status to restore on reinstate; null when not suspended."
+                        },
+                        "completedReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "\"manual\" or \"budget_exhausted\" once completed."
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "spendMinor": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Counted from billable recorded events only."
+                        },
+                        "remainingMinor": {
+                          "type": "integer",
+                          "description": "totalBudgetMinor - spendMinor."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "description": "404 NOT_FOUND — no such campaign.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "422 INVALID_STATE — the campaign (not suspended) is not in a status that allows this transition.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "description": "503 MODULE_DISABLED — module kill-switch off (reads/reporting stay available).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ads/campaigns/{id}/report": {
+      "get": {
+        "operationId": "ads_get_api_v1_ads_campaigns_by_id_report",
+        "summary": "Campaign report from recorded events only (owner or ops)",
+        "description": "Any verified session.",
+        "tags": [
+          "ads"
+        ],
+        "x-module": "ads",
+        "x-permission": "authenticated",
+        "x-schema-status": "documented",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "Period start (ISO date/time, inclusive); invalid or from>=to is 400 VALIDATION.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "description": "Period end (ISO date/time, exclusive).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Budget/spend facts plus period summary/byDay/byAd.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "campaignId",
+                        "advertiserId",
+                        "status",
+                        "currency",
+                        "pricingModel",
+                        "bidMinor",
+                        "totalBudgetMinor",
+                        "dailyBudgetMinor",
+                        "allTimeSpendMinor",
+                        "remainingMinor",
+                        "period",
+                        "summary",
+                        "byDay",
+                        "byAd"
+                      ],
+                      "properties": {
+                        "campaignId": {
+                          "type": "string"
+                        },
+                        "advertiserId": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "draft",
+                            "pending_review",
+                            "approved",
+                            "rejected",
+                            "active",
+                            "paused",
+                            "suspended",
+                            "completed",
+                            "archived"
+                          ]
+                        },
+                        "currency": {
+                          "type": "string",
+                          "pattern": "^[A-Z]{3}$"
+                        },
+                        "pricingModel": {
+                          "type": "string",
+                          "enum": [
+                            "cpc",
+                            "cpi"
+                          ]
+                        },
+                        "bidMinor": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991,
+                          "description": "Integer minor units (poisha/cents); floats are refused, never rounded (400 VALIDATION)."
+                        },
+                        "totalBudgetMinor": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991,
+                          "description": "Integer minor units (poisha/cents); floats are refused, never rounded (400 VALIDATION)."
+                        },
+                        "dailyBudgetMinor": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "minimum": 1
+                        },
+                        "allTimeSpendMinor": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "remainingMinor": {
+                          "type": "integer"
+                        },
+                        "period": {
+                          "type": "object",
+                          "required": [
+                            "from",
+                            "to"
+                          ],
+                          "properties": {
+                            "from": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "format": "date-time"
+                            },
+                            "to": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "format": "date-time"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "summary": {
+                          "type": "object",
+                          "required": [
+                            "recordedEvents",
+                            "validImpressions",
+                            "validClicks",
+                            "invalidImpressions",
+                            "invalidClicks",
+                            "duplicateImpressions",
+                            "duplicateClicks",
+                            "invalidByReason",
+                            "billableEvents",
+                            "spendMinor",
+                            "uniqueViewers",
+                            "ctr",
+                            "source"
+                          ],
+                          "properties": {
+                            "recordedEvents": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "validImpressions": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "validClicks": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "invalidImpressions": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "invalidClicks": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "duplicateImpressions": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "duplicateClicks": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "invalidByReason": {
+                              "type": "object",
+                              "additionalProperties": {
+                                "type": "integer",
+                                "minimum": 0
+                              }
+                            },
+                            "billableEvents": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "spendMinor": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ],
+                              "description": "Null in an advertiser report spanning multiple currencies (spend is never summed across currencies); integer otherwise."
+                            },
+                            "uniqueViewers": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "description": "Distinct viewer hashes among valid impressions."
+                            },
+                            "ctr": {
+                              "type": [
+                                "number",
+                                "null"
+                              ],
+                              "description": "validClicks/validImpressions; null when no valid impressions (not 0%)."
+                            },
+                            "source": {
+                              "type": "string",
+                              "enum": [
+                                "recorded_events_only"
+                              ]
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "byDay": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "day"
+                            ],
+                            "properties": {
+                              "day": {
+                                "type": "string",
+                                "format": "date",
+                                "description": "UTC day of the server-recorded timestamp."
+                              },
+                              "recordedEvents": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "validImpressions": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "validClicks": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "invalidImpressions": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "invalidClicks": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "duplicateImpressions": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "duplicateClicks": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "invalidByReason": {
+                                "type": "object",
+                                "additionalProperties": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                }
+                              },
+                              "billableEvents": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "spendMinor": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ],
+                                "description": "Null in an advertiser report spanning multiple currencies (spend is never summed across currencies); integer otherwise."
+                              },
+                              "uniqueViewers": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description": "Distinct viewer hashes among valid impressions."
+                              },
+                              "ctr": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ],
+                                "description": "validClicks/validImpressions; null when no valid impressions (not 0%)."
+                              },
+                              "source": {
+                                "type": "string",
+                                "enum": [
+                                  "recorded_events_only"
+                                ]
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "byAd": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "adId"
+                            ],
+                            "properties": {
+                              "adId": {
+                                "type": "string"
+                              },
+                              "recordedEvents": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "validImpressions": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "validClicks": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "invalidImpressions": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "invalidClicks": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "duplicateImpressions": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "duplicateClicks": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "invalidByReason": {
+                                "type": "object",
+                                "additionalProperties": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                }
+                              },
+                              "billableEvents": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "spendMinor": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ],
+                                "description": "Null in an advertiser report spanning multiple currencies (spend is never summed across currencies); integer otherwise."
+                              },
+                              "uniqueViewers": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description": "Distinct viewer hashes among valid impressions."
+                              },
+                              "ctr": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ],
+                                "description": "validClicks/validImpressions; null when no valid impressions (not 0%)."
+                              },
+                              "source": {
+                                "type": "string",
+                                "enum": [
+                                  "recorded_events_only"
+                                ]
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400 VALIDATION — from/to shape or from>=to.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "description": "404 NOT_FOUND — missing, or not yours and not ops (moderate/audit): a non-owner probing another campaign sees the same 404.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/v1/ads/campaigns/{id}/review": {
+      "post": {
+        "operationId": "ads_post_api_v1_ads_campaigns_by_id_review",
+        "summary": "Approve or reject a pending campaign (moderator)",
+        "description": "Verified session plus the RBAC grant `platform.content.moderate` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "ads"
+        ],
+        "x-module": "ads",
+        "x-permission": "platform.content.moderate",
+        "x-schema-status": "documented",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Reviewers cannot review their own submissions (403 FORBIDDEN).",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "decision"
+                ],
+                "properties": {
+                  "decision": {
+                    "type": "string",
+                    "enum": [
+                      "approve",
+                      "reject"
+                    ]
+                  },
+                  "reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 500,
+                    "description": "Required when rejecting; optional note when approving."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The reviewed campaign.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "advertiserId",
+                        "name",
+                        "pricingModel",
+                        "bidMinor",
+                        "totalBudgetMinor",
+                        "dailyBudgetMinor",
+                        "startsAt",
+                        "endsAt",
+                        "targeting",
+                        "frequencyCapPerDay",
+                        "currency",
+                        "status",
+                        "submittedAt",
+                        "reviewedBy",
+                        "reviewedAt",
+                        "reviewReason",
+                        "suspendedFrom",
+                        "completedReason",
+                        "createdAt",
+                        "updatedAt",
+                        "spendMinor",
+                        "remainingMinor"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "advertiserId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string",
+                          "minLength": 2,
+                          "maxLength": 120
+                        },
+                        "pricingModel": {
+                          "type": "string",
+                          "enum": [
+                            "cpc",
+                            "cpi"
+                          ],
+                          "description": "cpc pays per valid click, cpi per valid impression; the bid is the exact price (no auction, no CPM)."
+                        },
+                        "bidMinor": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991,
+                          "description": "Integer minor units (poisha/cents); floats are refused, never rounded (400 VALIDATION)."
+                        },
+                        "totalBudgetMinor": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991,
+                          "description": "Integer minor units (poisha/cents); floats are refused, never rounded (400 VALIDATION)."
+                        },
+                        "dailyBudgetMinor": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "minimum": 1
+                        },
+                        "startsAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "endsAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "targeting": {
+                          "type": "object",
+                          "required": [
+                            "categories",
+                            "languages",
+                            "ageBands"
+                          ],
+                          "properties": {
+                            "categories": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "education",
+                                  "software",
+                                  "online-course",
+                                  "ebook",
+                                  "digital-service",
+                                  "saas",
+                                  "online-event",
+                                  "podcast",
+                                  "newsletter",
+                                  "app",
+                                  "game",
+                                  "finance-education",
+                                  "career",
+                                  "language-learning",
+                                  "design",
+                                  "music-streaming"
+                                ]
+                              },
+                              "maxItems": 20
+                            },
+                            "languages": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "pattern": "^[a-z]{2,3}(-[a-z]{2})?$"
+                              },
+                              "maxItems": 20
+                            },
+                            "ageBands": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "18-24",
+                                  "25-34",
+                                  "35-44",
+                                  "45-54",
+                                  "55-60"
+                                ]
+                              },
+                              "maxItems": 5
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "frequencyCapPerDay": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "minimum": 1,
+                          "maximum": 1000
+                        },
+                        "currency": {
+                          "type": "string",
+                          "pattern": "^[A-Z]{3}$"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "draft",
+                            "pending_review",
+                            "approved",
+                            "rejected",
+                            "active",
+                            "paused",
+                            "suspended",
+                            "completed",
+                            "archived"
+                          ]
+                        },
+                        "submittedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "reviewedBy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "reviewedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "reviewReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "maxLength": 500
+                        },
+                        "suspendedFrom": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Status to restore on reinstate; null when not suspended."
+                        },
+                        "completedReason": {
+                          "type": [
+                            "string",
                             "null"
                           ],
                           "description": "\"manual\" or \"budget_exhausted\" once completed."
@@ -3855,6 +5683,345 @@
         }
       }
     },
+    "/api/v1/analytics-core/daily-rollup": {
+      "get": {
+        "operationId": "analytics_get_api_v1_analytics_core_daily_rollup",
+        "summary": "GET /api/v1/analytics-core/daily-rollup",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "analytics"
+        ],
+        "x-module": "analytics",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/analytics-core/dead-letters": {
+      "get": {
+        "operationId": "analytics_get_api_v1_analytics_core_dead_letters",
+        "summary": "GET /api/v1/analytics-core/dead-letters",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "analytics"
+        ],
+        "x-module": "analytics",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/analytics-core/events": {
+      "post": {
+        "operationId": "analytics_post_api_v1_analytics_core_events",
+        "summary": "POST /api/v1/analytics-core/events",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "analytics"
+        ],
+        "x-module": "analytics",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/analytics-core/exports": {
+      "post": {
+        "operationId": "analytics_post_api_v1_analytics_core_exports",
+        "summary": "POST /api/v1/analytics-core/exports",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "analytics"
+        ],
+        "x-module": "analytics",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/analytics-core/exports/{id}": {
+      "get": {
+        "operationId": "analytics_get_api_v1_analytics_core_exports_by_id",
+        "summary": "GET /api/v1/analytics-core/exports/:id",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "analytics"
+        ],
+        "x-module": "analytics",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/analytics-core/metric-definitions": {
+      "get": {
+        "operationId": "analytics_get_api_v1_analytics_core_metric_definitions",
+        "summary": "GET /api/v1/analytics-core/metric-definitions",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "analytics"
+        ],
+        "x-module": "analytics",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      },
+      "post": {
+        "operationId": "analytics_post_api_v1_analytics_core_metric_definitions",
+        "summary": "POST /api/v1/analytics-core/metric-definitions",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "analytics"
+        ],
+        "x-module": "analytics",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/analytics-core/metrics/{key}": {
+      "get": {
+        "operationId": "analytics_get_api_v1_analytics_core_metrics_by_key",
+        "summary": "GET /api/v1/analytics-core/metrics/:key",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "analytics"
+        ],
+        "x-module": "analytics",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/analytics-core/overview": {
+      "get": {
+        "operationId": "analytics_get_api_v1_analytics_core_overview",
+        "summary": "GET /api/v1/analytics-core/overview",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "analytics"
+        ],
+        "x-module": "analytics",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
     "/api/v1/analytics/breakdown": {
       "get": {
         "operationId": "analytics_get_api_v1_analytics_breakdown",
@@ -7520,2298 +9687,3 @@
             "$ref": "#/components/responses/InternalError"
           },
           "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      },
-      "post": {
-        "operationId": "attendance_post_api_v1_attendance_routines_by_id_slots",
-        "summary": "POST /api/v1/attendance/routines/:id/slots",
-        "description": "Verified session plus the RBAC grant `tenant.attendance.write` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "attendance"
-        ],
-        "x-module": "attendance",
-        "x-permission": "tenant.attendance.write",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/attendance/sessions": {
-      "get": {
-        "operationId": "attendance_get_api_v1_attendance_sessions",
-        "summary": "GET /api/v1/attendance/sessions",
-        "description": "Verified session plus the RBAC grant `tenant.attendance.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "attendance"
-        ],
-        "x-module": "attendance",
-        "x-permission": "tenant.attendance.read",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      },
-      "post": {
-        "operationId": "attendance_post_api_v1_attendance_sessions",
-        "summary": "POST /api/v1/attendance/sessions",
-        "description": "Verified session plus the RBAC grant `tenant.attendance.write` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "attendance"
-        ],
-        "x-module": "attendance",
-        "x-permission": "tenant.attendance.write",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/attendance/sessions/{id}": {
-      "get": {
-        "operationId": "attendance_get_api_v1_attendance_sessions_by_id",
-        "summary": "GET /api/v1/attendance/sessions/:id",
-        "description": "Verified session plus the RBAC grant `tenant.attendance.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "attendance"
-        ],
-        "x-module": "attendance",
-        "x-permission": "tenant.attendance.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/attendance/sessions/{id}/apply-approved-leave": {
-      "post": {
-        "operationId": "attendance_post_api_v1_attendance_sessions_by_id_apply_approved_leave",
-        "summary": "POST /api/v1/attendance/sessions/:id/apply-approved-leave",
-        "description": "Verified session plus the RBAC grant `tenant.attendance.write` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "attendance"
-        ],
-        "x-module": "attendance",
-        "x-permission": "tenant.attendance.write",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/attendance/sessions/{id}/check-in": {
-      "post": {
-        "operationId": "attendance_post_api_v1_attendance_sessions_by_id_check_in",
-        "summary": "POST /api/v1/attendance/sessions/:id/check-in",
-        "description": "Verified session plus the RBAC grant `tenant.attendance.self` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "attendance"
-        ],
-        "x-module": "attendance",
-        "x-permission": "tenant.attendance.self",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/attendance/sessions/{id}/close": {
-      "post": {
-        "operationId": "attendance_post_api_v1_attendance_sessions_by_id_close",
-        "summary": "POST /api/v1/attendance/sessions/:id/close",
-        "description": "Verified session plus the RBAC grant `tenant.attendance.write` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "attendance"
-        ],
-        "x-module": "attendance",
-        "x-permission": "tenant.attendance.write",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/attendance/sessions/{id}/mark": {
-      "post": {
-        "operationId": "attendance_post_api_v1_attendance_sessions_by_id_mark",
-        "summary": "POST /api/v1/attendance/sessions/:id/mark",
-        "description": "Verified session plus the RBAC grant `tenant.attendance.write` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "attendance"
-        ],
-        "x-module": "attendance",
-        "x-permission": "tenant.attendance.write",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/attendance/sessions/{id}/mark-unmarked-absent": {
-      "post": {
-        "operationId": "attendance_post_api_v1_attendance_sessions_by_id_mark_unmarked_absent",
-        "summary": "POST /api/v1/attendance/sessions/:id/mark-unmarked-absent",
-        "description": "Verified session plus the RBAC grant `tenant.attendance.write` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "attendance"
-        ],
-        "x-module": "attendance",
-        "x-permission": "tenant.attendance.write",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/attendance/sessions/{id}/persons": {
-      "post": {
-        "operationId": "attendance_post_api_v1_attendance_sessions_by_id_persons",
-        "summary": "POST /api/v1/attendance/sessions/:id/persons",
-        "description": "Verified session plus the RBAC grant `tenant.attendance.write` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "attendance"
-        ],
-        "x-module": "attendance",
-        "x-permission": "tenant.attendance.write",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/attendance/sessions/{id}/records": {
-      "get": {
-        "operationId": "attendance_get_api_v1_attendance_sessions_by_id_records",
-        "summary": "GET /api/v1/attendance/sessions/:id/records",
-        "description": "Verified session plus the RBAC grant `tenant.attendance.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "attendance"
-        ],
-        "x-module": "attendance",
-        "x-permission": "tenant.attendance.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/attendance/sessions/{id}/reopen": {
-      "post": {
-        "operationId": "attendance_post_api_v1_attendance_sessions_by_id_reopen",
-        "summary": "POST /api/v1/attendance/sessions/:id/reopen",
-        "description": "Verified session plus the RBAC grant `tenant.attendance.manage` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "attendance"
-        ],
-        "x-module": "attendance",
-        "x-permission": "tenant.attendance.manage",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/attendance/sessions/{id}/summary": {
-      "get": {
-        "operationId": "attendance_get_api_v1_attendance_sessions_by_id_summary",
-        "summary": "GET /api/v1/attendance/sessions/:id/summary",
-        "description": "Verified session plus the RBAC grant `tenant.attendance.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "attendance"
-        ],
-        "x-module": "attendance",
-        "x-permission": "tenant.attendance.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/attendance/slots/{slotId}": {
-      "delete": {
-        "operationId": "attendance_delete_api_v1_attendance_slots_by_slotId",
-        "summary": "DELETE /api/v1/attendance/slots/:slotId",
-        "description": "Verified session plus the RBAC grant `tenant.attendance.write` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "attendance"
-        ],
-        "x-module": "attendance",
-        "x-permission": "tenant.attendance.write",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "slotId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/attendance/slots/{slotId}/sessions": {
-      "post": {
-        "operationId": "attendance_post_api_v1_attendance_slots_by_slotId_sessions",
-        "summary": "POST /api/v1/attendance/slots/:slotId/sessions",
-        "description": "Verified session plus the RBAC grant `tenant.attendance.write` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "attendance"
-        ],
-        "x-module": "attendance",
-        "x-permission": "tenant.attendance.write",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "slotId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/audit/coverage": {
-      "get": {
-        "operationId": "audit_get_api_v1_audit_coverage",
-        "summary": "Mandatory-event coverage of the bound tenant's ledger",
-        "description": "Verified session plus the RBAC grant `tenant.audit.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "audit"
-        ],
-        "x-module": "audit",
-        "x-permission": "tenant.audit.read",
-        "x-schema-status": "documented",
-        "responses": {
-          "200": {
-            "description": "Presence counts for the 26 mandatory events; missing events are listed, never hidden. Presence in the retained ledger is not proof every module emits.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "coverage",
-                        "presentation"
-                      ],
-                      "properties": {
-                        "coverage": {
-                          "type": "object",
-                          "required": [
-                            "tenantId",
-                            "retainedEntries",
-                            "anchor",
-                            "totalMandatory",
-                            "presentCount",
-                            "missing",
-                            "rows",
-                            "note"
-                          ],
-                          "properties": {
-                            "tenantId": {
-                              "type": "string"
-                            },
-                            "retainedEntries": {
-                              "type": "integer",
-                              "minimum": 0
-                            },
-                            "anchor": {
-                              "oneOf": [
-                                {
-                                  "type": "null"
-                                },
-                                {
-                                  "type": "object",
-                                  "required": [
-                                    "throughSeq",
-                                    "throughHash",
-                                    "purgedCount",
-                                    "purgedAt",
-                                    "purgedBy",
-                                    "reason",
-                                    "retentionDays"
-                                  ],
-                                  "properties": {
-                                    "throughSeq": {
-                                      "type": "integer",
-                                      "minimum": 1
-                                    },
-                                    "throughHash": {
-                                      "type": "string",
-                                      "pattern": "^[0-9a-f]{64}$"
-                                    },
-                                    "purgedCount": {
-                                      "type": "integer",
-                                      "minimum": 1
-                                    },
-                                    "purgedAt": {
-                                      "type": "string",
-                                      "format": "date-time"
-                                    },
-                                    "purgedBy": {
-                                      "type": "string"
-                                    },
-                                    "reason": {
-                                      "description": "Reason as sent (any truthy JSON value)."
-                                    },
-                                    "retentionDays": {
-                                      "type": "number",
-                                      "minimum": 30
-                                    }
-                                  },
-                                  "additionalProperties": false
-                                }
-                              ],
-                              "description": "Retention anchor left by a prefix purge; null when nothing was ever purged."
-                            },
-                            "totalMandatory": {
-                              "type": "integer",
-                              "minimum": 0
-                            },
-                            "presentCount": {
-                              "type": "integer",
-                              "minimum": 0
-                            },
-                            "missing": {
-                              "type": "array",
-                              "items": {
-                                "type": "string"
-                              }
-                            },
-                            "rows": {
-                              "type": "array",
-                              "items": {
-                                "type": "object",
-                                "required": [
-                                  "action",
-                                  "category",
-                                  "label",
-                                  "count",
-                                  "present"
-                                ],
-                                "properties": {
-                                  "action": {
-                                    "type": "string"
-                                  },
-                                  "category": {
-                                    "type": "string"
-                                  },
-                                  "label": {
-                                    "type": "object",
-                                    "required": [
-                                      "bn",
-                                      "en"
-                                    ],
-                                    "properties": {
-                                      "bn": {
-                                        "type": "string"
-                                      },
-                                      "en": {
-                                        "type": "string"
-                                      }
-                                    },
-                                    "additionalProperties": false
-                                  },
-                                  "count": {
-                                    "type": "integer",
-                                    "minimum": 0
-                                  },
-                                  "present": {
-                                    "type": "boolean"
-                                  }
-                                },
-                                "additionalProperties": false
-                              }
-                            },
-                            "note": {
-                              "type": "object",
-                              "required": [
-                                "bn",
-                                "en"
-                              ],
-                              "properties": {
-                                "bn": {
-                                  "type": "string"
-                                },
-                                "en": {
-                                  "type": "string"
-                                }
-                              },
-                              "additionalProperties": false
-                            }
-                          },
-                          "additionalProperties": false
-                        },
-                        "presentation": {
-                          "type": "object"
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        },
-        "parameters": [
-          {
-            "name": "locale",
-            "in": "query",
-            "required": false,
-            "description": "Presentation locale; default bn.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "bn",
-                "en"
-              ]
-            }
-          }
-        ]
-      }
-    },
-    "/api/v1/audit/entries": {
-      "get": {
-        "operationId": "audit_get_api_v1_audit_entries",
-        "summary": "Query the bound tenant's audit chain (cursor by seq)",
-        "description": "Verified session plus the RBAC grant `tenant.audit.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "audit"
-        ],
-        "x-module": "audit",
-        "x-permission": "tenant.audit.read",
-        "x-schema-status": "documented",
-        "responses": {
-          "200": {
-            "description": "Matching entries with bn/en presentation strings; never kill-switch gated. Viewer role is derived from the session and checked in the service (defense in depth).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "entries",
-                        "totalMatching",
-                        "order",
-                        "nextCursor",
-                        "hasMore",
-                        "presentation"
-                      ],
-                      "properties": {
-                        "entries": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "required": [
-                              "version",
-                              "tenantId",
-                              "actorId",
-                              "actorType",
-                              "action",
-                              "resourceType",
-                              "resourceId",
-                              "outcome",
-                              "occurredAt",
-                              "metadata",
-                              "changes",
-                              "context",
-                              "redactedPaths",
-                              "idempotencyKey",
-                              "id",
-                              "seq",
-                              "recordedAt",
-                              "prevHash",
-                              "hash"
-                            ],
-                            "properties": {
-                              "version": {
-                                "type": "integer",
-                                "enum": [
-                                  1,
-                                  2
-                                ],
-                                "description": "2 = HMAC-keyed chain (the wired default); 1 = legacy unkeyed."
-                              },
-                              "tenantId": {
-                                "type": "string"
-                              },
-                              "actorId": {
-                                "type": "string",
-                                "description": "Pseudonymous id, never an email/phone."
-                              },
-                              "actorType": {
-                                "type": "string",
-                                "enum": [
-                                  "user",
-                                  "admin",
-                                  "system",
-                                  "service",
-                                  "api_key"
-                                ]
-                              },
-                              "action": {
-                                "type": "string",
-                                "description": "Dot-namespaced lowercase, e.g. language.enrollment.create."
-                              },
-                              "resourceType": {
-                                "type": "string"
-                              },
-                              "resourceId": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "outcome": {
-                                "type": "string",
-                                "enum": [
-                                  "success",
-                                  "failure",
-                                  "denied"
-                                ]
-                              },
-                              "occurredAt": {
-                                "type": "string",
-                                "format": "date-time"
-                              },
-                              "metadata": {
-                                "type": "object",
-                                "additionalProperties": true,
-                                "description": "PII/secret-redacted before hashing; redactedPaths names what was scrubbed."
-                              },
-                              "changes": {
-                                "oneOf": [
-                                  {
-                                    "type": "null"
-                                  },
-                                  {
-                                    "type": "object",
-                                    "additionalProperties": true
-                                  }
-                                ],
-                                "description": "Field -> {before, after}, redacted like metadata; null when none."
-                              },
-                              "context": {
-                                "type": "object",
-                                "required": [
-                                  "requestId",
-                                  "correlationId",
-                                  "ipHash"
-                                ],
-                                "properties": {
-                                  "requestId": {
-                                    "type": [
-                                      "string",
-                                      "null"
-                                    ]
-                                  },
-                                  "correlationId": {
-                                    "type": [
-                                      "string",
-                                      "null"
-                                    ]
-                                  },
-                                  "ipHash": {
-                                    "type": [
-                                      "string",
-                                      "null"
-                                    ],
-                                    "description": "Pseudonymous IP fingerprint; the raw IP is never stored."
-                                  }
-                                },
-                                "additionalProperties": false
-                              },
-                              "redactedPaths": {
-                                "type": "array",
-                                "items": {
-                                  "type": "string"
-                                }
-                              },
-                              "idempotencyKey": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "id": {
-                                "type": "string",
-                                "description": "<tenantId>/<seq>."
-                              },
-                              "seq": {
-                                "type": "integer",
-                                "minimum": 1
-                              },
-                              "recordedAt": {
-                                "type": "string",
-                                "format": "date-time",
-                                "description": "Monotonic per tenant, even if the clock moves back."
-                              },
-                              "prevHash": {
-                                "type": "string",
-                                "pattern": "^[0-9a-f]{64}$"
-                              },
-                              "hash": {
-                                "type": "string",
-                                "pattern": "^[0-9a-f]{64}$"
-                              }
-                            },
-                            "additionalProperties": false
-                          }
-                        },
-                        "totalMatching": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "order": {
-                          "type": "string",
-                          "enum": [
-                            "asc",
-                            "desc"
-                          ]
-                        },
-                        "nextCursor": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "description": "Seq as a string, or null on the last page."
-                        },
-                        "hasMore": {
-                          "type": "boolean"
-                        },
-                        "presentation": {
-                          "type": "object",
-                          "description": "bn/en screen strings for the page (title, empty state, labels)."
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "400 VALIDATION / INVALID_QUERY — bad filter value, limit, cursor or order.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        },
-        "parameters": [
-          {
-            "name": "actorId",
-            "in": "query",
-            "required": false,
-            "description": "Exact actor id.",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "actorType",
-            "in": "query",
-            "required": false,
-            "description": "user|admin|system|service|api_key; anything else is 400 VALIDATION.",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "action",
-            "in": "query",
-            "required": false,
-            "description": "Exact action.",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "actionPrefix",
-            "in": "query",
-            "required": false,
-            "description": "Action prefix, e.g. language.",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "resourceType",
-            "in": "query",
-            "required": false,
-            "description": "Exact resource type.",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "resourceId",
-            "in": "query",
-            "required": false,
-            "description": "Exact resource id.",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "outcome",
-            "in": "query",
-            "required": false,
-            "description": "success|failure|denied; anything else is 400 VALIDATION.",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "from",
-            "in": "query",
-            "required": false,
-            "description": "occurredAt >= from (ISO); unparseable is 400 VALIDATION, and from must be before to.",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "to",
-            "in": "query",
-            "required": false,
-            "description": "occurredAt < to (ISO, exclusive).",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "description": "Integer 1-500, default 100; non-integer is 400 INVALID_QUERY, out of range 400 VALIDATION.",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "cursor",
-            "in": "query",
-            "required": false,
-            "description": "Seq from a previous page's nextCursor; must parse to an integer >= 0 or 400 VALIDATION.",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "order",
-            "in": "query",
-            "required": false,
-            "description": "\"desc\" (newest first, default since steps 66-70) or \"asc\" (chain order); anything else is 400 VALIDATION.",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "locale",
-            "in": "query",
-            "required": false,
-            "description": "Presentation locale; default bn.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "bn",
-                "en"
-              ]
-            }
-          }
-        ]
-      }
-    },
-    "/api/v1/audit/entries/{seq}": {
-      "get": {
-        "operationId": "audit_get_api_v1_audit_entries_by_seq",
-        "summary": "Read one audit entry by sequence number",
-        "description": "Verified session plus the RBAC grant `tenant.audit.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "audit"
-        ],
-        "x-module": "audit",
-        "x-permission": "tenant.audit.read",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "name": "seq",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "locale",
-            "in": "query",
-            "required": false,
-            "description": "Presentation locale; default bn.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "bn",
-                "en"
-              ]
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The entry with bn/en presentation strings.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "entry",
-                        "presentation"
-                      ],
-                      "properties": {
-                        "entry": {
-                          "type": "object",
-                          "required": [
-                            "version",
-                            "tenantId",
-                            "actorId",
-                            "actorType",
-                            "action",
-                            "resourceType",
-                            "resourceId",
-                            "outcome",
-                            "occurredAt",
-                            "metadata",
-                            "changes",
-                            "context",
-                            "redactedPaths",
-                            "idempotencyKey",
-                            "id",
-                            "seq",
-                            "recordedAt",
-                            "prevHash",
-                            "hash"
-                          ],
-                          "properties": {
-                            "version": {
-                              "type": "integer",
-                              "enum": [
-                                1,
-                                2
-                              ],
-                              "description": "2 = HMAC-keyed chain (the wired default); 1 = legacy unkeyed."
-                            },
-                            "tenantId": {
-                              "type": "string"
-                            },
-                            "actorId": {
-                              "type": "string",
-                              "description": "Pseudonymous id, never an email/phone."
-                            },
-                            "actorType": {
-                              "type": "string",
-                              "enum": [
-                                "user",
-                                "admin",
-                                "system",
-                                "service",
-                                "api_key"
-                              ]
-                            },
-                            "action": {
-                              "type": "string",
-                              "description": "Dot-namespaced lowercase, e.g. language.enrollment.create."
-                            },
-                            "resourceType": {
-                              "type": "string"
-                            },
-                            "resourceId": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "outcome": {
-                              "type": "string",
-                              "enum": [
-                                "success",
-                                "failure",
-                                "denied"
-                              ]
-                            },
-                            "occurredAt": {
-                              "type": "string",
-                              "format": "date-time"
-                            },
-                            "metadata": {
-                              "type": "object",
-                              "additionalProperties": true,
-                              "description": "PII/secret-redacted before hashing; redactedPaths names what was scrubbed."
-                            },
-                            "changes": {
-                              "oneOf": [
-                                {
-                                  "type": "null"
-                                },
-                                {
-                                  "type": "object",
-                                  "additionalProperties": true
-                                }
-                              ],
-                              "description": "Field -> {before, after}, redacted like metadata; null when none."
-                            },
-                            "context": {
-                              "type": "object",
-                              "required": [
-                                "requestId",
-                                "correlationId",
-                                "ipHash"
-                              ],
-                              "properties": {
-                                "requestId": {
-                                  "type": [
-                                    "string",
-                                    "null"
-                                  ]
-                                },
-                                "correlationId": {
-                                  "type": [
-                                    "string",
-                                    "null"
-                                  ]
-                                },
-                                "ipHash": {
-                                  "type": [
-                                    "string",
-                                    "null"
-                                  ],
-                                  "description": "Pseudonymous IP fingerprint; the raw IP is never stored."
-                                }
-                              },
-                              "additionalProperties": false
-                            },
-                            "redactedPaths": {
-                              "type": "array",
-                              "items": {
-                                "type": "string"
-                              }
-                            },
-                            "idempotencyKey": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "id": {
-                              "type": "string",
-                              "description": "<tenantId>/<seq>."
-                            },
-                            "seq": {
-                              "type": "integer",
-                              "minimum": 1
-                            },
-                            "recordedAt": {
-                              "type": "string",
-                              "format": "date-time",
-                              "description": "Monotonic per tenant, even if the clock moves back."
-                            },
-                            "prevHash": {
-                              "type": "string",
-                              "pattern": "^[0-9a-f]{64}$"
-                            },
-                            "hash": {
-                              "type": "string",
-                              "pattern": "^[0-9a-f]{64}$"
-                            }
-                          },
-                          "additionalProperties": false
-                        },
-                        "presentation": {
-                          "type": "object"
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "400 INVALID_QUERY — seq is not an integer.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "description": "404 NOT_FOUND — no retained entry with that seq in this tenant (purged entries are gone).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      }
-    },
-    "/api/v1/audit/export": {
-      "post": {
-        "operationId": "audit_post_api_v1_audit_export",
-        "summary": "Export matching entries with a verification envelope",
-        "description": "Verified session plus the RBAC grant `tenant.audit.export` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "audit"
-        ],
-        "x-module": "audit",
-        "x-permission": "tenant.audit.export",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "description": "Filters are the same fields as GET /audit/entries. Any filter present makes chainVerifiable false.",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "actorId": {
-                    "type": "string"
-                  },
-                  "actorType": {
-                    "type": "string",
-                    "enum": [
-                      "user",
-                      "admin",
-                      "system",
-                      "service",
-                      "api_key"
-                    ]
-                  },
-                  "action": {
-                    "type": "string"
-                  },
-                  "actionPrefix": {
-                    "type": "string"
-                  },
-                  "resourceType": {
-                    "type": "string"
-                  },
-                  "resourceId": {
-                    "type": "string"
-                  },
-                  "outcome": {
-                    "type": "string",
-                    "enum": [
-                      "success",
-                      "failure",
-                      "denied"
-                    ]
-                  },
-                  "from": {
-                    "type": "string",
-                    "description": "occurredAt >= from (ISO timestamp)."
-                  },
-                  "to": {
-                    "type": "string",
-                    "description": "occurredAt < to (ISO, exclusive); from must be before to."
-                  },
-                  "format": {
-                    "type": "string",
-                    "enum": [
-                      "json",
-                      "jsonl",
-                      "csv"
-                    ],
-                    "description": "Default \"json\"; an explicit null or other value is 400 VALIDATION."
-                  },
-                  "limit": {
-                    "type": [
-                      "integer",
-                      "null"
-                    ],
-                    "minimum": 1,
-                    "maximum": 10000,
-                    "description": "Default/null = 10000 cap; outside 1-10000 is 400 VALIDATION. Truncation is reported, never silent."
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Envelope plus serialised content (JSON content embeds the envelope and entries).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "tenantId",
-                        "format",
-                        "exportedAt",
-                        "count",
-                        "totalMatching",
-                        "truncated",
-                        "anchor",
-                        "headSeq",
-                        "headHash",
-                        "chainVerifiable",
-                        "content"
-                      ],
-                      "properties": {
-                        "tenantId": {
-                          "type": "string"
-                        },
-                        "format": {
-                          "type": "string",
-                          "enum": [
-                            "json",
-                            "jsonl",
-                            "csv"
-                          ]
-                        },
-                        "exportedAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "count": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "totalMatching": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "truncated": {
-                          "type": "boolean"
-                        },
-                        "anchor": {
-                          "oneOf": [
-                            {
-                              "type": "null"
-                            },
-                            {
-                              "type": "object",
-                              "required": [
-                                "throughSeq",
-                                "throughHash",
-                                "purgedCount",
-                                "purgedAt",
-                                "purgedBy",
-                                "reason",
-                                "retentionDays"
-                              ],
-                              "properties": {
-                                "throughSeq": {
-                                  "type": "integer",
-                                  "minimum": 1
-                                },
-                                "throughHash": {
-                                  "type": "string",
-                                  "pattern": "^[0-9a-f]{64}$"
-                                },
-                                "purgedCount": {
-                                  "type": "integer",
-                                  "minimum": 1
-                                },
-                                "purgedAt": {
-                                  "type": "string",
-                                  "format": "date-time"
-                                },
-                                "purgedBy": {
-                                  "type": "string"
-                                },
-                                "reason": {
-                                  "description": "Reason as sent (any truthy JSON value)."
-                                },
-                                "retentionDays": {
-                                  "type": "number",
-                                  "minimum": 30
-                                }
-                              },
-                              "additionalProperties": false
-                            }
-                          ],
-                          "description": "Retention anchor left by a prefix purge; null when nothing was ever purged."
-                        },
-                        "headSeq": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "headHash": {
-                          "type": "string",
-                          "pattern": "^[0-9a-f]{64}$"
-                        },
-                        "chainVerifiable": {
-                          "type": "boolean",
-                          "description": "True only for an unfiltered, untruncated export; a filtered/partial export is not a verifiable chain segment."
-                        },
-                        "content": {
-                          "type": "string",
-                          "description": "Serialised entries in the requested format (CSV cells are formula-injection neutralised)."
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "400 VALIDATION — bad format, limit or filter value.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "503": {
-            "description": "503 MODULE_DISABLED — export (or module) kill-switch off. Reads stay available.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/audit/head": {
-      "get": {
-        "operationId": "audit_get_api_v1_audit_head",
-        "summary": "Chain head checkpoint for external anchoring",
-        "description": "Verified session plus the RBAC grant `tenant.audit.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "audit"
-        ],
-        "x-module": "audit",
-        "x-permission": "tenant.audit.read",
-        "x-schema-status": "documented",
-        "responses": {
-          "200": {
-            "description": "Head seq/hash/count plus anchor and legal-hold state.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "tenantId",
-                        "seq",
-                        "hash",
-                        "count",
-                        "anchor",
-                        "legalHold"
-                      ],
-                      "properties": {
-                        "tenantId": {
-                          "type": "string"
-                        },
-                        "seq": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "description": "0 (genesis hash) for an empty chain."
-                        },
-                        "hash": {
-                          "type": "string",
-                          "pattern": "^[0-9a-f]{64}$"
-                        },
-                        "count": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "description": "Retained entries (purged prefix excluded)."
-                        },
-                        "anchor": {
-                          "oneOf": [
-                            {
-                              "type": "null"
-                            },
-                            {
-                              "type": "object",
-                              "required": [
-                                "throughSeq",
-                                "throughHash",
-                                "purgedCount",
-                                "purgedAt",
-                                "purgedBy",
-                                "reason",
-                                "retentionDays"
-                              ],
-                              "properties": {
-                                "throughSeq": {
-                                  "type": "integer",
-                                  "minimum": 1
-                                },
-                                "throughHash": {
-                                  "type": "string",
-                                  "pattern": "^[0-9a-f]{64}$"
-                                },
-                                "purgedCount": {
-                                  "type": "integer",
-                                  "minimum": 1
-                                },
-                                "purgedAt": {
-                                  "type": "string",
-                                  "format": "date-time"
-                                },
-                                "purgedBy": {
-                                  "type": "string"
-                                },
-                                "reason": {
-                                  "description": "Reason as sent (any truthy JSON value)."
-                                },
-                                "retentionDays": {
-                                  "type": "number",
-                                  "minimum": 30
-                                }
-                              },
-                              "additionalProperties": false
-                            }
-                          ],
-                          "description": "Retention anchor left by a prefix purge; null when nothing was ever purged."
-                        },
-                        "legalHold": {
-                          "oneOf": [
-                            {
-                              "type": "null"
-                            },
-                            {
-                              "type": "object",
-                              "required": [
-                                "by",
-                                "reason",
-                                "at"
-                              ],
-                              "properties": {
-                                "by": {
-                                  "type": "string",
-                                  "description": "Session account that set the hold."
-                                },
-                                "reason": {
-                                  "description": "Reason as sent (any truthy JSON value)."
-                                },
-                                "at": {
-                                  "type": "string",
-                                  "format": "date-time"
-                                }
-                              },
-                              "additionalProperties": false
-                            }
-                          ]
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      }
-    },
-    "/api/v1/audit/kill-switch": {
-      "get": {
-        "operationId": "audit_get_api_v1_audit_kill_switch",
-        "summary": "Audit kill-switch snapshot (ops)",
-        "description": "Verified session plus the RBAC grant `platform.audit.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "audit"
-        ],
-        "x-module": "audit",
-        "x-permission": "platform.audit.read",
-        "x-schema-status": "documented",
-        "responses": {
-          "200": {
-            "description": "Flags and history. Reads and legal-hold setting stay available while off.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "flags",
-                        "history"
-                      ],
-                      "properties": {
-                        "flags": {
-                          "type": "object",
-                          "required": [
-                            "module",
-                            "append",
-                            "export"
-                          ],
-                          "properties": {
-                            "module": {
-                              "type": "boolean"
-                            },
-                            "append": {
-                              "type": "boolean"
-                            },
-                            "export": {
-                              "type": "boolean"
-                            }
-                          },
-                          "additionalProperties": false
-                        },
-                        "history": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "required": [
-                              "flag",
-                              "value",
-                              "by",
-                              "reason",
-                              "at"
-                            ],
-                            "properties": {
-                              "flag": {
-                                "type": "string",
-                                "enum": [
-                                  "module",
-                                  "append",
-                                  "export"
-                                ]
-                              },
-                              "value": {
-                                "type": "boolean"
-                              },
-                              "by": {
-                                "type": "string",
-                                "description": "Session account that made the change."
-                              },
-                              "reason": {
-                                "description": "Reason as sent (any truthy JSON value is stored verbatim); null when enabling without one."
-                              },
-                              "at": {
-                                "type": "string",
-                                "format": "date-time"
-                              }
-                            },
-                            "additionalProperties": false
-                          }
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      },
-      "post": {
-        "operationId": "audit_post_api_v1_audit_kill_switch",
-        "summary": "Toggle an audit kill-switch flag (ops)",
-        "description": "Verified session plus the RBAC grant `platform.kill_switch.toggle` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "audit"
-        ],
-        "x-module": "audit",
-        "x-permission": "platform.kill_switch.toggle",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "flag",
-                  "value"
-                ],
-                "properties": {
-                  "flag": {
-                    "type": "string",
-                    "enum": [
-                      "module",
-                      "append",
-                      "export"
-                    ]
-                  },
-                  "value": {
-                    "type": "boolean",
-                    "description": "Must be a JSON boolean; anything else is 400 INVALID_FIELD. (This wiring reads `value`, not `enabled`.)"
-                  },
-                  "reason": {
-                    "description": "Required (truthy) when disabling — absent/null/empty is 400 REASON_REQUIRED; stored as sent."
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "The recorded change.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "flag",
-                        "value",
-                        "by",
-                        "reason",
-                        "at"
-                      ],
-                      "properties": {
-                        "flag": {
-                          "type": "string",
-                          "enum": [
-                            "module",
-                            "append",
-                            "export"
-                          ]
-                        },
-                        "value": {
-                          "type": "boolean"
-                        },
-                        "by": {
-                          "type": "string",
-                          "description": "The session account; never body-supplied."
-                        },
-                        "reason": {
-                          "description": "Reason as sent; null when absent."
-                        },
-                        "at": {
-                          "type": "string",
-                          "format": "date-time"
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "400 INVALID_FIELD (value not boolean) / UNKNOWN_FLAG / REASON_REQUIRED (disabling without a reason).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      }
-    },
-    "/api/v1/audit/legal-hold": {
-      "post": {
-        "operationId": "audit_post_api_v1_audit_legal_hold",
-        "summary": "Place the tenant chain under legal hold (blocks purge)",
-        "description": "Verified session plus the RBAC grant `tenant.data.delete` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "audit"
-        ],
-        "x-module": "audit",
-        "x-permission": "tenant.data.delete",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],

@@ -27,7 +27,7 @@
     },
     {
       "name": "ads",
-      "description": "37 operation(s) registered by the \"ads\" module."
+      "description": "56 operation(s) registered by the \"ads\" module."
     },
     {
       "name": "ai",
@@ -35,7 +35,7 @@
     },
     {
       "name": "analytics",
-      "description": "16 operation(s) registered by the \"analytics\" module."
+      "description": "25 operation(s) registered by the \"analytics\" module."
     },
     {
       "name": "attendance",
@@ -59,11 +59,11 @@
     },
     {
       "name": "billing",
-      "description": "26 operation(s) registered by the \"billing\" module."
+      "description": "46 operation(s) registered by the \"billing\" module."
     },
     {
       "name": "booking",
-      "description": "34 operation(s) registered by the \"booking\" module."
+      "description": "51 operation(s) registered by the \"booking\" module."
     },
     {
       "name": "books",
@@ -75,7 +75,7 @@
     },
     {
       "name": "chat",
-      "description": "30 operation(s) registered by the \"chat\" module."
+      "description": "52 operation(s) registered by the \"chat\" module."
     },
     {
       "name": "communication",
@@ -83,7 +83,7 @@
     },
     {
       "name": "community",
-      "description": "85 operation(s) registered by the \"community\" module."
+      "description": "120 operation(s) registered by the \"community\" module."
     },
     {
       "name": "courses",
@@ -163,7 +163,7 @@
     },
     {
       "name": "platform",
-      "description": "32 operation(s) registered by the \"platform\" module."
+      "description": "42 operation(s) registered by the \"platform\" module."
     },
     {
       "name": "portfolio",
@@ -183,7 +183,7 @@
     },
     {
       "name": "search",
-      "description": "10 operation(s) registered by the \"search\" module."
+      "description": "20 operation(s) registered by the \"search\" module."
     },
     {
       "name": "server",
@@ -191,7 +191,7 @@
     },
     {
       "name": "shop",
-      "description": "153 operation(s) registered by the \"shop\" module."
+      "description": "177 operation(s) registered by the \"shop\" module."
     },
     {
       "name": "site-builder",
@@ -5312,6 +5312,248 @@
         ]
       }
     },
+    "/api/v1/admin/ads-structure/queue": {
+      "get": {
+        "operationId": "ads_get_api_v1_admin_ads_structure_queue",
+        "summary": "GET /api/v1/admin/ads-structure/queue",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "ads"
+        ],
+        "x-module": "ads",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/ads-structure/serving": {
+      "post": {
+        "operationId": "ads_post_api_v1_admin_ads_structure_serving",
+        "summary": "POST /api/v1/admin/ads-structure/serving",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "ads"
+        ],
+        "x-module": "ads",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/ads-structure/{id}/approve": {
+      "post": {
+        "operationId": "ads_post_api_v1_admin_ads_structure_by_id_approve",
+        "summary": "POST /api/v1/admin/ads-structure/:id/approve",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "ads"
+        ],
+        "x-module": "ads",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/ads-structure/{id}/reject": {
+      "post": {
+        "operationId": "ads_post_api_v1_admin_ads_structure_by_id_reject",
+        "summary": "POST /api/v1/admin/ads-structure/:id/reject",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "ads"
+        ],
+        "x-module": "ads",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/ads-structure/{id}/suspend": {
+      "post": {
+        "operationId": "ads_post_api_v1_admin_ads_structure_by_id_suspend",
+        "summary": "POST /api/v1/admin/ads-structure/:id/suspend",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "ads"
+        ],
+        "x-module": "ads",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
     "/api/v1/admin/backup/run": {
       "post": {
         "operationId": "backup_post_api_v1_admin_backup_run",
@@ -7257,6 +7499,108 @@
         }
       }
     },
+    "/api/v1/admin/memberships/plans": {
+      "post": {
+        "operationId": "billing_post_api_v1_admin_memberships_plans",
+        "summary": "POST /api/v1/admin/memberships/plans",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "billing"
+        ],
+        "x-module": "billing",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/memberships/plans/{id}": {
+      "patch": {
+        "operationId": "billing_patch_api_v1_admin_memberships_plans_by_id",
+        "summary": "PATCH /api/v1/admin/memberships/plans/:id",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "billing"
+        ],
+        "x-module": "billing",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
     "/api/v1/admin/migrations/rollback/gate": {
       "post": {
         "operationId": "platform_post_api_v1_admin_migrations_rollback_gate",
@@ -8075,6 +8419,36 @@
         ]
       }
     },
+    "/api/v1/admin/multi-vendor/audit": {
+      "get": {
+        "operationId": "shop_get_api_v1_admin_multi_vendor_audit",
+        "summary": "GET /api/v1/admin/multi-vendor/audit",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "shop"
+        ],
+        "x-module": "shop",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
     "/api/v1/admin/observability/alerts": {
       "post": {
         "operationId": "observability_post_api_v1_admin_observability_alerts",
@@ -8551,6 +8925,66 @@
             }
           }
         ]
+      }
+    },
+    "/api/v1/admin/online-booking/audit": {
+      "get": {
+        "operationId": "booking_get_api_v1_admin_online_booking_audit",
+        "summary": "GET /api/v1/admin/online-booking/audit",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "booking"
+        ],
+        "x-module": "booking",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/online-booking/stats": {
+      "get": {
+        "operationId": "booking_get_api_v1_admin_online_booking_stats",
+        "summary": "GET /api/v1/admin/online-booking/stats",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "booking"
+        ],
+        "x-module": "booking",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
       }
     },
     "/api/v1/admin/payout-batches": {
@@ -10430,395 +10864,3 @@
             "description": "400 REASON_REQUIRED.",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "description": "404 REFUND_NOT_FOUND.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "409 REFUND_STATE_INVALID.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      }
-    },
-    "/api/v1/admin/restore-drills": {
-      "get": {
-        "operationId": "platform_get_api_v1_admin_restore_drills",
-        "summary": "Platform/QA/security: restore-drill reports",
-        "description": "Verified session plus the RBAC grant `platform.audit.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "platform"
-        ],
-        "x-module": "platform",
-        "x-permission": "platform.audit.read",
-        "x-schema-status": "documented",
-        "responses": {
-          "200": {
-            "description": "Drill list with honest states and the list screen model; counts only, never row data.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "additionalProperties": true
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "description": "403 PERMISSION_DENIED (no platform.audit.read) or FORBIDDEN (member).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        },
-        "parameters": [
-          {
-            "name": "locale",
-            "in": "query",
-            "required": false,
-            "description": "\"en\" for English labels; anything else means Bangla.",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "description": "Max drills.",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ]
-      },
-      "post": {
-        "operationId": "platform_post_api_v1_admin_restore_drills",
-        "summary": "Platform: run a restore drill into an isolated drill- environment",
-        "description": "Verified session plus the RBAC grant `platform.system.configure` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "platform"
-        ],
-        "x-module": "platform",
-        "x-permission": "platform.system.configure",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          },
-          {
-            "name": "locale",
-            "in": "query",
-            "required": false,
-            "description": "\"en\" for English labels; anything else means Bangla.",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "description": "Status/tableCounts/role/tenantId in the body are ignored: the report is derived server-side from the backup manifest and the checks that actually ran.",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "backupArtifactId",
-                  "environmentId"
-                ],
-                "properties": {
-                  "backupArtifactId": {
-                    "type": "string",
-                    "minLength": 3,
-                    "maxLength": 128
-                  },
-                  "environmentId": {
-                    "type": "string",
-                    "description": "Must match drill-<name>; production/live/main names are refused."
-                  },
-                  "idempotencyKey": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "description": "Same key replays the same drill instead of re-running."
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Drill report with every check recorded (passed only when all checks pass and teardown succeeds; teardown failure is teardown_failed + alert).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "drill",
-                        "screen",
-                        "portsBound"
-                      ],
-                      "properties": {
-                        "drill": {
-                          "type": "object",
-                          "required": [
-                            "id",
-                            "backupArtifactId",
-                            "environmentId",
-                            "status",
-                            "checks",
-                            "teardown",
-                            "alert"
-                          ],
-                          "properties": {
-                            "id": {
-                              "type": "string"
-                            },
-                            "backupArtifactId": {
-                              "type": "string"
-                            },
-                            "environmentId": {
-                              "type": "string"
-                            },
-                            "status": {
-                              "type": "string",
-                              "enum": [
-                                "running",
-                                "passed",
-                                "failed",
-                                "incomplete",
-                                "teardown_failed"
-                              ]
-                            },
-                            "checks": {
-                              "type": "array",
-                              "items": {
-                                "type": "object",
-                                "required": [
-                                  "key",
-                                  "status"
-                                ],
-                                "properties": {
-                                  "key": {
-                                    "type": "string"
-                                  },
-                                  "status": {
-                                    "type": "string",
-                                    "enum": [
-                                      "pass",
-                                      "fail",
-                                      "blocked"
-                                    ]
-                                  }
-                                },
-                                "additionalProperties": false
-                              }
-                            },
-                            "teardown": {
-                              "type": "object",
-                              "additionalProperties": true
-                            },
-                            "alert": {
-                              "type": "boolean"
-                            },
-                            "manifest": {
-                              "type": "object",
-                              "additionalProperties": true
-                            },
-                            "startedAt": {
-                              "type": "string"
-                            },
-                            "finishedAt": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            }
-                          },
-                          "additionalProperties": false
-                        },
-                        "screen": {
-                          "type": "object",
-                          "additionalProperties": true,
-                          "description": "Pure screen model (bn/en labels, text labels not colour-only, touch targets >=44px)."
-                        },
-                        "portsBound": {
-                          "type": "object",
-                          "additionalProperties": true
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "400 ENVIRONMENT_NOT_ISOLATED or VALIDATION_FAILED.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "description": "403 PERMISSION_DENIED — platform.system.configure required.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "404 BACKUP_NOT_FOUND.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "409 BACKUP_NOT_VERIFIED / BACKUP_MANIFEST_INCOMPLETE (the wired backup manifest has no table counts or migration version yet) / BACKUP_CONTAINS_SECRETS / DRILL_ALREADY_RUNNING.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "description": "429 RATE_LIMITED — per-actor drill limit.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "503": {
-            "description": "503 RESTORE_NOT_CONFIGURED — no isolated restore environment is bound by default; no drill record is created.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/admin/restore-drills/{id}": {
-      "get": {
-        "operationId": "platform_get_api_v1_admin_restore_drills_by_id",
-        "summary": "Platform/QA/security: one restore-drill report",
-        "description": "Verified session plus the RBAC grant `platform.audit.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "platform"
-        ],
-        "x-module": "platform",
-        "x-permission": "platform.audit.read",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
