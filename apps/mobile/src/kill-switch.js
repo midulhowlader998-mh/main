@@ -17,8 +17,10 @@
  *  - A toggle is claimed only after the snapshot is re-read and
  *    shows the new value; the POST record alone is not proof.
  *  - Only catalog systems (api-client KILL_SWITCH_SYSTEMS) with a
- *    snapshot endpoint exist here; POST-only toggles without a
- *    readable state are not offered, so no state is invented.
+ *    snapshot endpoint exist here; POST-only toggles
+ *    (search/miniapps/reputation) live in kill-switch-post-only.js
+ *    with their own audit-gated state source, so no state is
+ *    invented in either model.
  */
 import { ApiError, killSwitchSystem } from "./api-client.js";
 

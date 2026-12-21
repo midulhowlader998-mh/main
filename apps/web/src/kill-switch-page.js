@@ -19,9 +19,11 @@
  *      The server requires a reason to disable; this UI requires one
  *      for every change.
  * Modules with a POST-only kill-switch and no snapshot GET
- * (miniapps platform, search, reputation) are deliberately absent:
- * without a server snapshot this page cannot show their state, and
- * inventing one would be fake state.
+ * (miniapps platform, search, reputation) are deliberately absent
+ * here: without a server snapshot this page cannot show their
+ * state, and inventing one would be fake state. Wave 30 gave them
+ * their own page (#/ops/kill-switch-post-only) reading each
+ * system's audit-gated state surface.
  *
  * Gate honesty: controls follow the server's effective platform
  * permissions (GET /rbac/me/effective?scope=platform) only.

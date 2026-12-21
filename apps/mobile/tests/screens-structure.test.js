@@ -20,7 +20,7 @@ test("module catalog matches the API module directories and the web catalog (no 
     { withFileTypes: true }))
     .filter((e) => e.isDirectory()).map((e) => e.name).sort();
   assert.deepEqual([...MODULE_SLUGS].sort(), apiModules);
-  assert.equal(MODULES.length, 39);
+  assert.equal(MODULES.length, 49); // +academic (211-215)
 
   const web = await import("../../web/src/modules.js");
   assert.deepEqual(
@@ -30,7 +30,7 @@ test("module catalog matches the API module directories and the web catalog (no 
 
 test("systems screen: unknown state is honest, wired only on literal server true", () => {
   const unknown = systemsScreen({ locale: "bn", session: signedOut, modulesState: MODULE_STATE_UNKNOWN });
-  assert.equal(unknown.cards.length, 39);
+  assert.equal(unknown.cards.length, 49);
   assert.ok(unknown.cards.every((c) => c.stateKind === "unknown"));
   assert.match(unknown.cards[0].stateLabel, /জানা যায়নি/);
 

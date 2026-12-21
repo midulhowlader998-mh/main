@@ -18,6 +18,7 @@ Routes (hash-based, works on any static host): `#/` landing, `#/login`,
 `#/audit`, `#/miniapps`, `#/sso`, `#/billing`, `#/payments`, `#/earning`,
 `#/rbac` (Wave 18 Dev4 — the remaining pages), `#/terms`,
 `#/settings/security`, `#/ops/kill-switch` (platform admin, Wave 24),
+`#/ops/kill-switch-post-only` (search/reputation/miniapps, Wave 30),
 anything else an honest not-found page.
 
 **Wired to the API** (`src/api.js`, contract read from `apps/api`):
@@ -127,7 +128,11 @@ snapshot-GET modules (Wave 25 added sso, site-builder, ads,
 automation, analytics, files, audit, domains, language; infra
 modules send the boolean as `value`, the rest as `enabled` —
 verified per wiring handler; POST-only switches miniapps/search/
-reputation have no snapshot and stay absent rather than faked):
+reputation have no snapshot and stay absent here rather than faked —
+Wave 30 gave them `#/ops/kill-switch-post-only`, reading each
+system's audit-gated state surface: search stats, reputation status,
+miniapps audit-derived with no platform event honestly unknown;
+server reason rules per system, success only on re-read proof):
 the gate is the server's
 effective platform permissions — no `platform.audit.read` means
 snapshots are not even fetched and no state/control is shown,

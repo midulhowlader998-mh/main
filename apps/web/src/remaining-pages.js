@@ -1,7 +1,8 @@
 /** Wave 18 Dev4: the remaining module web pages — attendance,
  * admission, books, courses, language, ai, ads, automation,
  * analytics, domains, files, audit, miniapps, sso, billing,
- * payments, earning, rbac. Pure renderers like pages.js; main.js
+ * payments, earning, rbac, balance (steps 96-100). Pure renderers
+ * like pages.js; main.js
  * owns fetching/actions and passes real API answers in pageState.
  *
  * Honesty rules (same as pages.js):
@@ -22,6 +23,7 @@ export const REMAINING_PAGE_NAMES = Object.freeze([
   "attendance", "admission", "books", "courses", "language", "ai",
   "ads", "automation", "analytics", "domains", "files", "audit",
   "miniapps", "sso", "billing", "payments", "earning", "rbac",
+  "balance",
 ]);
 
 const ZERO_DECIMAL = new Set(["JPY", "KRW", "VND", "CLP", "ISK"]);
@@ -147,7 +149,9 @@ export const REMAINING_FORMS = Object.freeze({
   "domains-check": ["domains", [["slug", "text", 1]]],
   "domains-claim": ["domains", [["slug", "text", 1]]],
   "domains-custom": ["domains", [["domain", "text", 1]]],
-  "files-upload": ["files", [["filename", "text", 1], ["contentType", "text", 1], ["sizeBytes", "int", 1], ["sha256", "text", 1], ["visibility", "select:private,tenant"]]],
+  // context is mandatory on POST /api/v1/files/uploads (steps 81-85);
+  // the options mirror the server upload-context catalogue exactly.
+  "files-upload": ["files", [["context", "select:attachment,document,profile_photo,course_material,media", 1], ["filename", "text", 1], ["contentType", "text", 1], ["sizeBytes", "int", 1], ["sha256", "text", 1], ["visibility", "select:private,tenant"]]],
   "audit-export": ["audit", [["actionPrefix", "text"], ["limit", "int"]]],
   "miniapps-create": ["miniapps", [["slug", "text", 1], ["name", "text", 1], ["description", "textarea", 1], ["version", "text", 1], ["entryUrl", "https", 1], ["category", "select:education,productivity,finance,commerce,health,entertainment,utility,social", 1], ["scopes", "csv"]]],
   "sso-client": ["sso", [["name", "text", 1], ["clientType", "select:confidential,public", 1], ["redirectUris", "csv", 1], ["allowedScopes", "csv"]]],
@@ -160,6 +164,9 @@ export const REMAINING_FORMS = Object.freeze({
   "rbac-check": ["rbac", [["permission", "text", 1]]],
   "rbac-custom-role": ["rbac", [["code", "text", 1], ["name", "text", 1], ["permissions", "csv", 1]]],
   "rbac-assign": ["rbac", [["userId", "text", 1], ["roleCode", "text", 1], ["reason", "text"]]],
+  // Steps 96-100: balance is read by wallet id only; there is no
+  // wallet-list API, so no id means no figures are shown at all.
+  "balance-load": ["balance", [["walletId", "text", 1]]],
 });
 
 export function validateRemainingForm(kind, raw = {}) {
@@ -803,13 +810,56 @@ function rbacPage(locale, state, auth) {
   return shell(locale, "rbac", state, tenantNote(locale, auth) + note(locale, "rbac.note") + inner);
 }
 
+/* ---- Balance (steps 96-100) -------------------------------------------
+ * GET /api/v1/balance/wallets/:walletId recomputes from the ledger.
+ * Total / held / usable are separate money rows; points are a
+ * separate non-money row, never merged into any money figure. An
+ * empty ledger renders the server's honest zero state; without a
+ * wallet id nothing is fetched and no figure is invented. */
+
+function balancePage(locale, state, auth) {
+  if (auth?.status !== "authenticated") return shell(locale, "balance", state, signInGate(locale));
+  const data = state?.data?.balance ?? null;
+  let detail;
+  if (state?.errors?.balance) detail = sectionError(locale, state.errors.balance);
+  else if (state?.status === "checking" || state?.status === "unknown" || !state) {
+    detail = `<div class="empty-state" role="status" aria-busy="true"><p>${esc(t(locale, "page.checking"))}</p></div>`;
+  } else if (!data) {
+    detail = `<div class="empty-state" role="status"><p>${esc(t(locale, "balance.noWalletId"))}</p></div>`;
+  } else {
+    const money = (v) => formatMinor18(v, data.currency);
+    const statusLabel = data.presentation?.statusLabel?.[locale] ?? data.status;
+    const rows = kv(locale, data, [
+      ["walletId", "f.walletId"],
+      ["status", "page.status", () => val(statusLabel)],
+      ["currency", "f.currency"],
+      ["totalMinor", "balance.total", money],
+      ["heldMinor", "balance.held", money],
+      ["usableMinor", "balance.usable",
+        (v) => money(Number.isSafeInteger(v) ? v : data.availableMinor)],
+      ["points", "balance.points", intOr],
+      ["entryCount", "balance.entryCount", intOr],
+    ]);
+    const empty = data.isEmpty === true
+      ? `<div class="alert alert-notice" role="status"><p>${esc(
+        data.presentation?.emptyLabel?.[locale] ?? t(locale, "balance.empty"))}</p></div>` : "";
+    detail = `<section class="page-section" aria-label="${esc(t(locale, "balance.title"))}">
+  <h2>${esc(t(locale, "balance.title"))}</h2>${empty}${rows}</section>`;
+  }
+  const inner = [
+    formHtml(locale, state, "balance-load", "balance.load", "act.load"),
+    detail,
+  ].join("\n");
+  return shell(locale, "balance", state, tenantNote(locale, auth) + note(locale, "balance.note") + inner);
+}
+
 const RENDERERS = {
   attendance: attendancePage, admission: admissionPage, books: booksPage,
   courses: coursesPage, language: languagePage, ai: aiPage, ads: adsPage,
   automation: automationPage, analytics: analyticsPage, domains: domainsPage,
   files: filesPage, audit: auditPage, miniapps: miniappsPage, sso: ssoPage,
   billing: billingPage, payments: paymentsPage, earning: earningPage,
-  rbac: rbacPage,
+  rbac: rbacPage, balance: balancePage,
 };
 
 export function renderRemainingPage(name, locale, state, auth) {

@@ -16,8 +16,12 @@ import { escapeHtml, renderPendingScreen, renderRegisterScreen, renderVerifyScre
 import { BUILT_MODULE_PAGES, PAGE_NAMES, renderPage } from "./pages.js";
 import { renderTermsPage } from "./terms-page.js";
 import { renderKillSwitchPage } from "./kill-switch-page.js";
+import { renderKillSwitchPostOnlyPage } from "./kill-switch-post-only-page.js";
 import { renderTermsAdminPage } from "./terms-admin-page.js";
 import { renderOpsPage } from "./ops-page.js";
+import { renderOpsTenantsPage } from "./ops-tenants-page.js";
+import { renderSessionsPage } from "./sessions.js";
+import { renderPasskeyLogin } from "./passkey.js";
 
 export { PAGE_NAMES };
 
@@ -64,6 +68,10 @@ export function parseRoute(hash) {
   // of PAGE_NAMES/module nav; the page itself enforces the platform
   // gate from the server's effective permissions.
   if (path === "/ops/kill-switch") return { name: "kill-switch", query };
+  // POST-only kill-switch systems (Wave 30): search/reputation/
+  // miniapps have no snapshot GET; their own gated page reads the
+  // audit-gated state surfaces instead.
+  if (path === "/ops/kill-switch-post-only") return { name: "kill-switch-post-only", query };
   // Terms admin (Wave 26): standalone like kill-switch; the page
   // enforces the platform gate (audit.read / terms.manage).
   if (path === "/ops/terms") return { name: "terms-admin", query };
@@ -71,6 +79,13 @@ export function parseRoute(hash) {
   // on platform.audit.read by the page itself; links onward to the
   // kill-switch / terms-admin pages above.
   if (path === "/ops") return { name: "ops", query };
+  // Platform tenant review/suspension (Wave 29): standalone like
+  // kill-switch; the page enforces platform.tenant.* itself.
+  if (path === "/ops/tenants") return { name: "ops-tenants", query };
+  // Device/session list (steps 11-15): standalone like terms, out of
+  // PAGE_NAMES/module nav; linked from the header, bottom nav and
+  // dashboard for signed-in accounts.
+  if (path === "/sessions") return { name: "sessions", query };
   for (const name of PAGE_NAMES) if (path === `/${name}`) return { name, query };
   if (path === "/modules") return { name: "modules", query };
   const moduleMatch = path.match(/^\/modules\/([a-z][a-z0-9-]*)$/);
@@ -103,6 +118,7 @@ function header(locale, route, theme, auth) {
   const identity = signedIn ? displayIdentity(auth) : null;
   const accountLinks = signedIn
     ? `${identity ? `<span class="account-chip" title="${escapeHtml(identity)}">${escapeHtml(identity)}</span>` : ""}
+    <a href="#/sessions"${current("sessions")}>${escapeHtml(t(locale, "nav.sessions"))}</a>
     <button type="button" class="nav-action" data-action="logout">${escapeHtml(t(locale, "nav.logout"))}</button>`
     : `<a href="#/login"${current("login")}>${escapeHtml(t(locale, "nav.login"))}</a>
     <a href="#/register"${current("register")}>${escapeHtml(t(locale, "nav.register"))}</a>`;
@@ -130,7 +146,8 @@ function bottomNav(locale, route, auth) {
     ? ' aria-current="page"' : "";
   const signedIn = auth?.status === "authenticated";
   const account = signedIn
-    ? `<button type="button" data-action="logout">${escapeHtml(t(locale, "nav.logout"))}</button>`
+    ? `<a href="#/sessions"${current("sessions")}>${escapeHtml(t(locale, "nav.sessions"))}</a>
+  <button type="button" data-action="logout">${escapeHtml(t(locale, "nav.logout"))}</button>`
     : `<a href="#/login"${current("login")}>${escapeHtml(t(locale, "nav.login"))}</a>`;
   return `<nav class="bottom-nav" aria-label="Primary">
   <a href="#/"${current("landing")}>${escapeHtml(t(locale, "nav.home"))}</a>
@@ -299,6 +316,7 @@ function authScreen(locale, kind, form, route, registerTermsState = null) {
   ${fields}
   <button type="submit" class="btn btn-primary btn-block" ${submitting ? 'disabled aria-busy="true"' : ""}>${escapeHtml(t(locale, submitting ? `auth.${kind}.submitting` : `auth.${kind}.submit`))}</button>
   </form>
+  ${kind === "login" ? renderPasskeyLogin(locale, form) : ""}
   ${switchLink}
 </section>`;
 }
@@ -459,9 +477,12 @@ function dashboard(locale, auth, modulesState) {
   return `<section class="section">${head}
   ${verifyNotice}
   <div class="grid dashboard-grid">${panels}</div>
-  <p class="cta-row"><a class="btn" href="#/ops">${escapeHtml(t(locale, "nav.ops"))}</a>
+  <p class="cta-row"><a class="btn" href="#/sessions">${escapeHtml(t(locale, "nav.sessions"))}</a>
+  <a class="btn" href="#/ops">${escapeHtml(t(locale, "nav.ops"))}</a>
   <a class="btn" href="#/ops/kill-switch">${escapeHtml(t(locale, "nav.killSwitch"))}</a>
-  <a class="btn" href="#/ops/terms">${escapeHtml(t(locale, "nav.termsAdmin"))}</a></p>
+  <a class="btn" href="#/ops/kill-switch-post-only">${escapeHtml(t(locale, "nav.killSwitchPostOnly"))}</a>
+  <a class="btn" href="#/ops/terms">${escapeHtml(t(locale, "nav.termsAdmin"))}</a>
+  <a class="btn" href="#/ops/tenants">${escapeHtml(t(locale, "nav.opsTenants"))}</a></p>
   <h2>${escapeHtml(t(locale, "dash.modulesTitle"))}</h2>
   <p class="muted">${escapeHtml(t(locale, "dash.modulesLead"))}</p>
   ${modulesStateBanner(locale, modulesState)}
@@ -480,14 +501,17 @@ function notFound(locale) {
 /** Render the whole shell for a route/locale/theme/auth/form state. The
  * single বাংলা|EN toggle and the theme picker live in the header on
  * every route, auth screens included. */
-export function renderApp({ hash = "#/", locale = "bn", theme = "light", auth = null, form = null, verifyState = null, modulesState = null, pageState = null, termsState = null, registerTermsState = null, killSwitchState = null, termsAdminState = null, opsState = null } = {}) {
+export function renderApp({ hash = "#/", locale = "bn", theme = "light", auth = null, form = null, verifyState = null, modulesState = null, pageState = null, termsState = null, registerTermsState = null, killSwitchState = null, killSwitchPostOnlyState = null, termsAdminState = null, opsState = null, opsTenantsState = null, sessionsState = null, sessionNotice = null } = {}) {
   const loc = normalizeLocale(locale);
   const th = normalizeTheme(theme);
   const route = parseRoute(hash);
   const main = route.name === "terms" ? renderTermsPage(loc, auth, termsState)
     : route.name === "kill-switch" ? renderKillSwitchPage(loc, auth, killSwitchState)
+    : route.name === "kill-switch-post-only" ? renderKillSwitchPostOnlyPage(loc, auth, killSwitchPostOnlyState)
     : route.name === "terms-admin" ? renderTermsAdminPage(loc, auth, termsAdminState)
     : route.name === "ops" ? renderOpsPage(loc, auth, opsState)
+    : route.name === "ops-tenants" ? renderOpsTenantsPage(loc, auth, opsTenantsState)
+    : route.name === "sessions" ? renderSessionsPage(loc, sessionsState, auth)
     : PAGE_NAMES.includes(route.name) ? renderPage(route.name, loc, pageState?.[route.name] ?? null, auth)
     : route.name === "dashboard" ? dashboard(loc, auth, modulesState)
     : route.name === "modules" ? modulesPage(loc, modulesState)
@@ -498,7 +522,7 @@ export function renderApp({ hash = "#/", locale = "bn", theme = "light", auth = 
     : route.name === "notfound" ? notFound(loc) : landing(loc, auth);
   return `<a class="skip-link" href="#main">${escapeHtml(t(loc, "skip"))}</a>
 ${header(loc, route, th, auth)}
-<main id="main" class="container">${main}</main>
+<main id="main" class="container">${sessionNotice?.message ? errorBox(loc, sessionNotice) : ""}${main}</main>
 <footer class="footer container"><p class="muted">${escapeHtml(t(loc, "footer.note"))}</p>
 <p class="form-links"><a href="#/terms">${escapeHtml(t(loc, "nav.terms"))}</a></p></footer>
 ${bottomNav(loc, route, auth)}`;

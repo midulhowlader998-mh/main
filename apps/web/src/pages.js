@@ -46,6 +46,8 @@ export const BUILT_MODULE_PAGES = Object.freeze({
   files: "#/files", audit: "#/audit", miniapps: "#/miniapps", sso: "#/sso",
   billing: "#/billing", payments: "#/payments", earning: "#/earning",
   rbac: "#/rbac",
+  // Steps 96-100: balance verification page (ledger recompute).
+  balance: "#/balance",
 });
 
 const ZERO_DECIMAL = new Set(["JPY", "KRW", "VND", "CLP", "ISK"]);

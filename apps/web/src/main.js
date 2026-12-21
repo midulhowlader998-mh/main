@@ -31,10 +31,18 @@ import {
   killSwitchModule, validateKillSwitchToggle,
 } from "./kill-switch-page.js";
 import {
+  POST_ONLY_KILL_SWITCH_SYSTEMS, validatePostOnlyToggle,
+} from "./kill-switch-post-only-page.js";
+import { postOnlyKillSwitchSystem } from "./api.js";
+import {
   canManageTermsAdmin, canViewTermsAdmin,
   validateTermsEffective, validateTermsRegister,
 } from "./terms-admin-page.js";
 import { canViewOps } from "./ops-page.js";
+import {
+  canReviewOpsTenants, canSuspendOpsTenants, canViewOpsTenants,
+  validateOpsTenantAction,
+} from "./ops-tenants-page.js";
 import {
   PAGE_NAMES, REPUTATION_VISIBILITIES, buildExamAnswers,
   buildNotificationPreferences, validateApiKeyCreate, validateCsat,
@@ -52,11 +60,17 @@ import {
   validateMemberRole,
 } from "./tenant-members.js";
 import { REMAINING_FORMS, validateRemainingForm } from "./remaining-pages.js";
+import { createSessionLifecycle, deviceLabelFromUserAgent } from "./sessions.js";
 import {
   validateDestinationRegister, validateDestinationReject,
   validateDestinationVerify, validateMfaConfirm, validateMfaDisable,
   validateBackupCodes, validatePasswordProof, validatePayout, validateStepUp,
 } from "./security-pages.js";
+import {
+  PASSKEY_ERROR_KEYS, classifyPasskeyError, isPasskeyNotConfigured,
+  isPasskeySupported, isStepUpRequired, loginWithPasskey,
+  registerPasskey, validatePasskeyLabel,
+} from "./passkey.js";
 
 const root = document.getElementById("app");
 const store = {
@@ -66,7 +80,13 @@ const store = {
 let locale = normalizeLocale(store.get("main.locale"));
 let theme = normalizeTheme(store.get("main.theme"));
 const apiBase = document.querySelector('meta[name="main-api-base"]')?.content ?? "";
-const api = createApiClient({ base: apiBase });
+// Mid-session 401 (design §2.10): any protected API call answering
+// 401 re-verifies the session once (single-flight in the lifecycle);
+// only a proven-dead session drops the shell to anonymous and clears
+// page data. Signed-out public calls answering 401 change nothing.
+const api = createApiClient({ base: apiBase, onUnauthorized: () => {
+  if (auth.status === "authenticated") void lifecycle.handleUnauthorized();
+} });
 
 let auth = { status: "unknown", me: null, profile: null, profileError: null, emailVerified: null, error: null };
 let loginEmailVerified = null; // from the login answer; null = not known
@@ -85,22 +105,95 @@ let registerTermsState = null; // #/register consent: {status,version,placeholde
 let registerTermsSeq = 0;
 let killSwitchState = null; // #/ops/kill-switch: {status,permissions,permissionsError,modules,busy,noticeKey,actionError,formErrors,reasons}
 let killSwitchSeq = 0;
+let killSwitchPostOnlyState = null; // #/ops/kill-switch-post-only: {status,permissions,permissionsError,systems,busy,noticeKey,actionError,formErrors,reasons}
+let killSwitchPostOnlySeq = 0;
 let termsAdminState = null; // #/ops/terms: {status,permissions,permissionsError,versions,versionsError,busy,noticeKey,actionError,formErrors,values}
 let termsAdminSeq = 0;
 let opsState = null; // #/ops: {status,permissions,permissionsError,readiness,readinessError,modules,modulesError}
 let opsSeq = 0;
+let opsTenantsState = null; // #/ops/tenants: {status,permissions,permissionsError,tenants,tenantsError,busy,noticeKey,actionError,formErrors,values,lastResult}
+let opsTenantsSeq = 0;
+let sessionsState = null; // #/sessions: {status,sessions,error,actionError,noticeKey,noticeCount,busy,confirm,emptyInconsistent}
+let sessionsSeq = 0;
+let sessionNotice = null; // honest session verify/renew failure banner; never a sign-out claim
+let focusVerifyInFlight = null;
 const submitGuard = createSubmitGuard();
 
 function paint({ focusError = false } = {}) {
   document.documentElement.lang = locale === "bn" ? "bn" : "en";
   document.documentElement.dataset.theme = theme;
-  root.innerHTML = renderApp({ hash: location.hash, locale, theme, auth, form, verifyState, modulesState, pageState, termsState, registerTermsState, killSwitchState, termsAdminState, opsState });
+  root.innerHTML = renderApp({ hash: location.hash, locale, theme, auth, form, verifyState, modulesState, pageState, termsState, registerTermsState, killSwitchState, killSwitchPostOnlyState, termsAdminState, opsState, opsTenantsState, sessionsState, sessionNotice });
   if (focusError) root.querySelector("[data-error-summary]")?.focus();
 }
 
 function toDisplayError(err) {
-  return { message: errorText(locale, err), code: err?.code ?? null };
+  // details ride along (e.g. passkey 503 reason not_configured) so
+  // a section can word its own honest state; rendering still shows
+  // only message + code unless a section reads details itself.
+  return { message: errorText(locale, err), code: err?.code ?? null,
+    status: err?.status ?? null, details: err?.details ?? null };
 }
+
+/** Drop every piece of signed-in page data. Used on logout, on a
+ * proven-dead session mid-page-life, and when this device's own
+ * session is revoked from the device list — stale data must never
+ * render under the anonymous shell or a different account. */
+function clearPageData() {
+  loginEmailVerified = null;
+  pageState = {};
+  termsState = null;
+  killSwitchState = null;
+  killSwitchPostOnlyState = null;
+  termsAdminState = null;
+  opsState = null;
+  opsTenantsState = null;
+  sessionsState = null;
+  sessionNotice = null;
+  pageLoadedKey = null;
+  try { localStorage.removeItem("main.walletId"); } catch { /* private mode */ }
+}
+
+function clearToLogin(noticeKey) {
+  clearPageData();
+  auth = { ...ANONYMOUS };
+  form = { values: {}, fieldErrors: {}, error: null, submitting: false, noticeKey };
+  location.hash = "#/login";
+  paint();
+}
+
+/** Session lifecycle for this page life (design §2.2/§2.10): rotate
+ * the token once after the first successful session check (never
+ * right after a login in this page life), re-verify once on a
+ * mid-session 401 or on focus/visibility, and go anonymous only
+ * when the session is proven dead. A transport failure is shown as
+ * an honest error banner — never as "signed out". */
+const lifecycle = createSessionLifecycle({
+  refreshSession: () => api.refreshSession(),
+  verifySession: async () => {
+    const me = await api.me();
+    // Another tab may have signed in as a different account or bound
+    // a different tenant: cached page data belongs to the old
+    // identity, so drop it and re-read the session in full.
+    if (auth.status === "authenticated" && auth.me
+        && (me.accountId !== auth.me.accountId
+          || (me.tenantId ?? null) !== (auth.me.tenantId ?? null))) {
+      clearPageData();
+      await checkSession();
+    }
+  },
+  onAnonymous: () => {
+    if (auth.status !== "authenticated") return; // e.g. own logout already landed
+    clearToLogin("sessions.ended");
+  },
+  onError: (err) => {
+    if (auth.status !== "authenticated") return;
+    sessionNotice = {
+      message: `${t(locale, "sessions.checkFailed")} ${errorText(locale, err)}`,
+      code: err?.code ?? null,
+    };
+    paint();
+  },
+});
 
 /** Resolve the session from the API. Only a 401 proves "signed out";
  * anything else that fails is an error state with the server's message. */
@@ -124,14 +217,25 @@ async function checkSession() {
     auth = { status: "authenticated", me, profile, profileError, emailVerified: loginEmailVerified, error: null };
   } catch (err) {
     if (seq !== sessionCheckSeq) return;
-    auth = err?.status === 401
-      ? { ...ANONYMOUS }
-      : { status: "error", me: null, profile: null, profileError: null, emailVerified: null, error: toDisplayError(err) };
+    if (err?.status === 401) {
+      // Proven signed out: any signed-in page data goes with it.
+      if (auth.status === "authenticated") clearPageData();
+      auth = { ...ANONYMOUS };
+    } else {
+      auth = { status: "error", me: null, profile: null, profileError: null, emailVerified: null, error: toDisplayError(err) };
+    }
   }
   paint();
+  // Once-per-page-life token rotation after the first successful
+  // check; markFreshLogin() suppresses it right after a login, and
+  // the lifecycle itself is single-flight (design §2.2).
+  if (auth.status === "authenticated") void lifecycle.refreshOnce();
   if (parseRoute(location.hash).name === "kill-switch") void loadKillSwitch();
+  if (parseRoute(location.hash).name === "kill-switch-post-only") void loadKillSwitchPostOnly();
   if (parseRoute(location.hash).name === "terms-admin") void loadTermsAdmin();
   if (parseRoute(location.hash).name === "ops") void loadOps();
+  if (parseRoute(location.hash).name === "ops-tenants") void loadOpsTenants();
+  if (parseRoute(location.hash).name === "sessions") void loadSessions();
 }
 
 
@@ -227,6 +331,54 @@ async function loadKillSwitch() {
   paint();
 }
 
+/** POST-only kill-switch state, one error slot per system: a
+ * refusal on one system never hides or fakes another's state. */
+async function fetchPostOnlySystems() {
+  const entries = await Promise.all(POST_ONLY_KILL_SWITCH_SYSTEMS.map(async (system) => {
+    try {
+      return [system.id, { state: await api.postOnlyKillSwitchState(system.id), error: null }];
+    } catch (err) {
+      return [system.id, { state: null, error: toDisplayError(err) }];
+    }
+  }));
+  return Object.fromEntries(entries);
+}
+
+/** POST-only kill-switch page data (Wave 30): the gate is the
+ * server's effective platform permissions. Without audit.read
+ * no state surface is fetched at all and no blind toggle is
+ * offered; without the toggle permission the page is view-only. */
+async function loadKillSwitchPostOnly() {
+  if (killSwitchPostOnlyState?.busy) return; // toggle in flight owns the state
+  const seq = ++killSwitchPostOnlySeq;
+  if (auth.status !== "authenticated") {
+    killSwitchPostOnlyState = null;
+    paint();
+    return;
+  }
+  killSwitchPostOnlyState = { status: "checking", permissions: null,
+    permissionsError: null, systems: {}, busy: null, noticeKey: null,
+    actionError: null, formErrors: {}, reasons: {} };
+  paint();
+  let permissions;
+  try {
+    permissions = await api.rbacEffective("platform");
+  } catch (err) {
+    if (seq !== killSwitchPostOnlySeq) return;
+    killSwitchPostOnlyState = { ...killSwitchPostOnlyState, status: "ready",
+      permissionsError: toDisplayError(err) };
+    paint();
+    return;
+  }
+  if (seq !== killSwitchPostOnlySeq) return;
+  const systems = canViewKillSwitch(permissions)
+    ? await fetchPostOnlySystems() : {};
+  if (seq !== killSwitchPostOnlySeq) return;
+  killSwitchPostOnlyState = { ...killSwitchPostOnlyState, status: "ready",
+    permissions, systems };
+  paint();
+}
+
 /** Terms admin page data (Wave 26): platform gate first; the
  * version list is fetched only with platform.audit.read. Without
  * it nothing is fetched and no state is claimed. */
@@ -314,6 +466,344 @@ async function loadOps() {
   paint();
 }
 
+/** Platform tenant review/suspension data (Wave 29): platform gate
+ * first; the own-membership list is fetched only with a
+ * platform.tenant.* power. There is no platform-wide tenant list
+ * endpoint, so nothing else is fetched or claimed. */
+async function loadOpsTenants() {
+  const seq = ++opsTenantsSeq;
+  if (auth.status !== "authenticated") {
+    opsTenantsState = null;
+    paint();
+    return;
+  }
+  opsTenantsState = { status: "checking", permissions: null,
+    permissionsError: null, tenants: null, tenantsError: null,
+    busy: null, noticeKey: null, actionError: null, formErrors: {},
+    values: {}, lastResult: null };
+  paint();
+  let permissions;
+  try {
+    permissions = await api.rbacEffective("platform");
+  } catch (err) {
+    if (seq !== opsTenantsSeq) return;
+    opsTenantsState = { ...opsTenantsState, status: "ready",
+      permissionsError: toDisplayError(err) };
+    paint();
+    return;
+  }
+  if (seq !== opsTenantsSeq) return;
+  if (!canViewOpsTenants(permissions)) {
+    opsTenantsState = { ...opsTenantsState, status: "ready", permissions };
+    paint();
+    return;
+  }
+  const tenants = await api.tenants()
+    .then((data) => ({ data }), (err) => ({ error: toDisplayError(err) }));
+  if (seq !== opsTenantsSeq) return;
+  opsTenantsState = { ...opsTenantsState, status: "ready", permissions,
+    tenants: tenants.data ?? null,
+    tenantsError: tenants.error ?? null };
+  paint();
+}
+
+/** Device list (steps 11-15, design §2.10): only what
+ * GET /auth/sessions proved is rendered. A failed reload keeps the
+ * last server-proved list beside the honest error — a transport
+ * failure never blanks it and never claims sign-out. A 401
+ * re-verifies once: proven dead goes anonymous, proven alive (the
+ * other tab won a rotation) retries the load exactly once. An empty
+ * list for a signed-in account is an inconsistency: re-verify, then
+ * say so — no sample device is invented. */
+async function loadSessions({ retried = false } = {}) {
+  if (sessionsState?.status === "checking" && !retried) return; // one load in flight
+  if (auth.status !== "authenticated") {
+    sessionsState = null;
+    paint();
+    return;
+  }
+  const seq = ++sessionsSeq;
+  sessionsState = { ...sessionsState, status: "checking", error: null,
+    emptyInconsistent: false };
+  paint();
+  let list;
+  try {
+    list = await api.authSessions();
+  } catch (err) {
+    if (seq !== sessionsSeq) return;
+    if (err?.status === 401) {
+      const alive = await lifecycle.handleUnauthorized();
+      if (seq !== sessionsSeq) return;
+      if (auth.status !== "authenticated") return; // proven dead: cleared to login
+      if (alive && !retried) {
+        await loadSessions({ retried: true });
+      } else {
+        // Still signed in (or the recheck itself failed on transport,
+        // which claims neither state): honest error, list kept.
+        sessionsState = { ...sessionsState, status: "error",
+          error: toDisplayError(err) };
+        paint();
+      }
+      return;
+    }
+    if (auth.status !== "authenticated") return;
+    sessionsState = { ...sessionsState, status: "error",
+      error: toDisplayError(err) };
+    paint();
+    return;
+  }
+  if (seq !== sessionsSeq) return;
+  // Identity changed / session died while loading: never render the
+  // previous identity's device list under the new shell.
+  if (auth.status !== "authenticated") return;
+  if (list.length === 0) {
+    await lifecycle.verifyNow();
+    if (seq !== sessionsSeq) return;
+    if (auth.status !== "authenticated") return;
+    sessionsState = { ...sessionsState, status: "ready", sessions: [],
+      emptyInconsistent: true };
+    paint();
+    return;
+  }
+  sessionsState = { ...sessionsState, status: "ready", sessions: list,
+    error: null, emptyInconsistent: false };
+  paint();
+}
+
+/** Device-list write (revoke one / others / all): two-step confirm
+ * is enforced by the click handler; this runs only the confirmed
+ * step. Double-submit guard via busy; success is claimed only on
+ * the server's answer and the list is then re-read from the server,
+ * never edited locally. Revoking this device (or all) is a logout:
+ * page data is cleared and the login screen shows. The server's
+ * `current`/`keptCurrent` answer decides that — the list's flag is
+ * only a fallback when the server did not say. */
+async function sessionAction(kind, id = null) {
+  if (!sessionsState || sessionsState.busy) return;
+  const wasCurrent = kind === "revoke"
+    && sessionsState.sessions?.some((x) => x.id === id && x.current === true);
+  sessionsState = { ...sessionsState, busy: true, actionError: null,
+    noticeKey: null, noticeCount: null };
+  paint();
+  try {
+    if (kind === "revoke") {
+      const res = await api.revokeSession(id);
+      if (!sessionsState) return; // identity cleared mid-action
+      const current = res.current ?? wasCurrent;
+      if (current) { clearToLogin("notice.loggedOut"); return; }
+      sessionsState = { ...sessionsState, busy: false, confirm: null,
+        noticeKey: "sessions.revoked", noticeCount: null };
+      paint();
+      await loadSessions();
+      if (sessionsState) {
+        sessionsState = { ...sessionsState, noticeKey: "sessions.revoked" };
+        paint();
+      }
+      return;
+    }
+    const res = await api.revokeAllSessions(
+      { keepCurrent: kind === "revoke-others" });
+    if (!sessionsState) return; // identity cleared mid-action
+    if (!res.keptCurrent) { clearToLogin("notice.loggedOut"); return; }
+    sessionsState = { ...sessionsState, busy: false, confirm: null,
+      noticeKey: "sessions.othersRevoked", noticeCount: res.revokedCount };
+    paint();
+    await loadSessions();
+    if (sessionsState) {
+      sessionsState = { ...sessionsState,
+        noticeKey: "sessions.othersRevoked", noticeCount: res.revokedCount };
+      paint();
+    }
+  } catch (err) {
+    if (err?.status === 401) {
+      await lifecycle.handleUnauthorized();
+      if (auth.status !== "authenticated") return; // proven dead: cleared
+    }
+    if (!sessionsState) return;
+    sessionsState = { ...sessionsState, busy: false, confirm: null,
+      actionError: toDisplayError(err) };
+    paint({ focusError: true });
+  }
+}
+
+/** Passkey ceremony UI state (steps 16-20, design §7.5) lives in
+ * pageState.security.passkeyUi { supported, busy, confirmId,
+ * labelValue, labelErrorKey, stepUpNeeded }; the list itself is
+ * page data (data.passkeys / errors.passkeys). Success is claimed
+ * only on the server's 2xx and the list is then re-read, never
+ * edited locally. Every failure path clears busy — a cancelled or
+ * unsupported ceremony never leaves the screen stuck. */
+function setPasskeyUi(patch) {
+  pageState = { ...pageState, security: { ...pageState.security,
+    passkeyUi: { ...(pageState.security?.passkeyUi ?? {}), ...patch } } };
+}
+
+/** Send the user to the step-up section on this same page after an
+ * MFA_REQUIRED answer: scroll it into view and focus its first
+ * control. The user retries the passkey action after stepping up;
+ * the ceremony is never silently replayed (it needs their gesture
+ * on the device anyway). */
+function gotoStepUp() {
+  const section = document.getElementById("security-step-up");
+  section?.scrollIntoView({ behavior: "smooth", block: "start" });
+  section?.querySelector("select, input, button")?.focus();
+}
+
+/** Shared honest failure wording for a passkey write: stale step-up
+ * opens the step-up prompt, not-configured and other server answers
+ * show the server's own message, device-side failures (cancelled /
+ * unsupported / already registered) get the client's plain wording
+ * with the password path. A genuine dead-session 401 re-verifies
+ * once like other protected calls. */
+async function passkeyWriteError(err) {
+  if (isStepUpRequired(err)) {
+    pageState = { ...pageState, security: { ...pageState.security,
+      stepUpNeeded: true,
+      actionError: { message: t(locale, "passkey.stepUpNeeded"),
+        code: err.code, details: err.details ?? null } } };
+    setPasskeyUi({ busy: null, confirmId: null, stepUpNeeded: true });
+    paint();
+    gotoStepUp();
+    return;
+  }
+  if (err?.status === 401 && auth.status === "authenticated") {
+    await lifecycle.handleUnauthorized();
+    if (auth.status !== "authenticated") return; // proven dead: cleared
+  }
+  const deviceSide = !(err?.kind === "http") && err?.name
+    && classifyPasskeyError(err) !== "unknown";
+  pageState = { ...pageState, security: { ...pageState.security,
+    actionError: deviceSide || err?.name === "NotAllowedError"
+      ? { message: t(locale, PASSKEY_ERROR_KEYS[classifyPasskeyError(err)]),
+          code: null, details: null }
+      : isPasskeyNotConfigured(err)
+        ? { message: t(locale, "passkey.notConfigured"),
+            code: err.code, details: err.details ?? null }
+        : toDisplayError(err) } };
+  setPasskeyUi({ busy: null, confirmId: null });
+  paint({ focusError: true });
+}
+
+async function addPasskey(rawLabel) {
+  if (pageState.security?.passkeyUi?.busy) return;
+  const { values, errors } = validatePasskeyLabel({ label: rawLabel });
+  if (Object.keys(errors).length) {
+    setPasskeyUi({ labelValue: String(rawLabel ?? ""),
+      labelErrorKey: errors.label });
+    paint();
+    root.querySelector("#passkey-label")?.focus();
+    return;
+  }
+  if (!isPasskeySupported()) {
+    pageState = { ...pageState, security: { ...pageState.security,
+      actionError: { message: t(locale, "passkey.unsupported"),
+        code: null, details: null } } };
+    setPasskeyUi({ supported: false, labelValue: values.label,
+      labelErrorKey: null });
+    paint({ focusError: true });
+    return;
+  }
+  pageState = { ...pageState, security: { ...pageState.security,
+    actionError: null, noticeKey: null } };
+  setPasskeyUi({ supported: true, busy: "add", confirmId: null,
+    labelValue: values.label, labelErrorKey: null });
+  paint();
+  try {
+    await registerPasskey({ api, credentials: navigator.credentials,
+      label: values.label || deviceLabelFromUserAgent(navigator.userAgent) });
+  } catch (err) {
+    if (auth.status !== "authenticated") return; // identity cleared mid-ceremony
+    await passkeyWriteError(err);
+    return;
+  }
+  if (auth.status !== "authenticated") return;
+  setPasskeyUi({ busy: null, labelValue: "", stepUpNeeded: false });
+  pageState = { ...pageState, security: { ...pageState.security,
+    stepUpNeeded: false, noticeKey: "passkey.added" } };
+  paint();
+  await loadPage("security", { force: true });
+  if (auth.status === "authenticated") {
+    pageState = { ...pageState, security: { ...pageState.security,
+      noticeKey: "passkey.added" } };
+    paint();
+  }
+}
+
+/** Confirmed step of the two-step revoke (the click handler arms
+ * the confirmation first; nothing is sent before it). */
+async function revokePasskey(passkeyId) {
+  if (!passkeyId || pageState.security?.passkeyUi?.busy) return;
+  pageState = { ...pageState, security: { ...pageState.security,
+    actionError: null, noticeKey: null } };
+  setPasskeyUi({ busy: `revoke:${passkeyId}` });
+  paint();
+  try {
+    await api.passkeyRevoke(passkeyId);
+  } catch (err) {
+    if (auth.status !== "authenticated") return;
+    await passkeyWriteError(err);
+    return;
+  }
+  if (auth.status !== "authenticated") return;
+  setPasskeyUi({ busy: null, confirmId: null, stepUpNeeded: false });
+  pageState = { ...pageState, security: { ...pageState.security,
+    stepUpNeeded: false, noticeKey: "passkey.revoked" } };
+  paint();
+  await loadPage("security", { force: true });
+  if (auth.status === "authenticated") {
+    pageState = { ...pageState, security: { ...pageState.security,
+      noticeKey: "passkey.revoked" } };
+    paint();
+  }
+}
+
+/** "Sign in with a passkey" on the login screen (design §7.5):
+ * discoverable credential, remember-me read from the password
+ * form's own checkbox. Success lands exactly like password login;
+ * every failure re-enables the screen with honest wording and the
+ * password path — busy is always cleared. */
+async function passkeyLogin() {
+  if (form?.submitting || form?.passkey?.busy) return;
+  if (!isPasskeySupported()) {
+    form = { ...form, passkey: { supported: false, busy: false,
+      error: { message: t(locale, "passkey.unsupported"), code: null } } };
+    paint();
+    return;
+  }
+  if (!submitGuard.acquire()) return;
+  const rememberMe = root.querySelector("#field-rememberMe")?.checked === true;
+  form = { ...form, values: { ...form?.values, rememberMe },
+    passkey: { supported: true, busy: true, error: null } };
+  paint();
+  try {
+    const data = await loginWithPasskey({ api,
+      credentials: navigator.credentials,
+      deviceLabel: deviceLabelFromUserAgent(navigator.userAgent),
+      rememberMe });
+    loginEmailVerified = typeof data?.emailVerified === "boolean"
+      ? data.emailVerified : null;
+    form = null;
+    lifecycle.markFreshLogin(); // session just issued by the passkey
+    location.hash = "#/dashboard";
+    await checkSession();
+  } catch (err) {
+    // Only a recognised device-side failure gets ceremony wording;
+    // transport/server failures keep their own honest message.
+    const deviceSide = !(err?.kind === "http")
+      && classifyPasskeyError(err) !== "unknown";
+    form = { ...form, passkey: { supported: true, busy: false,
+      error: isPasskeyNotConfigured(err)
+        ? { message: t(locale, "passkey.notConfigured"), code: err.code }
+        : deviceSide
+          ? { message: t(locale, PASSKEY_ERROR_KEYS[classifyPasskeyError(err)]),
+              code: null }
+          : toDisplayError(err) } };
+    paint({ focusError: true });
+  } finally {
+    submitGuard.release();
+  }
+}
+
 /** Wave 15 page data: each section fetched independently so one
  * failing endpoint shows its own error and never hides the sections
  * that did load (or fakes them empty). Learning/wallet need a
@@ -331,7 +821,7 @@ async function loadPage(name, { force = false } = {}) {
       // Wave 18: no public sections on these pages.
       "attendance", "admission", "language", "ads", "automation",
       "analytics", "domains", "files", "audit", "sso", "billing",
-      "payments", "rbac"].includes(name) && !signedIn) {
+      "payments", "rbac", "balance"].includes(name) && !signedIn) {
     pageState = { ...pageState, [name]: { status: "ready", data: {}, errors: {} } };
     pageLoadedKey = key;
     paint();
@@ -350,7 +840,11 @@ async function loadPage(name, { force = false } = {}) {
     // whether ops verify/reject controls may be offered at all.
     wallet: [["destinations", () => api.walletPayoutDestinations()],
       ["platformPermissions", () => api.rbacEffective("platform")]],
-    security: [["mfaStatus", () => api.mfaStatus()]],
+    // Steps 16-20: passkey list loads beside MFA status; each
+    // section fails into its own error (incl. honest 503
+    // not_configured) without hiding the other.
+    security: [["mfaStatus", () => api.mfaStatus()],
+      ["passkeys", () => api.passkeys()]],
     shop: [["products", () => api.shopProducts()], ["shops", () => api.shopShops()],
       ...(signedIn ? [["orders", () => api.shopMyOrders()],
         ["entitlements", () => api.shopMyEntitlements()]] : [])],
@@ -470,6 +964,13 @@ async function loadPage(name, { force = false } = {}) {
       ["matrix", () => api.rbacMatrix()],
       ["assignments", () => api.rbacAssignments()],
       ["customRoles", () => api.rbacCustomRoles()]],
+    // Steps 96-100: balance loads only with a known wallet id (this
+    // page's form, or the id the wallet page stored). No id -> no
+    // request and the page states that honestly, figures absent.
+    balance: (prev.walletId ?? store.get("main.walletId"))
+      ? [["balance", () => api.balanceWallet(
+          prev.walletId ?? store.get("main.walletId"))]]
+      : [],
   }[name] ?? [];
   const data = { ...(prev.data ?? {}) };
   const errors = {};
@@ -477,6 +978,19 @@ async function loadPage(name, { force = false } = {}) {
     try { data[section] = await run(); }
     catch (err) { errors[section] = toDisplayError(err); delete data[section]; }
   }));
+  // Passkey list 401 (Security P3): the list route is hook-exempt
+  // (MFA_REQUIRED must never read as sign-out), so a genuinely dead
+  // session would otherwise leave the authenticated shell up until
+  // the next focus/other call. Re-verify once here — MFA_REQUIRED
+  // excluded — and let the guard below drop stale page data if the
+  // session is proven dead.
+  if (name === "security" && signedIn
+      && auth.status === "authenticated"
+      && errors.passkeys?.status === 401
+      && errors.passkeys?.code !== "MFA_REQUIRED") {
+    await lifecycle.handleUnauthorized();
+    if (seq !== pageLoadSeq) return;
+  }
   if (name === "wallet" && (prev.walletId || store.get("main.walletId"))) {
     const walletId = prev.walletId ?? store.get("main.walletId");
     await loadWalletDetail(walletId, data, errors);
@@ -485,6 +999,9 @@ async function loadPage(name, { force = false } = {}) {
   }
   if (name === "notifications" && data.inbox) data.inboxItems = data.inbox.items;
   if (seq !== pageLoadSeq) return;
+  // Session died (or identity changed) while loading: the anonymous
+  // shell must not receive the previous identity's page data.
+  if (signedIn && auth.status !== "authenticated") return;
   pageLoadedKey = key;
   pageState = { ...pageState, [name]: {
     ...pageState[name], status: "ready", data, errors,
@@ -510,6 +1027,7 @@ const newIdempotencyKey = () => (globalThis.crypto?.randomUUID
  * failure, notice + fresh reload only after the server's 2xx. */
 async function pageAction(name, busyKey, run, noticeKey) {
   if (pageState[name]?.busy) return;
+  const wasAuthenticated = auth.status === "authenticated";
   pageState = { ...pageState, [name]: { ...pageState[name], busy: busyKey, actionError: null, noticeKey: null } };
   paint();
   try {
@@ -520,6 +1038,9 @@ async function pageAction(name, busyKey, run, noticeKey) {
     pageState = { ...pageState, [name]: { ...pageState[name], noticeKey: noticeKey ?? null } };
     paint();
   } catch (err) {
+    // Proven-dead session mid-action: onAnonymous already cleared
+    // page data and landed on login; do not refill it here.
+    if (wasAuthenticated && auth.status !== "authenticated") return;
     pageState = { ...pageState, [name]: {
       ...pageState[name], busy: null, actionError: toDisplayError(err),
     } };
@@ -610,6 +1131,63 @@ async function submitPageForm(kind, formEl, submitter = null) {
   // The clicked submit button (preview vs onboard intent) is only in
   // FormData when the submitter is passed explicitly.
   const raw = Object.fromEntries(new FormData(formEl, submitter ?? undefined).entries());
+  if (kind === "ops-tenant-action" || kind === "ops-tenant-manual") {
+    // Wave 29 tenant review/suspension: gate re-checked at submit;
+    // success is claimed only on the server's 2xx TenantView, then
+    // the own list is re-read. A refusal is shown verbatim and no
+    // status is flipped locally.
+    if (opsTenantsState?.busy) return;
+    const manual = kind === "ops-tenant-manual";
+    const { values, errors } = manual
+      ? validateOpsTenantAction(raw, opsTenantsState?.permissions)
+      : validateOpsTenantAction(
+          { tenantId: formEl.dataset.tenantId, action: formEl.dataset.actionKind },
+          opsTenantsState?.permissions);
+    if (Object.keys(errors).length) {
+      opsTenantsState = { ...opsTenantsState,
+        formErrors: manual ? errors : {},
+        values: manual ? values : opsTenantsState.values,
+        actionError: manual ? null
+          : { message: t(locale, "opsTenants.noPermission"), code: null } };
+      paint({ focusError: !manual });
+      return;
+    }
+    const permitted = values.action === "activate"
+      ? canReviewOpsTenants(opsTenantsState?.permissions)
+      : canSuspendOpsTenants(opsTenantsState?.permissions);
+    if (!permitted) {
+      opsTenantsState = { ...opsTenantsState,
+        actionError: { message: t(locale, "opsTenants.noPermission"), code: null } };
+      paint({ focusError: true });
+      return;
+    }
+    opsTenantsState = { ...opsTenantsState,
+      busy: manual ? "manual" : `${values.action}:${values.tenantId}`,
+      actionError: null, noticeKey: null, formErrors: {},
+      values: manual ? values : opsTenantsState.values };
+    paint();
+    let result;
+    try {
+      result = values.action === "activate"
+        ? await api.tenantActivate(values.tenantId)
+        : await api.tenantSuspension(values.tenantId,
+            values.action === "suspend");
+    } catch (err) {
+      opsTenantsState = { ...opsTenantsState, busy: null,
+        actionError: toDisplayError(err) };
+      paint({ focusError: true });
+      return;
+    }
+    const tenants = await api.tenants()
+      .then((data) => ({ data }), (err) => ({ error: toDisplayError(err) }));
+    opsTenantsState = { ...opsTenantsState, busy: null,
+      noticeKey: `opsTenants.done.${values.action}`,
+      lastResult: result,
+      tenants: tenants.data ?? opsTenantsState.tenants,
+      tenantsError: tenants.error ?? null };
+    paint();
+    return;
+  }
   if (kind === "kill-switch-toggle") {
     const mod = killSwitchModule(formEl.dataset.module);
     const flag = formEl.dataset.flag;
@@ -654,6 +1232,83 @@ async function submitPageForm(kind, formEl, submitter = null) {
     killSwitchState = { ...killSwitchState, busy: null, modules,
       noticeKey: "ks.done",
       reasons: { ...killSwitchState.reasons, [key]: "" } };
+    paint();
+    return;
+  }
+  if (kind === "kill-switch-post-only-toggle") {
+    // Wave 30: gate + server reason rule re-checked at submit;
+    // success is claimed only after the system's state is
+    // re-read and shows the new value — the POST answer alone
+    // is not proof, and nothing is flipped locally.
+    const system = postOnlyKillSwitchSystem(formEl.dataset.system);
+    const enabled = formEl.dataset.enabled === "true"
+      ? true : formEl.dataset.enabled === "false" ? false : null;
+    if (!system || enabled === null || killSwitchPostOnlyState?.busy) return;
+    const key = `${system.id}:${enabled}`;
+    const { values, errors } = validatePostOnlyToggle(system, enabled, raw);
+    if (Object.keys(errors).length) {
+      killSwitchPostOnlyState = { ...killSwitchPostOnlyState,
+        formErrors: { ...killSwitchPostOnlyState.formErrors, [key]: errors.reason },
+        reasons: { ...killSwitchPostOnlyState.reasons, [key]: raw.reason ?? "" } };
+      paint();
+      return;
+    }
+    if (!canViewKillSwitch(killSwitchPostOnlyState?.permissions)
+        || !canToggleKillSwitch(killSwitchPostOnlyState?.permissions)) {
+      killSwitchPostOnlyState = { ...killSwitchPostOnlyState,
+        actionError: { message: t(locale, "po.noAudit"), code: null } };
+      paint({ focusError: true });
+      return;
+    }
+    const current = killSwitchPostOnlyState.systems?.[system.id]?.state ?? null;
+    if (!current || current.enabled === enabled) {
+      // Not loaded, or already in the known target state: no
+      // request is sent. Unknown (miniapps, enabled null) is a
+      // real explicit set in either direction.
+      killSwitchPostOnlyState = { ...killSwitchPostOnlyState,
+        actionError: { message: t(locale, current ? "po.already" : "po.unknown"),
+          code: null } };
+      paint({ focusError: true });
+      return;
+    }
+    killSwitchPostOnlyState = { ...killSwitchPostOnlyState, busy: system.id,
+      actionError: null, noticeKey: null,
+      formErrors: { ...killSwitchPostOnlyState.formErrors, [key]: undefined },
+      reasons: { ...killSwitchPostOnlyState.reasons, [key]: values.reason } };
+    paint();
+    try {
+      await api.togglePostOnlyKillSwitch(system.id,
+        { enabled, reason: values.reason || undefined });
+    } catch (err) {
+      // Server refusal verbatim; the state is not flipped locally.
+      killSwitchPostOnlyState = { ...killSwitchPostOnlyState, busy: null,
+        actionError: toDisplayError(err) };
+      paint({ focusError: true });
+      return;
+    }
+    let reread;
+    try {
+      reread = await api.postOnlyKillSwitchState(system.id);
+    } catch (err) {
+      // POST answered but proof could not be re-read: no success
+      // is claimed and the last server-proved row stays.
+      killSwitchPostOnlyState = { ...killSwitchPostOnlyState, busy: null,
+        actionError: toDisplayError(err) };
+      paint({ focusError: true });
+      return;
+    }
+    const systems = { ...killSwitchPostOnlyState.systems,
+      [system.id]: { state: reread, error: null } };
+    if (reread.enabled !== enabled) {
+      killSwitchPostOnlyState = { ...killSwitchPostOnlyState, busy: null,
+        systems,
+        actionError: { message: t(locale, "po.mismatch"), code: null } };
+      paint({ focusError: true });
+      return;
+    }
+    killSwitchPostOnlyState = { ...killSwitchPostOnlyState, busy: null,
+      systems, noticeKey: "ks.done",
+      reasons: { ...killSwitchPostOnlyState.reasons, [key]: "" } };
     paint();
     return;
   }
@@ -846,9 +1501,17 @@ async function submitPageForm(kind, formEl, submitter = null) {
       const result = await api.stepUp(values);
       pageState = { ...pageState, security: { ...pageState.security,
         stepUpNeeded: false,
+        // Fresh stamp: the passkey section stops asking for step-up;
+        // the user retries add/revoke themselves.
+        passkeyUi: { ...(pageState.security?.passkeyUi ?? {}),
+          stepUpNeeded: false },
         stepUp: { method: result?.method ?? null,
           stepUpVerifiedAt: result?.stepUpVerifiedAt ?? null } } };
     }, "security.stepUpDone");
+    return;
+  }
+  if (kind === "security-passkey-add") {
+    await addPasskey(raw.label);
     return;
   }
   if (kind === "wallet-step-up") {
@@ -1242,6 +1905,12 @@ async function submitPageForm(kind, formEl, submitter = null) {
       await loadPage("language", { force: true });
       return;
     }
+    if (kind === "balance-load") {
+      store.set("main.walletId", values.walletId);
+      pageState = { ...pageState, balance: { ...pageState.balance, walletId: values.walletId } };
+      await loadPage("balance", { force: true });
+      return;
+    }
     if (kind === "ads-load") {
       pageState = { ...pageState, ads: { ...pageState.ads, advertiserId: values.advertiserId } };
       await loadPage("ads", { force: true });
@@ -1431,7 +2100,10 @@ async function submitAuth(kind, formEl) {
   paint();
   try {
     if (kind === "login") {
-      const data = await api.login(values);
+      // Coarse device name only (design §2.3): the raw user-agent
+      // never leaves this page; api.js re-checks the label shape.
+      const data = await api.login({ ...values,
+        deviceLabel: deviceLabelFromUserAgent(navigator.userAgent) });
       // SEC-35 challenge: password matched, MFA active, NO session
       // was issued. Keep the challenge in memory only and show the
       // second-step form; never navigate as if signed in.
@@ -1450,6 +2122,8 @@ async function submitAuth(kind, formEl) {
       // unknown and claims neither verified nor unverified.
       loginEmailVerified = typeof data?.emailVerified === "boolean" ? data.emailVerified : null;
       form = null;
+      // Token was just issued: no once-per-page-life rotation for it.
+      lifecycle.markFreshLogin();
       location.hash = "#/dashboard";
       await checkSession();
       return;
@@ -1461,6 +2135,7 @@ async function submitAuth(kind, formEl) {
       const data = await api.loginMfa({ challengeToken, ...values });
       loginEmailVerified = typeof data?.emailVerified === "boolean" ? data.emailVerified : null;
       form = null; // challenge token dropped with the form state
+      lifecycle.markFreshLogin(); // session just issued by the MFA step
       location.hash = "#/dashboard";
       await checkSession();
       return;
@@ -1527,10 +2202,7 @@ async function submitAuth(kind, formEl) {
     }
     // reset
     await api.consumeRecovery(values);
-    loginEmailVerified = null;
-    pageState = {};
-    pageLoadedKey = null;
-    try { localStorage.removeItem("main.walletId"); } catch { /* private mode */ }
+    clearPageData(); // recovery revokes every session server-side
     auth = { ...ANONYMOUS };
     form = { values: {}, fieldErrors: {}, error: null, submitting: false, noticeKey: "notice.resetDone" };
     location.hash = "#/login";
@@ -1585,18 +2257,7 @@ async function runVerify() {
 async function logout() {
   try {
     await api.logout();
-    loginEmailVerified = null;
-    pageState = {};
-    termsState = null;
-    killSwitchState = null;
-    termsAdminState = null;
-    opsState = null;
-    pageLoadedKey = null;
-    try { localStorage.removeItem("main.walletId"); } catch { /* private mode */ }
-    auth = { ...ANONYMOUS };
-    form = { values: {}, fieldErrors: {}, error: null, submitting: false, noticeKey: "notice.loggedOut" };
-    location.hash = "#/login";
-    paint();
+    clearToLogin("notice.loggedOut");
   } catch (err) {
     // Logout failed on the server (e.g. auth not configured): say so and
     // re-check the session instead of pretending to be signed out.
@@ -1634,10 +2295,14 @@ root.addEventListener("click", (event) => {
     void loadRegisterTerms();
   } else if (el.dataset.action === "retry-kill-switch") {
     void loadKillSwitch();
+  } else if (el.dataset.action === "retry-kill-switch-post-only") {
+    void loadKillSwitchPostOnly();
   } else if (el.dataset.action === "retry-terms-admin") {
     void loadTermsAdmin();
   } else if (el.dataset.action === "retry-ops") {
     void loadOps();
+  } else if (el.dataset.action === "retry-ops-tenants") {
+    void loadOpsTenants();
   } else if (el.dataset.action === "mfa-cancel") {
     // Drop the in-memory challenge and return to the password form;
     // no session was ever issued for it.
@@ -1798,6 +2463,56 @@ root.addEventListener("click", (event) => {
   } else if (el.dataset.action === "mark-notification-read") {
     void pageAction("notifications", `mark-read:${el.dataset.id}`,
       () => api.notificationsMarkRead(el.dataset.id), "notifications.markedRead");
+  } else if (el.dataset.action === "passkey-login") {
+    void passkeyLogin();
+  } else if (el.dataset.action === "passkey-retry") {
+    void loadPage("security", { force: true });
+  } else if (el.dataset.action === "passkey-goto-stepup") {
+    gotoStepUp();
+  } else if (el.dataset.action === "passkey-cancel-confirm") {
+    if (!pageState.security?.passkeyUi?.busy) {
+      setPasskeyUi({ confirmId: null });
+      paint();
+    }
+  } else if (el.dataset.action === "passkey-revoke") {
+    // Two-step confirm (design §7.5): the first press only arms the
+    // confirmation box whose wording says this device key will no
+    // longer work. Nothing is sent until the confirmed button
+    // (data-confirmed) is pressed.
+    if (pageState.security?.passkeyUi?.busy) return;
+    if (el.dataset.confirmed === "true") {
+      void revokePasskey(el.dataset.id);
+    } else {
+      pageState = { ...pageState, security: { ...pageState.security,
+        actionError: null } };
+      setPasskeyUi({ confirmId: el.dataset.id ?? null });
+      paint();
+    }
+  } else if (el.dataset.action === "session-retry") {
+    void loadSessions();
+  } else if (el.dataset.action === "session-cancel-confirm") {
+    if (sessionsState && !sessionsState.busy) {
+      sessionsState = { ...sessionsState, confirm: null };
+      paint();
+    }
+  } else if (el.dataset.action === "session-revoke"
+      || el.dataset.action === "session-revoke-others"
+      || el.dataset.action === "session-revoke-all") {
+    // Two-step confirm (design §2.10): the first press only arms the
+    // confirmation box — for this device its wording says plainly
+    // that confirming logs this device out. Nothing is sent until
+    // the confirmed button (data-confirmed) is pressed.
+    const kind = el.dataset.action === "session-revoke" ? "revoke"
+      : el.dataset.action === "session-revoke-others" ? "revoke-others" : "revoke-all";
+    const id = el.dataset.id ?? null;
+    if (!sessionsState || sessionsState.busy) return;
+    if (el.dataset.confirmed === "true") {
+      void sessionAction(kind, id);
+    } else {
+      sessionsState = { ...sessionsState,
+        confirm: kind === "revoke" ? `revoke:${id}` : kind, actionError: null };
+      paint();
+    }
   } else if (WAVE18_ACTIONS[el.dataset.action]) {
     const [page, run] = WAVE18_ACTIONS[el.dataset.action];
     void pageAction(page, `${el.dataset.action}:${el.dataset.id}`,
@@ -1910,6 +2625,17 @@ addEventListener("hashchange", () => {
     pageState = { ...pageState, security: { ...pageState.security,
       enrollment: null, freshBackupCodes: null } };
   }
+  // A stale session banner / armed device confirmation belongs to
+  // the screen that produced it.
+  sessionNotice = null;
+  if (parseRoute(location.hash).name !== "sessions" && sessionsState?.confirm) {
+    sessionsState = { ...sessionsState, confirm: null };
+  }
+  // Same for an armed passkey-revoke confirmation.
+  if (parseRoute(location.hash).name !== "security"
+      && pageState.security?.passkeyUi?.confirmId) {
+    setPasskeyUi({ confirmId: null });
+  }
   paint();
   void runVerify();
   const routeName = parseRoute(location.hash).name;
@@ -1917,8 +2643,11 @@ addEventListener("hashchange", () => {
   if (routeName === "terms") void loadTerms();
   if (routeName === "register") void loadRegisterTerms();
   if (routeName === "kill-switch") void loadKillSwitch();
+  if (routeName === "kill-switch-post-only") void loadKillSwitchPostOnly();
   if (routeName === "terms-admin") void loadTermsAdmin();
   if (routeName === "ops") void loadOps();
+  if (routeName === "ops-tenants") void loadOpsTenants();
+  if (routeName === "sessions") void loadSessions();
   if (routeName === "dashboard" && auth.status !== "authenticated") {
     void checkSession();
   }
@@ -1931,7 +2660,24 @@ void checkSession().then(() => {
   if (PAGE_NAMES.includes(routeName)) void loadPage(routeName, { force: true });
   if (routeName === "terms") void loadTerms();
   if (routeName === "kill-switch") void loadKillSwitch();
+  if (routeName === "kill-switch-post-only") void loadKillSwitchPostOnly();
   if (routeName === "terms-admin") void loadTermsAdmin();
   if (routeName === "ops") void loadOps();
+  if (routeName === "ops-tenants") void loadOpsTenants();
+  if (routeName === "sessions") void loadSessions();
 });
 void checkModules();
+
+// Returning to the page (design §2.10): verify the session is still
+// alive — another device may have revoked it — but never rotate on
+// focus; rotation stays once per page life. Concurrent visibility +
+// focus events share one verification.
+function verifyOnReturn() {
+  if (auth.status !== "authenticated" || focusVerifyInFlight) return;
+  focusVerifyInFlight = lifecycle.verifyNow()
+    .finally(() => { focusVerifyInFlight = null; });
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") verifyOnReturn();
+});
+addEventListener("focus", verifyOnReturn);

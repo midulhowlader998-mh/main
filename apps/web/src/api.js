@@ -31,6 +31,16 @@
 import { normalizeLocale, t } from "./i18n.js";
 
 export const CSRF_HEADER = "x-csrf-token";
+
+/** Fresh tenant-creation idempotency key (server accepts 16-128 chars
+ * of [A-Za-z0-9_-]). Crypto-random where available; the fallback still
+ * carries enough entropy for a client-side dedupe key, never a secret. */
+function newTenantIdempotencyKey() {
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+  const rand = Math.random().toString(36).slice(2)
+    + Math.random().toString(36).slice(2);
+  return `web-tenant-${Date.now()}-${rand}`;
+}
 export const DEFAULT_TIMEOUT_MS = 15000;
 
 /** A failure the UI can render honestly in either locale. `kind` separates
@@ -114,7 +124,222 @@ function readCsrfCookie(cookieString) {
  * Create a client. `fetchImpl` and `cookieReader` are injectable for tests;
  * in the browser they default to global fetch and document.cookie.
  */
-export function createApiClient({ base = "", fetchImpl = null, cookieReader = null, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+/** Coarse device labels only ("Chrome · Android", "Firefox", "Web").
+ * Anything else — above all a raw user-agent string — is refused at
+ * this boundary and replaced with the coarse truth "Web", so no
+ * caller can leak a full UA into the login body by mistake. */
+export function coarseDeviceLabel(value) {
+  return typeof value === "string"
+    && /^[A-Za-z][A-Za-z ]{0,30}( · [A-Za-z]{1,20})?$/.test(value.trim())
+    ? value.trim() : "Web";
+}
+
+/** Session view whitelist (steps 11-15, design §2.3): only the fields
+ * the device list may render survive; token/hash/account/tenant/IP
+ * fields a server might add are stripped here and never reach the
+ * page. A view without a usable id is a bad_response, never a row
+ * with a guessed identity. */
+function normalizeSessionView(raw) {
+  if (!raw || typeof raw !== "object" || typeof raw.id !== "string" || !raw.id) {
+    throw new ApiError({ kind: "bad_response", status: 200 });
+  }
+  const str = (v) => (typeof v === "string" && v ? v : null);
+  return {
+    id: raw.id,
+    deviceLabel: str(raw.deviceLabel),
+    createdAt: str(raw.createdAt),
+    expiresAt: str(raw.expiresAt),
+    lastRotatedAt: str(raw.lastRotatedAt),
+    current: raw.current === true,
+    revoked: raw.revoked === true,
+  };
+}
+
+/** Passkey view whitelist (steps 16-20, design §2.7): only the
+ * fields the security-settings list may render survive; credential
+ * id / public key / user handle / AAGUID a server might add are
+ * stripped here and never reach the page. A view without a usable
+ * id is a bad_response, never a row with a guessed identity. */
+function normalizePasskeyView(raw) {
+  if (!raw || typeof raw !== "object" || typeof raw.id !== "string" || !raw.id) {
+    throw new ApiError({ kind: "bad_response", status: 200 });
+  }
+  const str = (v) => (typeof v === "string" && v ? v : null);
+  return {
+    id: raw.id,
+    label: typeof raw.label === "string" ? raw.label : "",
+    createdAt: str(raw.createdAt),
+    lastUsedAt: str(raw.lastUsedAt),
+    transports: Array.isArray(raw.transports)
+      ? [...new Set(raw.transports.filter((x) =>
+          ["usb", "nfc", "ble", "internal", "hybrid", "smart-card"]
+            .includes(x)))] : [],
+    backedUp: raw.backedUp === true,
+    cloneSuspected: raw.cloneSuspected === true,
+  };
+}
+
+/** Bounded base64url string (charset + character bounds) for
+ * passkey options answers; byte-exact bounds are re-checked in
+ * passkey.js at conversion time. */
+function isBoundedBase64Url(value, minChars, maxChars) {
+  return typeof value === "string"
+    && value.length >= minChars && value.length <= maxChars
+    && /^[A-Za-z0-9_-]+$/.test(value) && value.length % 4 !== 1;
+}
+
+/** Bare hostname only: no scheme, port, or path in an rp id. */
+function isBareHostname(value) {
+  return typeof value === "string" && value.length > 0
+    && value.length <= 253
+    && /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/i
+      .test(value);
+}
+
+/** Paths whose 401 is handled by their own flow, not the mid-session
+ * hook: login/MFA (no session yet), the session checks themselves
+ * (me / session / refresh — the lifecycle re-verifies from those),
+ * and logout (its own honest failure path re-checks). Passkey paths
+ * are exempt as a family: login verify's 401 is the generic
+ * PASSKEY_FAILED, and register/revoke answer 401 MFA_REQUIRED for a
+ * stale step-up on a live session — neither proves sign-out, and
+ * main.js re-verifies itself on any other passkey 401. */
+const UNAUTHORIZED_EXEMPT = new Set([
+  "/api/v1/auth/login", "/api/v1/auth/login/mfa", "/api/v1/auth/me",
+  "/api/v1/auth/session", "/api/v1/auth/session/refresh",
+  "/api/v1/auth/logout",
+  // CSRF re-issue is a preflight: the real write that follows
+  // reports its own 401 through the hook.
+  "/api/v1/auth/csrf",
+]);
+
+function isUnauthorizedExempt(path) {
+  return UNAUTHORIZED_EXEMPT.has(path)
+    || path.startsWith("/api/v1/auth/passkey/")
+    || path === "/api/v1/auth/passkeys"
+    || path.startsWith("/api/v1/auth/passkeys/");
+}
+
+/** POST-only kill-switch systems (Wave 30; mobile Wave 29 model):
+ * search / reputation / miniapps have no GET snapshot pair — the
+ * toggle is POST-only (platform.kill_switch.toggle) and state is
+ * read only from each system's own audit-gated surface
+ * (platform.audit.read), never invented:
+ *  - search: GET /search/stats -> { documents, terms, enabled,
+ *    killedTenants } (global enabled + per-tenant kills);
+ *  - reputation: GET /reputation/status -> { enabled, killReason,
+ *    entries, headHash };
+ *  - miniapps: GET /miniapps/audit -> { audit: [...] }; there is
+ *    NO direct state read, so state is audit-derived from the last
+ *    platform.killed/platform.revived event and stays unknown
+ *    (enabled: null) when the log holds no such event — absence is
+ *    never read as "enabled" (a restored kill may predate the
+ *    visible log).
+ * reasonRule is the server's own: "never" (search records none),
+ * "disable" (reputation), "always" (miniapps). */
+export const POST_ONLY_KILL_SWITCH_SYSTEMS = Object.freeze([
+  ["search", "/api/v1/search/stats", "/api/v1/search/kill-switch", "stats", "never"],
+  ["reputation", "/api/v1/reputation/status", "/api/v1/reputation/kill-switch", "status", "disable"],
+  ["miniapps", "/api/v1/miniapps/audit", "/api/v1/miniapps/platform/kill-switch", "audit", "always"],
+].map(([id, statePath, togglePath, source, reasonRule]) =>
+  Object.freeze({ id, statePath, togglePath, source, reasonRule })));
+
+export function postOnlyKillSwitchSystem(systemId) {
+  return POST_ONLY_KILL_SWITCH_SYSTEMS.find((s) => s.id === systemId) ?? null;
+}
+
+/** Whether this toggle needs a reason, per the server's rule. */
+export function postOnlyReasonRequired(system, enabled) {
+  if (!system) return false;
+  if (system.reasonRule === "always") return true;
+  if (system.reasonRule === "disable") return enabled === false;
+  return false;
+}
+
+function badPostOnly() {
+  throw new ApiError({ kind: "bad_response", status: 200 });
+}
+const isCount = (v) => Number.isInteger(v) && v >= 0;
+const isNonEmptyStr = (v) => typeof v === "string" && v.length > 0;
+
+function expectKillReason(v) {
+  if (v === null || v === undefined) return null;
+  if (!v || typeof v !== "object" || !isNonEmptyStr(v.by)
+      || !isNonEmptyStr(v.reason) || !isNonEmptyStr(v.at)) badPostOnly();
+  return { by: v.by, reason: v.reason, at: v.at };
+}
+
+/** Parse one POST-only system's server state answer. enabled is
+ * the server's boolean, or null ONLY for miniapps with no
+ * platform event in the audit log (honestly unknown). Cross-
+ * checks the server's own invariants (reputation: disabled
+ * always carries a killReason, enabled never does). */
+function expectPostOnlyState(system, data) {
+  if (!data || typeof data !== "object") badPostOnly();
+  if (system.id === "search") {
+    if (typeof data.enabled !== "boolean" || !isCount(data.documents)
+        || !isCount(data.terms) || !Array.isArray(data.killedTenants)
+        || !data.killedTenants.every(isNonEmptyStr)) badPostOnly();
+    return { systemId: system.id, enabled: data.enabled, source: "stats",
+      documents: data.documents, terms: data.terms,
+      killedTenants: [...data.killedTenants],
+      killReason: null, entries: null, lastEvent: null, auditTotal: null };
+  }
+  if (system.id === "reputation") {
+    if (typeof data.enabled !== "boolean" || !isCount(data.entries)
+        || !isNonEmptyStr(data.headHash)) badPostOnly();
+    const killReason = expectKillReason(data.killReason);
+    if (data.enabled === (killReason !== null)) badPostOnly();
+    return { systemId: system.id, enabled: data.enabled, source: "status",
+      documents: null, terms: null, killedTenants: null,
+      killReason, entries: data.entries, lastEvent: null, auditTotal: null };
+  }
+  // miniapps audit log
+  if (!Array.isArray(data.audit)
+      || !data.audit.every((e) => e && typeof e === "object"
+        && isNonEmptyStr(e.action) && isNonEmptyStr(e.at)
+        && isNonEmptyStr(e.actorId))) badPostOnly();
+  const platformEvents = data.audit.filter((e) =>
+    e.action === "platform.killed" || e.action === "platform.revived");
+  const last = platformEvents.at(-1) ?? null;
+  return { systemId: system.id,
+    enabled: last === null ? null : last.action === "platform.revived",
+    source: "audit", documents: null, terms: null, killedTenants: null,
+    killReason: null, entries: null,
+    lastEvent: last === null ? null : { action: last.action, at: last.at,
+      actorId: last.actorId,
+      reason: typeof last.reason === "string" ? last.reason : null },
+    auditTotal: data.audit.length };
+}
+
+/** Parse a POST-only toggle answer and cross-check it against
+ * the request; the caller still re-reads state as proof. */
+function expectPostOnlyToggle(system, data, enabled, cleanReason) {
+  if (!data || typeof data !== "object") badPostOnly();
+  if (system.id === "search") {
+    if (data.tenantId !== null || data.enabled !== enabled) badPostOnly();
+    return { systemId: system.id, enabled, tenantId: null };
+  }
+  if (system.id === "reputation") {
+    const state = expectPostOnlyState(system, data);
+    if (state.enabled !== enabled) badPostOnly();
+    return { systemId: system.id, enabled, killReason: state.killReason };
+  }
+  // miniapps: { platformKilled: null | { actorId, reason, at } }
+  if (enabled) {
+    if (data.platformKilled !== null) badPostOnly();
+    return { systemId: system.id, enabled, platformKilled: null };
+  }
+  const killed = data.platformKilled;
+  if (!killed || typeof killed !== "object"
+      || !isNonEmptyStr(killed.actorId) || !isNonEmptyStr(killed.at)
+      || killed.reason !== cleanReason) badPostOnly();
+  return { systemId: system.id, enabled,
+    platformKilled: { actorId: killed.actorId, reason: killed.reason,
+      at: killed.at } };
+}
+
+export function createApiClient({ base = "", fetchImpl = null, cookieReader = null, timeoutMs = DEFAULT_TIMEOUT_MS, onUnauthorized = null } = {}) {
   const apiBase = normalizeApiBase(base);
   const doFetch = fetchImpl ?? ((...args) => globalThis.fetch(...args));
   const readCookie = cookieReader ?? (() => (typeof document === "undefined" ? "" : document.cookie));
@@ -165,6 +390,13 @@ export function createApiClient({ base = "", fetchImpl = null, cookieReader = nu
         throw new ApiError({ kind: "bad_response", status: res.status });
       }
       return payload.data;
+    }
+    // Mid-session 401 (design §2.10): tell the shell once per failed
+    // call so it can re-verify the session and, only if proven dead,
+    // drop to anonymous and clear page data. The error still throws
+    // to the caller unchanged; the hook never swallows or retries.
+    if (res.status === 401 && onUnauthorized && !isUnauthorizedExempt(path)) {
+      try { onUnauthorized({ method, path }); } catch { /* hook must not break the call */ }
     }
     const serverError = payload?.error;
     if (serverError && typeof serverError.code === "string") {
@@ -253,9 +485,13 @@ export function createApiClient({ base = "", fetchImpl = null, cookieReader = nu
      * methods } with NO session cookie — the caller must collect a
      * second factor and finish via loginMfa(); treating that answer
      * as signed in would be fake success. */
-    async login({ email, password, rememberMe }) {
+    async login({ email, password, rememberMe, deviceLabel }) {
       const data = await request("POST", "/api/v1/auth/login", {
-        body: { email, password, rememberMe: rememberMe === true, deviceLabel: "web" },
+        // Coarse label from deviceLabelFromUserAgent (sessions.js),
+        // re-checked here: never a raw user-agent, never the old
+        // fixed "web" that made every device look the same.
+        body: { email, password, rememberMe: rememberMe === true,
+          deviceLabel: coarseDeviceLabel(deviceLabel) },
       });
       csrfToken = readCsrfCookie(readCookie());
       return data;
@@ -319,6 +555,43 @@ export function createApiClient({ base = "", fetchImpl = null, cookieReader = nu
         throw new ApiError({ kind: "bad_response", status: 200 });
       }
       return data;
+    },
+    /* ---- POST-only kill-switch systems (Wave 30) ----
+     * search/miniapps/reputation have no GET snapshot pair: the
+     * toggle is POST-only. Their state is read only from the
+     * server's own audit-gated status surface (search stats,
+     * reputation status, miniapps audit log) — see
+     * POST_ONLY_KILL_SWITCH_SYSTEMS. Reason rules are the
+     * server's own: search records no reason (none is sent or
+     * asked for), reputation requires one to disable, miniapps
+     * requires one for every toggle. Local refusal (unknown
+     * system, non-boolean target, missing/over-long reason) is a
+     * TypeError with zero network; the server re-enforces all. */
+    async postOnlyKillSwitchState(systemId) {
+      const system = postOnlyKillSwitchSystem(systemId);
+      if (!system) throw new TypeError(`not a POST-only kill-switch system: ${systemId}`);
+      return expectPostOnlyState(system,
+        await request("GET", system.statePath));
+    },
+    async togglePostOnlyKillSwitch(systemId, { enabled, reason } = {}) {
+      const system = postOnlyKillSwitchSystem(systemId);
+      if (!system || typeof enabled !== "boolean") {
+        throw new TypeError(`not a POST-only kill-switch toggle: ${systemId}`);
+      }
+      const cleanReason = typeof reason === "string" ? reason.trim() : "";
+      if (postOnlyReasonRequired(system, enabled) && !cleanReason) {
+        throw new TypeError(`reason required to toggle ${system.id}`);
+      }
+      if (cleanReason.length > 500) {
+        throw new TypeError("kill-switch reason too long");
+      }
+      const body = system.id === "reputation"
+        ? { enabled, ...(cleanReason ? { reason: cleanReason } : {}) }
+        : system.id === "miniapps"
+          ? { killed: !enabled, reason: cleanReason }
+          : { killed: !enabled }; // search: server records no reason
+      const data = await write("POST", system.togglePath, body);
+      return expectPostOnlyToggle(system, data, enabled, cleanReason);
     },
     /** GET /api/v1/identity/terms/me — own acceptance status:
      * { currentVersion, placeholder, contentRef, acceptedVersions,
@@ -413,6 +686,71 @@ export function createApiClient({ base = "", fetchImpl = null, cookieReader = nu
       } finally {
         csrfToken = null;
       }
+    },
+    /** GET /api/v1/auth/session — the current session's own view
+     * { session: { id, deviceLabel, createdAt, expiresAt,
+     * lastRotatedAt, current: true } } (design §2.3). */
+    async authSession() {
+      const data = await request("GET", "/api/v1/auth/session");
+      return normalizeSessionView(data?.session);
+    },
+    /** GET /api/v1/auth/sessions — live devices only, newest first
+     * { sessions: [...] } (design §2.3). A malformed answer is a
+     * bad_response, never an empty list. */
+    async authSessions() {
+      const data = await request("GET", "/api/v1/auth/sessions");
+      if (!data || !Array.isArray(data.sessions)) {
+        throw new ApiError({ kind: "bad_response", status: 200 });
+      }
+      return data.sessions.map(normalizeSessionView);
+    },
+    /** POST /api/v1/auth/session/refresh — token rotation, same
+     * session, expiry unchanged (design §2.2). The new token arrives
+     * only as the httpOnly cookie; the body is
+     * { sessionId, expiresAt, lastRotatedAt } and anything else the
+     * server sends is stripped. The CSRF cookie is re-issued bound
+     * to the new token, so the cached copy is refreshed. */
+    async refreshSession() {
+      const data = await write("POST", "/api/v1/auth/session/refresh", {});
+      if (!data || typeof data.sessionId !== "string" || !data.sessionId) {
+        throw new ApiError({ kind: "bad_response", status: 200 });
+      }
+      csrfToken = readCsrfCookie(readCookie()) ?? csrfToken;
+      return {
+        sessionId: data.sessionId,
+        expiresAt: typeof data.expiresAt === "string" ? data.expiresAt : null,
+        lastRotatedAt: typeof data.lastRotatedAt === "string" ? data.lastRotatedAt : null,
+      };
+    },
+    /** DELETE /api/v1/auth/sessions/:id — revoke one device.
+     * Answers { revoked: true, current } where current says whether
+     * this device's own session died (then the server also clears
+     * the cookies). current is null when the server did not say —
+     * the caller then falls back to the list's own current flag,
+     * never guesses a logout. */
+    async revokeSession(sessionId) {
+      const data = await write("DELETE",
+        `/api/v1/auth/sessions/${encodeURIComponent(sessionId)}`, {});
+      if (!data || data.revoked !== true) {
+        throw new ApiError({ kind: "bad_response", status: 200 });
+      }
+      return { revoked: true,
+        current: typeof data.current === "boolean" ? data.current : null };
+    },
+    /** POST /api/v1/auth/sessions/revoke-all — body { keepCurrent }
+     * as a real boolean only; answers { revokedCount, keptCurrent }
+     * (design §2.6). A count the server did not send stays null. */
+    async revokeAllSessions({ keepCurrent } = {}) {
+      const data = await write("POST", "/api/v1/auth/sessions/revoke-all",
+        { keepCurrent: keepCurrent === true });
+      if (!data || typeof data.keptCurrent !== "boolean") {
+        throw new ApiError({ kind: "bad_response", status: 200 });
+      }
+      return {
+        revokedCount: Number.isSafeInteger(data.revokedCount) && data.revokedCount >= 0
+          ? data.revokedCount : null,
+        keptCurrent: data.keptCurrent,
+      };
     },
     /** POST /api/v1/auth/recovery — 202 { accepted, delivery }; delivery
      * is queued | accepted | not_configured | failed and must be shown
@@ -600,8 +938,15 @@ export function createApiClient({ base = "", fetchImpl = null, cookieReader = nu
     tenants() {
       return request("GET", "/api/v1/tenants").then((d) => expectField(d, "tenants"));
     },
-    tenantCreate({ slug, kind, displayName, locale }) {
-      return write("POST", "/api/v1/tenants", { slug, kind, displayName, locale });
+    tenantCreate({ slug, kind, displayName, locale, idempotencyKey }) {
+      // Server (steps 36-40) requires an idempotency key: a caller that
+      // retries the same form submission passes the same key and gets
+      // the replay answer instead of a second tenant; without one we
+      // mint a fresh key so a single submit still works.
+      const key = typeof idempotencyKey === "string" && idempotencyKey
+        ? idempotencyKey : newTenantIdempotencyKey();
+      return write("POST", "/api/v1/tenants",
+        { slug, kind, displayName, locale, idempotencyKey: key });
     },
     /** Binds the session to a tenant server-side; the answer is the
      * revalidated context { tenantId, slug, accountId, role }. */
@@ -610,6 +955,36 @@ export function createApiClient({ base = "", fetchImpl = null, cookieReader = nu
     },
     tenantSubmitReview(tenantId) {
       return write("POST", `/api/v1/tenants/${encodeURIComponent(tenantId)}/submit-review`, {});
+    },
+    /* ---- Wave 29: platform tenant review/suspension ----
+     * POST /tenants/:id/activate (platform.tenant.review) and
+     * POST /tenants/:id/suspension (platform.tenant.suspend) answer
+     * the TenantView. The suspension route treats anything except
+     * explicit `suspended: false` as suspend, so the boolean is
+     * required and sent explicitly — never omitted. There is no
+     * platform-wide tenant list endpoint; tenants() above answers
+     * own memberships only. Refusals (PERMISSION_DENIED,
+     * TENANT_NOT_FOUND, INVALID_TRANSITION) pass through verbatim;
+     * a malformed success is bad_response, never rendered as done. */
+    async tenantActivate(tenantId) {
+      const data = await write("POST",
+        `/api/v1/tenants/${encodeURIComponent(tenantId)}/activate`, {});
+      if (!data || data.id !== tenantId || typeof data.status !== "string") {
+        throw new ApiError({ kind: "bad_response", status: 200 });
+      }
+      return data;
+    },
+    async tenantSuspension(tenantId, suspended) {
+      if (typeof suspended !== "boolean") {
+        throw new TypeError("suspended must be an explicit boolean");
+      }
+      const data = await write("POST",
+        `/api/v1/tenants/${encodeURIComponent(tenantId)}/suspension`,
+        { suspended });
+      if (!data || data.id !== tenantId || typeof data.status !== "string") {
+        throw new ApiError({ kind: "bad_response", status: 200 });
+      }
+      return data;
     },
     /* ---- Wave 25: tenant member management ----
      * The tenant id travels only in the route path (the session's
@@ -1218,10 +1593,13 @@ export function createApiClient({ base = "", fetchImpl = null, cookieReader = nu
     filesList() { return request("GET", "/api/v1/files?limit=50").then((d) => expectField(d, "files")); },
     filesQuota() { return request("GET", "/api/v1/files/quota"); },
     filesScanState() { return request("GET", "/api/v1/files/scan-state"); },
-    /** Creates the upload record only; the answer's
-     * byteTransferConfigured says whether bytes can actually move. */
+    /** Starts a context-bound upload session (steps 81-85): the
+     * server requires `context` (attachment/document/profile_photo/
+     * course_material/media) and answers 422 without it, so it is
+     * forwarded explicitly from the form values, never omitted. */
     filesInitiateUpload(p, idempotencyKey) {
-      return write("POST", "/api/v1/files/uploads", { ...p, idempotencyKey });
+      return write("POST", "/api/v1/files/uploads",
+        { ...p, context: p?.context, idempotencyKey });
     },
     filesAbort(id) { return write("POST", `/api/v1/files/${encodeURIComponent(id)}/abort`, {}); },
     filesDelete(id) { return write("DELETE", `/api/v1/files/${encodeURIComponent(id)}`, {}); },
@@ -1294,6 +1672,13 @@ export function createApiClient({ base = "", fetchImpl = null, cookieReader = nu
     rbacAssignments() { return request("GET", "/api/v1/rbac/assignments").then((d) => expectField(d, "assignments")); },
     rbacCustomRoles() { return request("GET", "/api/v1/rbac/custom-roles").then((d) => expectField(d, "customRoles")); },
     rbacCheck(permission) { return write("POST", "/api/v1/rbac/check", { permission }); },
+    /** Steps 96-100: GET /api/v1/balance/wallets/:walletId — balance
+     * recomputed from the ledger (total/held/usable/points separate).
+     * No wallet-list endpoint exists; the id comes from the user or
+     * the wallet page's stored id, never guessed. */
+    balanceWallet(walletId) {
+      return request("GET", `/api/v1/balance/wallets/${encodeURIComponent(walletId)}`);
+    },
     rbacCreateCustomRole(p) { return write("POST", "/api/v1/rbac/custom-roles", p); },
     rbacDeleteCustomRole(code) { return write("DELETE", `/api/v1/rbac/custom-roles/${encodeURIComponent(code)}`, {}); },
     rbacAssign(p) { return write("POST", "/api/v1/rbac/assignments", p); },
@@ -1318,6 +1703,89 @@ export function createApiClient({ base = "", fetchImpl = null, cookieReader = nu
     },
     stepUp(proof) {
       return write("POST", "/api/v1/auth/step-up", proof);
+    },
+    /* ---- Steps 16-20: passkeys (WebAuthn, design §7.3/§7.5) ----
+     * Six routes. Register/list/revoke are cookie writes (CSRF via
+     * write()); the two login routes are public like password login.
+     * An unconfigured server answers every one 503 MODULE_DISABLED
+     * reason not_configured — that error passes through verbatim so
+     * the screen can say so honestly. Register/revoke answer 401
+     * MFA_REQUIRED when the step-up stamp is stale. Options answers
+     * are shape-checked before any ceremony starts; a malformed
+     * answer is a bad_response, never handed to the authenticator. */
+    async passkeys() {
+      const data = await request("GET", "/api/v1/auth/passkeys");
+      if (!data || !Array.isArray(data.passkeys)) {
+        throw new ApiError({ kind: "bad_response", status: 200 });
+      }
+      return data.passkeys.map(normalizePasskeyView);
+    },
+    async passkeyRegisterOptions() {
+      const data = await write("POST", "/api/v1/auth/passkey/register/options", {});
+      // Shape + size bounds here (bad_response); the ceremony
+      // values themselves are pinned in passkey.js before the
+      // device is called. Challenge/user handle are 16-64 bytes,
+      // i.e. 22-86 base64url characters — a 1-byte or megabyte
+      // challenge never reaches the conversion, let alone device.
+      if (!data || !isBoundedBase64Url(data.challenge, 22, 86)
+          || !isBareHostname(data.rp?.id)
+          || !isBoundedBase64Url(data.user?.id, 22, 86)
+          || !Array.isArray(data.pubKeyCredParams)
+          || data.pubKeyCredParams.length === 0
+          || data.pubKeyCredParams.length > 2) {
+        throw new ApiError({ kind: "bad_response", status: 200 });
+      }
+      return data;
+    },
+    async passkeyRegisterVerify(credential, label) {
+      const data = await write("POST", "/api/v1/auth/passkey/register/verify",
+        { credential, label: typeof label === "string" ? label : "" });
+      return normalizePasskeyView(data?.passkey);
+    },
+    async passkeyLoginOptions() {
+      const data = await request("POST", "/api/v1/auth/passkey/login/options",
+        { body: {} });
+      if (!data || !isBoundedBase64Url(data.challenge, 22, 86)
+          || !isBareHostname(data.rpId)) {
+        throw new ApiError({ kind: "bad_response", status: 200 });
+      }
+      return data;
+    },
+    /** Success answers like password login and sets the session
+     * cookie; the body never contains the token. A passkey login
+     * never needs a second MFA step (design §2.4), so an
+     * mfaRequired answer is a bad_response, never "signed in". */
+    async passkeyLoginVerify({ credential, deviceLabel, rememberMe } = {}) {
+      const data = await request("POST", "/api/v1/auth/passkey/login/verify", {
+        body: { credential, rememberMe: rememberMe === true,
+          deviceLabel: coarseDeviceLabel(deviceLabel) },
+      });
+      // Only an explicit mfaRequired === false is a passkey login
+      // success: "true", 1, or a missing field is a bad_response,
+      // never "signed in". The answer is whitelisted like the
+      // passkey view, so a token/credentialId a server might add
+      // never reaches the caller, storage, or the page.
+      if (!data || typeof data !== "object" || data.mfaRequired !== false
+          || typeof data.accountId !== "string" || !data.accountId) {
+        throw new ApiError({ kind: "bad_response", status: 200 });
+      }
+      csrfToken = readCsrfCookie(readCookie());
+      return {
+        mfaRequired: false,
+        accountId: data.accountId,
+        emailVerified: typeof data.emailVerified === "boolean"
+          ? data.emailVerified : null,
+        expiresAt: typeof data.expiresAt === "string" && data.expiresAt
+          ? data.expiresAt : null,
+      };
+    },
+    async passkeyRevoke(passkeyId) {
+      const data = await write("DELETE",
+        `/api/v1/auth/passkeys/${encodeURIComponent(passkeyId)}`, {});
+      if (!data || data.revoked !== true) {
+        throw new ApiError({ kind: "bad_response", status: 200 });
+      }
+      return { revoked: true };
     },
     /** SEC-35: with MFA active the server also requires one factor
      * (totpCode or backupCode) beside the password; without MFA the

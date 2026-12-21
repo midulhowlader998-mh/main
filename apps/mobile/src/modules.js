@@ -22,6 +22,7 @@ const CATALOG = {
   "rbac": ["account", "ভূমিকা ও অনুমতি", "Roles & permissions", "কে কী করতে পারবে তার নিয়ম।", "Who may do what, by role and permission."],
   "sso": ["account", "একক লগইন (SSO)", "Single sign-on", "অন্য অ্যাপে একই অ্যাকাউন্ট দিয়ে লগইন।", "Sign in to other apps with the same account."],
   "institution": ["education", "শিক্ষাপ্রতিষ্ঠান", "Institution", "প্রতিষ্ঠানের কাঠামো, ক্লাস ও সদস্য ব্যবস্থাপনা।", "Institution structure, classes and members."],
+  "academic": ["education", "ক্লাস ও শিক্ষা কাঠামো", "Classes & academic structure", "সব প্রতিষ্ঠান-ধরনের ক্লাস, ক্রম ও সদস্য-সংযোগ।", "Classes, order and membership for every institution type."],
   "admission": ["education", "ভর্তি", "Admission", "ভর্তির আবেদন, চক্র ও অফার।", "Admission applications, cycles and offers."],
   "attendance": ["education", "হাজিরা", "Attendance", "উপস্থিতি ও ছুটির হিসাব।", "Attendance and leave records."],
   "exam": ["education", "পরীক্ষা", "Exam", "পরীক্ষা, উত্তর দেওয়া ও ফলাফল।", "Exams, attempts and results."],
@@ -31,6 +32,7 @@ const CATALOG = {
   "books": ["education", "বই", "Books", "বইয়ের তালিকা, পড়া ও লাইব্রেরি।", "Book catalog, reading and library."],
   "language": ["education", "ভাষা শেখা", "Language learning", "ভাষার প্যাক, অনুশীলন ও পুনরাবৃত্তি।", "Language packs, drills and spaced repetition."],
   "wallet": ["money", "ওয়ালেট", "Wallet", "ব্যালান্স, পয়েন্ট ও অর্থ লেনদেনের হিসাব।", "Balance, points and money records."],
+  "balance": ["money", "ব্যালান্স যাচাই", "Balance", "খতিয়ান থেকে আবার হিসাব করা ওয়ালেট ব্যালান্স ও যাচাই।", "Wallet balance recomputed from the ledger, with verification."],
   "billing": ["money", "বিলিং", "Billing", "সাবস্ক্রিপশন, চালান ও পেমেন্ট গেটওয়ে।", "Subscriptions, invoices and payment gateways."],
   "payments": ["money", "পেমেন্ট", "Payments", "পেমেন্ট করা, যাচাই ও ফেরত।", "Making, verifying and refunding payments."],
   "earning": ["money", "আয়", "Earning", "ডিজিটাল পণ্য বিক্রি ও আয়ের হিসাব।", "Selling digital products and earnings records."],
@@ -43,6 +45,9 @@ const CATALOG = {
   "booking": ["market", "বুকিং", "Booking", "অনলাইন সেবার সময় বুকিং।", "Booking time for online services."],
   "community": ["community", "কমিউনিটি", "Community", "গ্রুপ, পোস্ট ও প্রশ্নোত্তর।", "Groups, posts and questions."],
   "chat": ["community", "চ্যাট", "Chat", "বার্তা আদান-প্রদান।", "Messaging between accounts."],
+  "communication": ["education", "প্রাতিষ্ঠানিক নোটিশ", "Institution notices", "প্রতিষ্ঠানের নোটিশ, লক্ষ্য-দর্শক ও পড়া-চিহ্ন। পর্দা এখনো তৈরি নয়।", "Institution notices, audiences and read marks. Screen not built yet."],
+  "certificate": ["education", "সার্টিফিকেট", "Certificates", "সম্পন্নতার প্রমাণে প্রতিষ্ঠানের সার্টিফিকেট ইস্যু ও যাচাই। পর্দা এখনো তৈরি নয়।", "Institution certificates issued from completion records, with public verification. Screen not built yet."],
+  "safety": ["education", "শিশু নিরাপত্তা", "Child safety", "অভিভাবক সংযোগ, যোগাযোগের নিয়ম ও নিরাপত্তা প্রতিবেদন। পর্দা এখনো তৈরি নয়।", "Guardian links, contact rules and safety reports. Screen not built yet."],
   "support": ["community", "সহায়তা", "Support", "সহায়তার অনুরোধ ও উত্তর।", "Support requests and replies."],
   "notifications": ["community", "বিজ্ঞপ্তি", "Notifications", "আপনার জন্য বিজ্ঞপ্তি।", "Notifications for your account."],
   "site-builder": ["platform", "ওয়েবসাইট তৈরি", "Site builder", "প্রতিষ্ঠানের ওয়েবসাইট ও থিম।", "Institution websites and themes."],
@@ -56,6 +61,11 @@ const CATALOG = {
   "analytics": ["platform", "বিশ্লেষণ", "Analytics", "ব্যবহারের হিসাব ও প্রতিবেদন।", "Usage records and reports."],
   "audit": ["platform", "নিরীক্ষা লগ", "Audit log", "কার্যকলাপের প্রমাণ-লগ।", "Tamper-evident activity log."],
   "ai": ["platform", "কৃত্রিম বুদ্ধিমত্তা", "AI", "AI সহায়তা ও শিক্ষক।", "AI assistance and tutoring."],
+  "avatars": ["platform", "প্রোফাইল ছবি", "Profile photo", "প্রোফাইল ছবি আপলোড ও প্রকাশ।", "Profile photo upload and publishing."],
+  "platform": ["platform", "প্ল্যাটফর্ম সুরক্ষা", "Platform safeguards", "হার সীমা, মহড়া, ত্রুটি বার্তা, API চুক্তি, তথ্য মডেল ও মাইগ্রেশন।", "Rate limits, drills, error messages, API contract, data model and migrations."],
+  "design": ["platform", "নকশা ও অ্যাক্সেসিবিলিটি", "Design & accessibility", "সবার জন্য ব্যবহারযোগ্য পর্দার নিয়ম ও পরীক্ষার রিপোর্ট।", "Accessibility rules and check reports for every screen."],
+  "observability": ["platform", "পর্যবেক্ষণ", "Observability", "স্বাস্থ্য, ত্রুটি ও সতর্কতার হিসাব।", "Health, error and alert records."],
+  "backup": ["platform", "ব্যাকআপ", "Backup", "এনক্রিপ্ট করা ব্যাকআপ ও যাচাই।", "Encrypted backups and verification."],
 };
 
 export const MODULES = Object.freeze(Object.entries(CATALOG).map(

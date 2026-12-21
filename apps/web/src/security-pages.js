@@ -19,6 +19,7 @@
  *  - Every server string is escaped, ids in data-* attributes too. */
 import { normalizeLocale, t } from "./i18n.js";
 import { escapeHtml } from "./register.js";
+import { renderPasskeySection } from "./passkey.js";
 
 const busyAttr = (state, key) => (state?.busy === key ? ' disabled aria-busy="true"' : "");
 
@@ -70,7 +71,7 @@ export function renderStepUpSection(locale, state, { formKind, prefix }) {
   const done = state?.stepUp?.stepUpVerifiedAt
     ? `<p class="muted">${escapeHtml(t(locale, "security.stepUpDone"))}:
       ${escapeHtml(state.stepUp.method ?? "—")} · ${escapeHtml(state.stepUp.stepUpVerifiedAt)}</p>` : "";
-  return `<section class="page-section"><h2>${escapeHtml(t(locale, "security.stepUpTitle"))}</h2>
+  return `<section class="page-section" id="${prefix}-step-up"><h2>${escapeHtml(t(locale, "security.stepUpTitle"))}</h2>
   <p class="muted">${escapeHtml(t(locale, "security.stepUpNote"))}</p>
   ${needed}${done}
   <form class="page-form" data-page-form="${formKind}">
@@ -156,6 +157,9 @@ export function renderSecurityPage(locale, state, auth) {
   const inner = `<section class="page-section"><h2>${escapeHtml(t(loc, "security.mfaTitle"))}</h2>${statusBody}
     <p class="muted">${escapeHtml(t(loc, "security.mfaScopeNote"))}</p></section>`
     + enroll + confirm + disable + backup
+    // Steps 16-20 (§7.5): passkey list/add/revoke, directly above
+    // the step-up section its MFA_REQUIRED path sends the user to.
+    + renderPasskeySection(loc, state)
     + renderStepUpSection(loc, state, { formKind: "security-step-up", prefix: "security" });
   return shell(loc, "security", state, inner);
 }

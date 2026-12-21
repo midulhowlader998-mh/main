@@ -71,7 +71,8 @@ test("tenant endpoints: exact paths, allowlist bodies, tenantId only in context 
   const writes = calls.filter((c) => c.opts.method === "POST");
   const createBody = writes.find((c) => c.url.endsWith("/api/v1/tenants")).body;
   assert.deepEqual(Object.keys(createBody).sort(),
-    ["displayName", "kind", "locale", "slug"]);
+    ["displayName", "idempotencyKey", "kind", "locale", "slug"]);
+  assert.match(createBody.idempotencyKey, /^[A-Za-z0-9_-]{16,128}$/);
   const contextBody = writes.find((c) => c.url.endsWith("/tenants/context")).body;
   assert.deepEqual(contextBody, { tenantId: "t1" }); // the one contract exception
   const reviewBody = writes.find((c) => c.url.endsWith("/submit-review")).body;

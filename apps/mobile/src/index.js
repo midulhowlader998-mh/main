@@ -11,5 +11,7 @@ export * from "./security.js";
 export * from "./payout.js";
 export * from "./terms.js";
 export * from "./kill-switch.js";
+export * from "./kill-switch-post-only.js";
 export * from "./ops-summary.js";
+export * from "./ops-tenants.js";
 export * from "./screens.js";

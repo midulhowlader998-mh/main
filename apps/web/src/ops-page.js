@@ -167,7 +167,9 @@ function linksSection(locale) {
   <h2>${escapeHtml(t(locale, "ops.linksTitle"))}</h2>
   <p class="muted">${escapeHtml(t(locale, "ops.linksLead"))}</p>
   <p class="cta-row"><a class="btn" href="#/ops/kill-switch">${escapeHtml(t(locale, "nav.killSwitch"))}</a>
-  <a class="btn" href="#/ops/terms">${escapeHtml(t(locale, "nav.termsAdmin"))}</a></p>
+  <a class="btn" href="#/ops/kill-switch-post-only">${escapeHtml(t(locale, "nav.killSwitchPostOnly"))}</a>
+  <a class="btn" href="#/ops/terms">${escapeHtml(t(locale, "nav.termsAdmin"))}</a>
+  <a class="btn" href="#/ops/tenants">${escapeHtml(t(locale, "nav.opsTenants"))}</a></p>
 </section>`;
 }
 

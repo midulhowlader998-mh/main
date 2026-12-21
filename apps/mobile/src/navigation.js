@@ -46,9 +46,14 @@ export const ROUTES = Object.freeze({
   // Platform kill-switch: signed-in only here; the screen/model
   // additionally require platform.audit.read before any state shows.
   "kill-switch": Object.freeze({ authRequired: true, tab: "profile" }),
+  // POST-only kill-switch systems (Wave 29): same platform gate.
+  "kill-switch-post-only": Object.freeze({ authRequired: true, tab: "profile" }),
   // Ops summary (Wave 28): signed-in only here; the screen/model
   // additionally require platform.audit.read before any state shows.
   "ops-summary": Object.freeze({ authRequired: true, tab: "profile" }),
+  // Ops tenant actions (Wave 30): signed-in only here; the
+  // screen/model additionally require a platform.tenant.* grant.
+  "ops-tenants": Object.freeze({ authRequired: true, tab: "profile" }),
   "terms": Object.freeze({ authRequired: false, tab: "settings" }),
   // Second login step: no session exists yet, so it cannot be
   // auth-required; the screen itself shows an honest no-challenge

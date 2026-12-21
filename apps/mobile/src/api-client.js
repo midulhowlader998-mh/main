@@ -31,6 +31,17 @@
 import { resolveApiBase } from "./config.js";
 import { normalizeLocale, t } from "./i18n.js";
 
+
+/** Fresh tenant-creation idempotency key (server accepts 16-128 chars
+ * of [A-Za-z0-9_-]). Crypto-random where available; the fallback still
+ * carries enough entropy for a client-side dedupe key, never a secret. */
+function newTenantIdempotencyKey() {
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+  const rand = Math.random().toString(36).slice(2)
+    + Math.random().toString(36).slice(2);
+  return `mobile-tenant-${Date.now()}-${rand}`;
+}
+
 export const CSRF_HEADER = "x-csrf-token";
 export const DEFAULT_TIMEOUT_MS = 15000;
 export const DEVICE_LABEL = "mobile";
@@ -627,9 +638,15 @@ export function createMobileApiClient({ base = "", dev = false, fetchImpl = null
       if (!data || !Array.isArray(data.tenants)) badResponse();
       return { tenants: data.tenants.map((t) => expectTenant(t, { withRole: true })) };
     },
-    async createTenant({ slug, kind, displayName, locale, timezone }) {
+    async createTenant({ slug, kind, displayName, locale, timezone, idempotencyKey }) {
       // Allowlist body only: no tenantId, no maxMembers (plan property).
-      const body = { slug, kind, displayName, locale: normalizeLocale(locale) };
+      // Server (steps 36-40) requires an idempotency key: a retry of
+      // the same submission passes the same key for the replay answer;
+      // without one we mint a fresh key so a single submit still works.
+      const key = typeof idempotencyKey === "string" && idempotencyKey
+        ? idempotencyKey : newTenantIdempotencyKey();
+      const body = { slug, kind, displayName, locale: normalizeLocale(locale),
+        idempotencyKey: key };
       if (typeof timezone === "string" && timezone) body.timezone = timezone;
       return expectTenant(await write("POST", "/api/v1/tenants", body));
     },
@@ -646,6 +663,45 @@ export function createMobileApiClient({ base = "", dev = false, fetchImpl = null
       const data = await write("POST",
         `/api/v1/tenants/${encodeURIComponent(tenantId)}/submit-review`, {});
       return expectTenant(data);
+    },
+    /* ---- Platform tenant actions (Wave 30, ops-tenants.js) ----
+     * There is NO platform-wide tenant list endpoint to call:
+     * platform.tenant.read is catalog-only and GET /tenants is
+     * own memberships. The two platform writes that exist:
+     * activate (platform.tenant.review) and suspension
+     * (platform.tenant.suspend). The suspension route treats
+     * anything except explicit false as suspend, so a
+     * non-boolean is refused locally, zero network — the wire
+     * always carries an explicit boolean. The answer must be
+     * the tenant that was named, in the status the action
+     * promises (reactivate restores the suspended-from status,
+     * so only "not suspended" is checkable); anything else is
+     * bad_response, never rendered as success. */
+    async activateTenant(tenantId) {
+      if (!isStr(tenantId) || tenantId.trim() !== tenantId
+          || tenantId.length > 200) {
+        throw new ApiError({ kind: "config", code: "opsTenants.idRequired" });
+      }
+      const tenant = expectTenant(await write("POST",
+        `/api/v1/tenants/${encodeURIComponent(tenantId)}/activate`, {}));
+      if (tenant.id !== tenantId || tenant.status !== "active") badResponse();
+      return tenant;
+    },
+    async setTenantSuspension(tenantId, suspended) {
+      if (!isStr(tenantId) || tenantId.trim() !== tenantId
+          || tenantId.length > 200) {
+        throw new ApiError({ kind: "config", code: "opsTenants.idRequired" });
+      }
+      if (typeof suspended !== "boolean") {
+        throw new ApiError({ kind: "config", code: "opsTenants.actionRequired" });
+      }
+      const tenant = expectTenant(await write("POST",
+        `/api/v1/tenants/${encodeURIComponent(tenantId)}/suspension`,
+        { suspended }));
+      if (tenant.id !== tenantId
+          || (suspended && tenant.status !== "suspended")
+          || (!suspended && tenant.status === "suspended")) badResponse();
+      return tenant;
     },
     /* ---- Tenant members + invites (Wave 25/26, tenant routes.ts) ----
      * Server gates, exactly as wired: member list needs
@@ -1005,6 +1061,42 @@ export function createMobileApiClient({ base = "", dev = false, fetchImpl = null
       if (record.flag !== flag || record.value !== enabled) badResponse();
       return record;
     },
+    /* ---- POST-only kill-switch systems (Wave 29) ----
+     * search/miniapps/reputation have no GET snapshot pair: the
+     * toggle is POST-only. Their state is read only from the
+     * server's own audit-gated status surface (search stats,
+     * reputation status, miniapps audit log) — see
+     * POST_ONLY_KILL_SWITCH_SYSTEMS. Reason rules are the
+     * server's own: search records no reason (none is sent or
+     * asked for), reputation requires one to disable, miniapps
+     * requires one for every toggle. Local refusal = zero
+     * network; the server re-enforces all of it. */
+    async postOnlyKillSwitchState(systemId) {
+      const system = postOnlyKillSwitchSystem(systemId);
+      if (!system) throw new ApiError({ kind: "config", code: "err.killSwitchFlag" });
+      return expectPostOnlyState(system,
+        await request("GET", system.statePath));
+    },
+    async togglePostOnlyKillSwitch(systemId, { enabled, reason } = {}) {
+      const system = postOnlyKillSwitchSystem(systemId);
+      if (!system || typeof enabled !== "boolean") {
+        throw new ApiError({ kind: "config", code: "err.killSwitchFlag" });
+      }
+      const cleanReason = typeof reason === "string" ? reason.trim() : "";
+      if (postOnlyReasonRequired(system, enabled) && !cleanReason) {
+        throw new ApiError({ kind: "config", code: "err.killSwitchReason" });
+      }
+      if (cleanReason.length > 500) {
+        throw new ApiError({ kind: "config", code: "err.killSwitchReason" });
+      }
+      const body = system.id === "reputation"
+        ? { enabled, ...(cleanReason ? { reason: cleanReason } : {}) }
+        : system.id === "miniapps"
+          ? { killed: !enabled, reason: cleanReason }
+          : { killed: !enabled }; // search: server records no reason
+      const data = await write("POST", system.togglePath, body);
+      return expectPostOnlyToggle(system, data, enabled, cleanReason);
+    },
   };
 }
 
@@ -1012,8 +1104,9 @@ export function createMobileApiClient({ base = "", dev = false, fetchImpl = null
  * (Wave 24). bodyField is the server's own contract: the infra
  * modules (files/audit/domains/language) take { flag, value },
  * every other module takes { flag, enabled }. POST-only toggles
- * without a snapshot (search/miniapps/reputation) are deliberately
- * not catalogued — no state may be shown for them here. */
+ * without a snapshot (search/miniapps/reputation) live in the
+ * separate POST_ONLY catalog below (Wave 29) with their own
+ * audit-gated state source; they never join this snapshot list. */
 export const KILL_SWITCH_SYSTEMS = Object.freeze([
   ["identity", "/api/v1/identity/kill-switch", "enabled"],
   ["tenant", "/api/v1/tenants/kill-switch", "enabled"],
@@ -1034,6 +1127,123 @@ export const KILL_SWITCH_SYSTEMS = Object.freeze([
 
 export function killSwitchSystem(systemId) {
   return KILL_SWITCH_SYSTEMS.find((s) => s.id === systemId) ?? null;
+}
+
+/** POST-only kill-switch systems (Wave 29): toggle is POST-only
+ * (platform.kill_switch.toggle); state comes from the system's
+ * own audit-gated read (platform.audit.read), never invented:
+ *  - search: GET /search/stats -> { documents, terms, enabled,
+ *    killedTenants } (global enabled + per-tenant kills);
+ *  - reputation: GET /reputation/status -> { enabled, killReason,
+ *    entries, headHash };
+ *  - miniapps: GET /miniapps/audit -> { audit: [...] }; there is
+ *    NO direct state read, so state is audit-derived from the
+ *    last platform.killed/platform.revived event and stays
+ *    unknown (enabled: null) when the log holds no such event —
+ *    absence is never read as "enabled" (a restored kill may
+ *    predate the visible log).
+ * reasonRule is the server's own: "never" (search records none),
+ * "disable" (reputation), "always" (miniapps). */
+export const POST_ONLY_KILL_SWITCH_SYSTEMS = Object.freeze([
+  ["search", "/api/v1/search/stats", "/api/v1/search/kill-switch", "stats", "never"],
+  ["reputation", "/api/v1/reputation/status", "/api/v1/reputation/kill-switch", "status", "disable"],
+  ["miniapps", "/api/v1/miniapps/audit", "/api/v1/miniapps/platform/kill-switch", "audit", "always"],
+].map(([id, statePath, togglePath, source, reasonRule]) =>
+  Object.freeze({ id, statePath, togglePath, source, reasonRule })));
+
+export function postOnlyKillSwitchSystem(systemId) {
+  return POST_ONLY_KILL_SWITCH_SYSTEMS.find((s) => s.id === systemId) ?? null;
+}
+
+/** Whether this toggle needs a reason, per the server's rule. */
+export function postOnlyReasonRequired(system, enabled) {
+  if (!system) return false;
+  if (system.reasonRule === "always") return true;
+  if (system.reasonRule === "disable") return enabled === false;
+  return false;
+}
+
+function badPostOnly() {
+  throw new ApiError({ kind: "bad_response", status: 200 });
+}
+const isCount = (v) => Number.isInteger(v) && v >= 0;
+const isNonEmptyStr = (v) => typeof v === "string" && v.length > 0;
+
+function expectKillReason(v) {
+  if (v === null || v === undefined) return null;
+  if (!v || typeof v !== "object" || !isNonEmptyStr(v.by)
+      || !isNonEmptyStr(v.reason) || !isNonEmptyStr(v.at)) badPostOnly();
+  return { by: v.by, reason: v.reason, at: v.at };
+}
+
+/** Parse one POST-only system's server state answer. enabled is
+ * the server's boolean, or null ONLY for miniapps with no
+ * platform event in the audit log (honestly unknown). Cross-
+ * checks the server's own invariants (reputation: disabled
+ * always carries a killReason, enabled never does). */
+function expectPostOnlyState(system, data) {
+  if (!data || typeof data !== "object") badPostOnly();
+  if (system.id === "search") {
+    if (typeof data.enabled !== "boolean" || !isCount(data.documents)
+        || !isCount(data.terms) || !Array.isArray(data.killedTenants)
+        || !data.killedTenants.every(isNonEmptyStr)) badPostOnly();
+    return { systemId: system.id, enabled: data.enabled, source: "stats",
+      documents: data.documents, terms: data.terms,
+      killedTenants: [...data.killedTenants],
+      killReason: null, entries: null, lastEvent: null, auditTotal: null };
+  }
+  if (system.id === "reputation") {
+    if (typeof data.enabled !== "boolean" || !isCount(data.entries)
+        || !isNonEmptyStr(data.headHash)) badPostOnly();
+    const killReason = expectKillReason(data.killReason);
+    if (data.enabled === (killReason !== null)) badPostOnly();
+    return { systemId: system.id, enabled: data.enabled, source: "status",
+      documents: null, terms: null, killedTenants: null,
+      killReason, entries: data.entries, lastEvent: null, auditTotal: null };
+  }
+  // miniapps audit log
+  if (!Array.isArray(data.audit)
+      || !data.audit.every((e) => e && typeof e === "object"
+        && isNonEmptyStr(e.action) && isNonEmptyStr(e.at)
+        && isNonEmptyStr(e.actorId))) badPostOnly();
+  const platformEvents = data.audit.filter((e) =>
+    e.action === "platform.killed" || e.action === "platform.revived");
+  const last = platformEvents.at(-1) ?? null;
+  return { systemId: system.id,
+    enabled: last === null ? null : last.action === "platform.revived",
+    source: "audit", documents: null, terms: null, killedTenants: null,
+    killReason: null, entries: null,
+    lastEvent: last === null ? null : { action: last.action, at: last.at,
+      actorId: last.actorId,
+      reason: typeof last.reason === "string" ? last.reason : null },
+    auditTotal: data.audit.length };
+}
+
+/** Parse a POST-only toggle answer and cross-check it against
+ * the request; the model still re-reads state as proof. */
+function expectPostOnlyToggle(system, data, enabled, cleanReason) {
+  if (!data || typeof data !== "object") badPostOnly();
+  if (system.id === "search") {
+    if (data.tenantId !== null || data.enabled !== enabled) badPostOnly();
+    return { systemId: system.id, enabled, tenantId: null };
+  }
+  if (system.id === "reputation") {
+    const state = expectPostOnlyState(system, data);
+    if (state.enabled !== enabled) badPostOnly();
+    return { systemId: system.id, enabled, killReason: state.killReason };
+  }
+  // miniapps: { platformKilled: null | { actorId, reason, at } }
+  if (enabled) {
+    if (data.platformKilled !== null) badPostOnly();
+    return { systemId: system.id, enabled, platformKilled: null };
+  }
+  const killed = data.platformKilled;
+  if (!killed || typeof killed !== "object"
+      || !isNonEmptyStr(killed.actorId) || !isNonEmptyStr(killed.at)
+      || killed.reason !== cleanReason) badPostOnly();
+  return { systemId: system.id, enabled,
+    platformKilled: { actorId: killed.actorId, reason: killed.reason,
+      at: killed.at } };
 }
 
 const FLAG_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;

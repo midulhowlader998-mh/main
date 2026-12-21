@@ -164,14 +164,14 @@ const readinessOps = {
   },
 };
 const modulesOps = {
-  summary: { discovered: 39, loaded: 39, notLoaded: 0,
+  summary: { discovered: 49, loaded: 49, notLoaded: 0,
     loadFailed: [], noEntry: [], wired: ["identity", "tenant"],
     wiredRoutes: 123 },
   modules: MODULE_SLUGS.map((name) => ({
     name, status: "loaded",
     wired: ["identity", "tenant"].includes(name),
     routes: name === "identity" ? 20 : 0, loadError: null })),
-  pagination: { total: 39, limit: 100, offset: 0 },
+  pagination: { total: 49, limit: 100, offset: 0 },
 };
 
 test("client ops: 503 readiness is an answer, detail sanitized, ready/checks must agree", async () => {
@@ -230,7 +230,7 @@ test("client ops: module summary counts public vs name lists ops, malformed is b
   const ops = client(fakeFetch(
     [{ status: 200, data: modulesOps }]).fetchImpl);
   const opsResult = await ops.modules();
-  assert.equal(opsResult.total, 39);
+  assert.equal(opsResult.total, 49);
   assert.equal(opsResult.summary.detailLevel, "ops");
   assert.deepEqual(opsResult.summary.wiredNames, ["identity", "tenant"]);
   assert.deepEqual(opsResult.summary.loadFailedNames, []);
@@ -274,10 +274,10 @@ test("model ops: platform gate withholds health calls, partial failure stays par
   assert.equal(counts.checksTotal, 4);
   assert.equal(counts.checksOk, 2);
   assert.deepEqual(counts.failedChecks, ["persistence", "terms"]);
-  assert.equal(counts.modules.reportedTotal, 39);
-  assert.equal(counts.modules.catalogTotal, 39);
+  assert.equal(counts.modules.reportedTotal, 49);
+  assert.equal(counts.modules.catalogTotal, 49); // incl. avatars, balance, platform, observability, backup, design, academic
   assert.deepEqual(counts.modules.wired, ["identity", "tenant"]);
-  assert.equal(counts.modules.notWired.length, 37);
+  assert.equal(counts.modules.notWired.length, 47); // catalog 49 - wired 2
   assert.deepEqual(counts.modules.loadFailed, []);
   assert.deepEqual(counts.modules.notReported, []);
   assert.deepEqual(counts.modules.unknownNames, []);

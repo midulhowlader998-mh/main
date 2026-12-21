@@ -27,7 +27,18 @@ import {
 import {
   OPS_SUMMARY_UNKNOWN, canReadOpsSummary, opsSummaryCounts,
 } from "./ops-summary.js";
-import { KILL_SWITCH_SYSTEMS } from "./api-client.js";
+import {
+  KILL_SWITCH_SYSTEMS, POST_ONLY_KILL_SWITCH_SYSTEMS,
+  postOnlyReasonRequired,
+} from "./api-client.js";
+import {
+  POST_ONLY_KILL_SWITCH_UNKNOWN, postOnlyKillSwitchCounts,
+} from "./kill-switch-post-only.js";
+import {
+  OPS_TENANTS_UNKNOWN, canReviewOpsTenants, canSuspendOpsTenants,
+  canViewOpsTenants, opsTenantActionsFor, opsTenantAllowedActions,
+  opsTenantsCounts,
+} from "./ops-tenants.js";
 
 function header(locale) {
   return { brand: t(locale, "brand"), toggle: languageToggle(locale) };
@@ -320,10 +331,20 @@ export function profileScreen({ locale, session, profile = null, error = null, p
         ? [{ id: "kill-switch", label: t(loc, "killSwitch.title"),
             route: { name: "kill-switch", params: {} } }]
         : []),
+      // POST-only kill-switch systems: same audit gate.
+      ...(canReadKillSwitch(platformPermissions)
+        ? [{ id: "kill-switch-post-only", label: t(loc, "postOnly.title"),
+            route: { name: "kill-switch-post-only", params: {} } }]
+        : []),
       // Ops summary likewise: audit-permission holders only.
       ...(canReadOpsSummary(platformPermissions)
         ? [{ id: "ops-summary", label: t(loc, "ops.title"),
             route: { name: "ops-summary", params: {} } }]
+        : []),
+      // Ops tenant actions: any platform.tenant.* holder only.
+      ...(canViewOpsTenants(platformPermissions)
+        ? [{ id: "ops-tenants", label: t(loc, "opsTenants.title"),
+            route: { name: "ops-tenants", params: {} } }]
         : []),
     ] : [],
     logout: session?.status === "signedIn" ? { label: t(loc, "auth.logout") } : null,
@@ -383,6 +404,8 @@ export function screenForRoute(route, context) {
     "payout-destinations": payoutDestinationsScreen,
     "terms": termsScreen, "login-mfa": loginMfaScreen,
     "kill-switch": killSwitchScreen, "ops-summary": opsSummaryScreen,
+    "kill-switch-post-only": postOnlyKillSwitchScreen,
+    "ops-tenants": opsTenantsScreen,
   };
   return { screen: builders[guarded.name](ctx), redirectedFrom };
 }
@@ -1338,5 +1361,254 @@ export function opsSummaryScreen({ locale, session, opsSummaryState }) {
       ? t(loc, "common.loading") : null,
     error: state.error ? errorText(loc, state.error) : null,
     retryLabel: state.phase === "error" ? t(loc, "common.retry") : null,
+  };
+}
+
+/** POST-only kill-switch screen (Wave 29) from
+ * kill-switch-post-only.js state. Without platform.audit.read no
+ * state renders at all; with audit but no toggle permission it
+ * is read-only. Each row names its state source (stats/status
+ * direct, miniapps audit-derived); miniapps with no platform
+ * event renders unknown with BOTH explicit set actions, never
+ * an assumed enabled. Reason fields follow the server's own
+ * rule per system; search asks for none and says why. Exactly
+ * one language toggle (header). */
+const POST_ONLY_SOURCE_KEYS = Object.freeze({
+  stats: "postOnly.sourceStats", status: "postOnly.sourceStatus",
+  audit: "postOnly.sourceAudit",
+});
+
+export function postOnlyKillSwitchScreen(
+  { locale, session, postOnlyKillSwitchState, fieldErrors = {} }) {
+  const loc = normalizeLocale(locale);
+  const state = postOnlyKillSwitchState ?? POST_ONLY_KILL_SWITCH_UNKNOWN;
+  const base = {
+    name: "kill-switch-post-only",
+    header: header(loc),
+    tabs: tabBar(loc, "profile", session?.status),
+    title: t(loc, "postOnly.title"),
+    lead: t(loc, "postOnly.lead"),
+    phase: state.phase,
+    busy: state.phase === "busy" || state.phase === "loading",
+    busySystemId: state.busySystemId ?? null,
+    counts: postOnlyKillSwitchCounts(state),
+  };
+  if (state.phase === "forbidden"
+      || (state.platformPermissions !== null
+        && !canReadKillSwitch(state.platformPermissions))) {
+    return { ...base, state: "forbidden", systems: [],
+      emptyLabel: t(loc, "postOnly.forbidden"), readOnly: true,
+      notice: null, error: null };
+  }
+  const canToggle = canToggleKillSwitch(state.platformPermissions);
+  const actionFor = (system, row, nextEnabled) => {
+    const reasonRequired = postOnlyReasonRequired(system, nextEnabled);
+    return {
+      label: t(loc, nextEnabled
+        ? "killSwitch.enable" : "killSwitch.disable"),
+      systemId: system.id,
+      nextEnabled,
+      reasonRequired,
+      reasonField: reasonRequired ? {
+        name: "reason",
+        label: t(loc, system.reasonRule === "always"
+          ? "field.killSwitchReasonRequired" : "field.killSwitchReason"),
+        kind: "text", secure: false, autoComplete: "off", value: "",
+        error: fieldErrors?.reason ? t(loc, fieldErrors.reason) : null,
+      } : null,
+      busy: base.busy,
+    };
+  };
+  const systems = POST_ONLY_KILL_SWITCH_SYSTEMS.map((system) => {
+    const mod = moduleBySlug(system.id);
+    const row = state.systems?.[system.id] ?? null;
+    const rowError = state.systemErrors?.[system.id] ?? null;
+    const detail = [];
+    if (row?.killedTenants !== null && row?.killedTenants !== undefined) {
+      detail.push({ label: t(loc, "postOnly.killedTenants"),
+        value: row.killedTenants.length,
+        items: [...row.killedTenants] });
+      detail.push({ label: t(loc, "postOnly.documents"),
+        value: row.documents, items: null });
+      detail.push({ label: t(loc, "postOnly.terms"),
+        value: row.terms, items: null });
+    }
+    if (row?.entries !== null && row?.entries !== undefined) {
+      detail.push({ label: t(loc, "postOnly.entries"),
+        value: row.entries, items: null });
+    }
+    return {
+      id: system.id,
+      label: mod ? moduleTitle(loc, mod) : system.id,
+      source: system.source,
+      sourceLabel: t(loc, POST_ONLY_SOURCE_KEYS[system.source]),
+      enabled: row ? row.enabled : null,
+      statusLabel: row === null ? t(loc, "killSwitch.unknown")
+        : row.enabled === null ? t(loc, "postOnly.unknown")
+        : t(loc, row.enabled
+          ? "killSwitch.enabled" : "killSwitch.disabled"),
+      auditUnknownLabel: row !== null && row.enabled === null
+        ? t(loc, "postOnly.auditUnknown") : null,
+      noReasonLabel: system.reasonRule === "never"
+        ? t(loc, "postOnly.noReasonRecorded") : null,
+      detail,
+      killReason: row?.killReason ? {
+        byLabel: `${t(loc, "killSwitch.changedBy")}: ${row.killReason.by}`,
+        reason: row.killReason.reason, at: row.killReason.at,
+      } : null,
+      lastEvent: row?.lastEvent ? {
+        label: t(loc, "postOnly.lastEvent"),
+        action: row.lastEvent.action,
+        byLabel: `${t(loc, "killSwitch.changedBy")}: ${row.lastEvent.actorId}`,
+        reason: row.lastEvent.reason, at: row.lastEvent.at,
+      } : null,
+      // Known state: one flip action. Unknown (miniapps): both
+      // explicit sets. Not loaded / read-only: none.
+      toggleActions: canToggle && row !== null
+        ? (row.enabled === null
+          ? [actionFor(system, row, true), actionFor(system, row, false)]
+          : [actionFor(system, row, !row.enabled)])
+        : [],
+      error: rowError ? errorText(loc, rowError) : null,
+    };
+  });
+  const anyLoaded = systems.some((s) => state.systems?.[s.id] !== null
+    && state.systems?.[s.id] !== undefined);
+  return {
+    ...base,
+    state: state.phase === "error" ? "error"
+      : anyLoaded ? "ready" : "loading",
+    systems,
+    systemLabel: t(loc, "killSwitch.system"),
+    readOnly: !canToggle,
+    readOnlyLabel: anyLoaded && !canToggle
+      ? t(loc, "killSwitch.readOnly") : null,
+    emptyLabel: anyLoaded ? null : t(loc, "killSwitch.unknown"),
+    loadingLabel: anyLoaded ? null : t(loc, "common.loading"),
+    notice: state.notice ? t(loc, state.notice) : null,
+    error: state.error ? errorText(loc, state.error) : null,
+    retryLabel: state.phase === "error" ? t(loc, "common.retry") : null,
+  };
+}
+
+/** Ops tenant actions screen (Wave 30) from ops-tenants.js state.
+ * No platform-wide list exists server-side, so the screen says so
+ * and labels the rows as own memberships; a foreign tenant is
+ * acted on by exact id in the manual form. Controls follow the
+ * server's effective platform.tenant.* permissions and each
+ * row's server status; read-only holders get no control.
+ * Refusals carry the server code + message verbatim. Exactly one
+ * language toggle (header). */
+export function opsTenantsScreen(
+  { locale, session, opsTenantsState, fieldErrors = {}, values = {} }) {
+  const loc = normalizeLocale(locale);
+  const state = opsTenantsState ?? OPS_TENANTS_UNKNOWN;
+  const base = {
+    name: "ops-tenants",
+    header: header(loc),
+    tabs: tabBar(loc, "profile", session?.status),
+    title: t(loc, "opsTenants.title"),
+    lead: t(loc, "opsTenants.lead"),
+    phase: state.phase,
+    busy: state.phase === "busy" || state.phase === "loading",
+    busyAction: state.busyAction ?? null,
+    counts: opsTenantsCounts(state),
+  };
+  if (state.phase === "forbidden"
+      || (state.platformPermissions !== null
+        && !canViewOpsTenants(state.platformPermissions))) {
+    return { ...base, state: "forbidden", tenants: [],
+      manualForm: null, lastResult: null,
+      emptyLabel: t(loc, "opsTenants.forbidden"),
+      notice: null, error: null, errorCode: null };
+  }
+  const permissions = state.platformPermissions;
+  const rowFor = (tenant, { withActions }) => ({
+    id: tenant.id,
+    slug: tenant.slug,
+    displayName: tenant.displayName || tenant.slug,
+    kindLabel: TENANT_KINDS.includes(tenant.kind)
+      ? t(loc, `tenant.kind.${tenant.kind}`) : tenant.kind,
+    status: tenant.status,
+    statusLabel: t(loc, TENANT_STATUS_KEYS[tenant.status]
+      ?? "tenant.status.draft"),
+    role: tenant.role ?? null,
+    roleLabel: tenant.role ? t(loc, TENANT_ROLE_KEYS[tenant.role]) : null,
+    membersLabel: `${t(loc, "opsTenants.members")}: `
+      + `${tenant.memberCount}/${tenant.maxMembers}`,
+    tenantIdLabel: `${t(loc, "opsTenants.tenantId")}: ${tenant.id}`,
+    createdAt: tenant.createdAt ?? null,
+    actions: withActions
+      ? opsTenantActionsFor(tenant.status, permissions).map((action) => ({
+          id: action,
+          label: t(loc, `opsTenants.action.${action}`),
+          tenantId: tenant.id,
+          busy: state.busyAction === `${action}:${tenant.id}`,
+        }))
+      : [],
+  });
+  const allowedActions = opsTenantAllowedActions(permissions);
+  const manualForm = allowedActions.length === 0 ? null : {
+    title: t(loc, "opsTenants.manualTitle"),
+    lead: t(loc, "opsTenants.manualLead"),
+    fields: [
+      { name: "tenantId", label: t(loc, "opsTenants.tenantId"),
+        kind: "text", secure: false, autoComplete: "off",
+        maxLength: 200,
+        value: typeof values?.tenantId === "string" ? values.tenantId : "",
+        error: fieldErrors?.tenantId ? t(loc, fieldErrors.tenantId) : null },
+      { name: "action", label: t(loc, "opsTenants.actionLabel"),
+        kind: "select", secure: false, autoComplete: "off",
+        value: allowedActions.includes(values?.action)
+          ? values.action : allowedActions[0],
+        options: allowedActions.map((action) => ({
+          id: action, label: t(loc, `opsTenants.action.${action}`),
+          selected: action === (allowedActions.includes(values?.action)
+            ? values.action : allowedActions[0]),
+        })),
+        error: fieldErrors?.action ? t(loc, fieldErrors.action) : null },
+    ],
+    submit: { label: t(loc, "opsTenants.manualSubmit"),
+      busy: state.phase === "busy" },
+  };
+  const tenants = (state.tenants ?? []).map(
+    (tenant) => rowFor(tenant, { withActions: true }));
+  return {
+    ...base,
+    state: state.phase === "error" ? "error"
+      : state.tenants !== null || state.tenantsError ? "ready" : "loading",
+    noPlatformListLabel: t(loc, "opsTenants.noPlatformList"),
+    viewOnly: !canReviewOpsTenants(permissions)
+      && !canSuspendOpsTenants(permissions),
+    viewOnlyLabel: permissions !== null
+        && !canReviewOpsTenants(permissions)
+        && !canSuspendOpsTenants(permissions)
+      ? t(loc, "opsTenants.viewOnly") : null,
+    ownTitle: t(loc, "opsTenants.ownTitle"),
+    ownLead: t(loc, "opsTenants.ownLead"),
+    tenants,
+    tenantsError: state.tenantsError
+      ? errorText(loc, state.tenantsError) : null,
+    tenantsErrorCode: state.tenantsError?.code ?? null,
+    listErrorLabel: state.tenantsError
+      ? t(loc, "opsTenants.listError") : null,
+    emptyLabel: state.tenants !== null && tenants.length === 0
+      ? t(loc, "opsTenants.ownNone")
+      : state.tenants === null && !state.tenantsError
+        ? t(loc, "opsTenants.unknown") : null,
+    loadingLabel: state.phase === "loading" && state.tenants === null
+      ? t(loc, "common.loading") : null,
+    manualForm,
+    resultTitle: state.lastResult ? t(loc, "opsTenants.resultTitle") : null,
+    lastResult: state.lastResult
+      ? rowFor(state.lastResult, { withActions: false }) : null,
+    notice: state.notice ? t(loc, state.notice) : null,
+    error: state.error ? errorText(loc, state.error) : null,
+    // Refusal code verbatim beside the server's own message.
+    errorCode: state.error?.code ?? null,
+    errorCodeLabel: state.error?.code
+      ? `${t(loc, "opsTenants.errorCode")}: ${state.error.code}` : null,
+    retryLabel: state.phase === "error" || state.tenantsError
+      ? t(loc, "common.retry") : null,
   };
 }

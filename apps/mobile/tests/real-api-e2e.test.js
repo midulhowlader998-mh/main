@@ -43,8 +43,17 @@ import {
 } from "../src/tenant-members.js";
 import { checkSession } from "../src/session.js";
 import {
-  notificationsScreen, opsSummaryScreen, screenForRoute,
+  notificationsScreen, opsSummaryScreen, opsTenantsScreen,
+  postOnlyKillSwitchScreen, screenForRoute,
 } from "../src/screens.js";
+import {
+  OPS_TENANTS_UNKNOWN, loadOpsTenants, opsTenantsCounts,
+  performOpsTenantAction,
+} from "../src/ops-tenants.js";
+import {
+  POST_ONLY_KILL_SWITCH_UNKNOWN, loadPostOnlyKillSwitch,
+  postOnlyKillSwitchCounts, togglePostOnlyKillSwitch,
+} from "../src/kill-switch-post-only.js";
 import {
   OPS_SUMMARY_UNKNOWN, loadOpsSummary, opsSummaryCounts,
 } from "../src/ops-summary.js";
@@ -404,7 +413,7 @@ test("real API: ops verifies/rejects another's destination + identity kill-switc
 
     // Both accounts register through the mobile flow (terms version
     // fetched from the server at submit) and log in for real.
-    for (const [api, handle] of [[opsApi, "mobile_ops"], [memberApi, "mobile_member"]]) {
+    for (const [api, handle] of [[opsApi, "mobile_person"], [memberApi, "mobile_visitor"]]) {
       const reg = await submitRegistration(api, TERMS_UNKNOWN, {
         email: `${handle}@example.com`, displayName: handle, handle,
         password: PASSWORD, dateOfBirth: "2000-01-15",
@@ -414,9 +423,9 @@ test("real API: ops verifies/rejects another's destination + identity kill-switc
       assert.equal(reg.result.accepted, true);
     }
     const opsLogin = await opsApi.login(
-      { email: "mobile_ops@example.com", password: PASSWORD });
+      { email: "mobile_person@example.com", password: PASSWORD });
     const memberLogin = await memberApi.login(
-      { email: "mobile_member@example.com", password: PASSWORD });
+      { email: "mobile_visitor@example.com", password: PASSWORD });
 
     // Host-bootstrap fixture: platform super-admin is granted by
     // the host only, never over HTTP (rbac bootstrap is unrouted).
@@ -567,7 +576,7 @@ test("real API: ops verifies/rejects another's destination + identity kill-switc
     assert.equal(lateReg.error?.status, 503, JSON.stringify(lateReg.error));
     assert.equal(lateReg.error?.code, "MODULE_DISABLED");
     const relogin = await memberApi.login(
-      { email: "mobile_member@example.com", password: PASSWORD });
+      { email: "mobile_visitor@example.com", password: PASSWORD });
     assert.equal(relogin.accountId, memberLogin.accountId);
 
     // Revive (no reason needed) and prove the same registration
@@ -1040,8 +1049,8 @@ test("real API: ops summary behind platform gate (readiness + module state)", as
       base, dev: true, fetchImpl: cookieJarFetch() });
     const memberApi = createMobileApiClient({
       base, dev: true, fetchImpl: cookieJarFetch() });
-    for (const [api, handle] of [[opsApi, "ops_sum_ops"],
-        [memberApi, "ops_sum_member"]]) {
+    for (const [api, handle] of [[opsApi, "sum_person"],
+        [memberApi, "sum_visitor"]]) {
       const reg = await submitRegistration(api, TERMS_UNKNOWN, {
         email: `${handle}@example.com`, displayName: handle, handle,
         password: PASSWORD, dateOfBirth: "2000-01-15",
@@ -1050,9 +1059,9 @@ test("real API: ops summary behind platform gate (readiness + module state)", as
       assert.equal(reg.error, null, JSON.stringify(reg.error));
     }
     const opsLogin = await opsApi.login(
-      { email: "ops_sum_ops@example.com", password: PASSWORD });
+      { email: "sum_person@example.com", password: PASSWORD });
     await memberApi.login(
-      { email: "ops_sum_member@example.com", password: PASSWORD });
+      { email: "sum_visitor@example.com", password: PASSWORD });
     // Host-bootstrap fixture, as in the Wave 24 ops test: platform
     // super-admin is granted by the host only, never over HTTP.
     app.services.rbac.bootstrapPlatformSuperAdmin(opsLogin.accountId,
@@ -1073,7 +1082,7 @@ test("real API: ops summary behind platform gate (readiness + module state)", as
     const publicModules = await memberApi.modules();
     assert.equal(publicModules.summary.detailLevel, "public");
     assert.equal(publicModules.summary.wiredNames, null);
-    assert.equal(publicModules.total, 39);
+    assert.equal(publicModules.total, 49);
 
     // Ops: full detail. This in-memory boot is honestly NOT ready
     // (persistence gate fails; placeholder terms too) — the model
@@ -1088,18 +1097,18 @@ test("real API: ops summary behind platform gate (readiness + module state)", as
       JSON.stringify(counts.failedChecks));
     assert.equal(counts.checksOk + counts.failedChecks.length,
       counts.checksTotal);
-    assert.equal(counts.modules.reportedTotal, 39);
-    assert.equal(counts.modules.catalogTotal, 39);
+    assert.equal(counts.modules.reportedTotal, 49);
+    assert.equal(counts.modules.catalogTotal, 49);
     assert.equal(counts.modules.wired.length
       + counts.modules.notWired.length
       + counts.modules.loadFailed.length
-      + counts.modules.notReported.length, 39);
+      + counts.modules.notReported.length, 49);
     assert.deepEqual(counts.modules.unknownNames, []);
     assert.ok(counts.modules.wired.includes("identity"));
     assert.ok(counts.modules.wired.includes("tenant"));
     assert.equal(loaded.state.modules.summary.detailLevel, "ops");
     assert.ok(loaded.state.modules.summary.wiredNames.includes("identity"));
-    assert.equal(loaded.state.modules.summary.discovered, 39);
+    assert.equal(loaded.state.modules.summary.discovered, 49);
 
     const screen = opsSummaryScreen({ locale: "bn",
       session: { status: "signedIn", accountId: opsLogin.accountId },
@@ -1108,6 +1117,265 @@ test("real API: ops summary behind platform gate (readiness + module state)", as
     assert.equal(screen.readiness.ready, false);
     assert.match(screen.readiness.readyLabel, /প্রস্তুত নয়/);
     assert.ok(screen.readiness.failedChecks.includes("persistence"));
+  } finally {
+    await app.close();
+  }
+});
+
+test("real API: POST-only kill-switch (search/reputation/miniapps) behind platform gate", async () => {
+  const app = await createWiredApp({ loadModuleCode: false, rateLimit: false });
+  const { port } = await app.start(0);
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const opsApi = createMobileApiClient({
+      base, dev: true, fetchImpl: cookieJarFetch() });
+    const memberApi = createMobileApiClient({
+      base, dev: true, fetchImpl: cookieJarFetch() });
+    for (const [api, handle] of [[opsApi, "postonly_person"],
+        [memberApi, "postonly_visitor"]]) {
+      const reg = await submitRegistration(api, TERMS_UNKNOWN, {
+        email: `${handle}@example.com`, displayName: handle, handle,
+        password: PASSWORD, dateOfBirth: "2000-01-15",
+        termsAccepted: true, locale: "bn",
+      });
+      assert.equal(reg.error, null, JSON.stringify(reg.error));
+    }
+    const opsLogin = await opsApi.login(
+      { email: "postonly_person@example.com", password: PASSWORD });
+    await memberApi.login(
+      { email: "postonly_visitor@example.com", password: PASSWORD });
+    app.services.rbac.bootstrapPlatformSuperAdmin(opsLogin.accountId,
+      { by: "host", reason: "wave29 mobile post-only kill-switch e2e" });
+
+    // Member: model gate forbids; raw state reads 403 on the server.
+    const memberLoad = await loadPostOnlyKillSwitch(
+      memberApi, POST_ONLY_KILL_SWITCH_UNKNOWN);
+    assert.equal(memberLoad.state.phase, "forbidden");
+    assert.equal(memberLoad.state.systems.search, null);
+    for (const id of ["search", "reputation", "miniapps"]) {
+      await assert.rejects(memberApi.postOnlyKillSwitchState(id),
+        (err) => err.status === 403, id);
+    }
+
+    // Ops load: search/reputation report direct state; miniapps
+    // has no platform event in the audit log yet, so its state
+    // is honestly unknown — never assumed enabled.
+    let loaded = await loadPostOnlyKillSwitch(
+      opsApi, POST_ONLY_KILL_SWITCH_UNKNOWN);
+    assert.equal(loaded.state.phase, "ready",
+      JSON.stringify(loaded.state.error));
+    assert.equal(loaded.state.systems.search.enabled, true);
+    assert.equal(loaded.state.systems.search.source, "stats");
+    assert.deepEqual(loaded.state.systems.search.killedTenants, []);
+    assert.equal(loaded.state.systems.reputation.enabled, true);
+    assert.equal(loaded.state.systems.reputation.killReason, null);
+    assert.equal(loaded.state.systems.miniapps.enabled, null);
+    assert.equal(loaded.state.systems.miniapps.lastEvent, null);
+    assert.deepEqual(postOnlyKillSwitchCounts(loaded.state), {
+      catalogTotal: 3, loaded: 3, enabled: 2, disabled: 0,
+      unknown: 1, failed: 0 });
+    let state = loaded.state;
+
+    // Search: POST-only toggle (no reason recorded server-side),
+    // re-read stats prove it; then revive.
+    let toggled = await togglePostOnlyKillSwitch(opsApi, state,
+      { systemId: "search", enabled: false });
+    assert.equal(toggled.error, null, JSON.stringify(toggled.error));
+    assert.equal(toggled.state.systems.search.enabled, false);
+    state = toggled.state;
+    toggled = await togglePostOnlyKillSwitch(opsApi, state,
+      { systemId: "search", enabled: true });
+    assert.equal(toggled.error, null, JSON.stringify(toggled.error));
+    assert.equal(toggled.state.systems.search.enabled, true);
+    state = toggled.state;
+
+    // Reputation: disabling without a reason refused locally;
+    // with one, status re-read carries the server killReason.
+    const noReason = await togglePostOnlyKillSwitch(opsApi, state,
+      { systemId: "reputation", enabled: false });
+    assert.equal(noReason.error.code, "err.killSwitchReason");
+    toggled = await togglePostOnlyKillSwitch(opsApi, state,
+      { systemId: "reputation", enabled: false,
+        reason: "wave29 e2e incident" });
+    assert.equal(toggled.error, null, JSON.stringify(toggled.error));
+    assert.equal(toggled.state.systems.reputation.enabled, false);
+    assert.equal(toggled.state.systems.reputation.killReason.reason,
+      "wave29 e2e incident");
+    assert.equal(toggled.state.systems.reputation.killReason.by,
+      opsLogin.accountId);
+    state = toggled.state;
+    toggled = await togglePostOnlyKillSwitch(opsApi, state,
+      { systemId: "reputation", enabled: true });
+    assert.equal(toggled.error, null, JSON.stringify(toggled.error));
+    assert.equal(toggled.state.systems.reputation.killReason, null);
+    state = toggled.state;
+
+    // Miniapps from unknown: explicit kill with reason; the
+    // audit re-read's last platform event is the proof. Revive
+    // likewise (reason always required server-side).
+    toggled = await togglePostOnlyKillSwitch(opsApi, state,
+      { systemId: "miniapps", enabled: false,
+        reason: "wave29 e2e incident" });
+    assert.equal(toggled.error, null, JSON.stringify(toggled.error));
+    assert.equal(toggled.state.systems.miniapps.enabled, false);
+    assert.equal(toggled.state.systems.miniapps.lastEvent.action,
+      "platform.killed");
+    assert.equal(toggled.state.systems.miniapps.lastEvent.actorId,
+      opsLogin.accountId);
+    state = toggled.state;
+    toggled = await togglePostOnlyKillSwitch(opsApi, state,
+      { systemId: "miniapps", enabled: true, reason: "wave29 e2e fixed" });
+    assert.equal(toggled.error, null, JSON.stringify(toggled.error));
+    assert.equal(toggled.state.systems.miniapps.enabled, true);
+    assert.equal(toggled.state.systems.miniapps.lastEvent.action,
+      "platform.revived");
+    state = toggled.state;
+
+    const screen = postOnlyKillSwitchScreen({ locale: "bn",
+      session: { status: "signedIn", accountId: opsLogin.accountId },
+      postOnlyKillSwitchState: state });
+    assert.equal(screen.header.toggle.id, "language-toggle");
+    assert.equal(screen.counts.enabled, 3);
+    assert.equal(screen.counts.unknown, 0);
+    assert.ok(screen.systems.every((s) => s.enabled === true));
+  } finally {
+    await app.close();
+  }
+});
+
+test("real API: ops tenant actions (activate/suspend/reactivate) behind platform gate", async () => {
+  const app = await createWiredApp({ loadModuleCode: false, rateLimit: false });
+  const { port } = await app.start(0);
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const opsApi = createMobileApiClient({
+      base, dev: true, fetchImpl: cookieJarFetch() });
+    const memberApi = createMobileApiClient({
+      base, dev: true, fetchImpl: cookieJarFetch() });
+    for (const [api, handle] of [[opsApi, "opsten_person"],
+        [memberApi, "opsten_visitor"]]) {
+      const reg = await submitRegistration(api, TERMS_UNKNOWN, {
+        email: `${handle}@example.com`, displayName: handle, handle,
+        password: PASSWORD, dateOfBirth: "2000-01-15",
+        termsAccepted: true, locale: "bn",
+      });
+      assert.equal(reg.error, null, JSON.stringify(reg.error));
+    }
+    const opsLogin = await opsApi.login(
+      { email: "opsten_person@example.com", password: PASSWORD });
+    await memberApi.login(
+      { email: "opsten_visitor@example.com", password: PASSWORD });
+    app.services.rbac.bootstrapPlatformSuperAdmin(opsLogin.accountId,
+      { by: "host", reason: "wave30 mobile ops tenants e2e" });
+
+    // Member creates a tenant and submits it for review (mobile
+    // client); it is pending_review, never shown active.
+    const draft = await memberApi.createTenant({
+      slug: `opsten-${Date.now().toString(36)}`, kind: "school",
+      displayName: "Ops Tenant School", locale: "bn" });
+    assert.equal(draft.status, "draft");
+    const submitted = await memberApi.submitTenantReview(draft.id);
+    assert.equal(submitted.status, "pending_review");
+
+    // Member: model gate forbids; the raw platform writes are the
+    // server's own 403 PERMISSION_DENIED (checked before the
+    // tenant loads, so existence cannot be probed either).
+    const memberLoad = await loadOpsTenants(memberApi, OPS_TENANTS_UNKNOWN);
+    assert.equal(memberLoad.state.phase, "forbidden");
+    assert.equal(memberLoad.state.tenants, null);
+    await assert.rejects(memberApi.activateTenant(draft.id),
+      (err) => err.status === 403 && err.code === "PERMISSION_DENIED");
+    await assert.rejects(memberApi.setTenantSuspension(draft.id, true),
+      (err) => err.status === 403 && err.code === "PERMISSION_DENIED");
+    await assert.rejects(memberApi.activateTenant("no-such-tenant"),
+      (err) => err.status === 403 && err.code === "PERMISSION_DENIED");
+
+    // Ops load: the member's tenant is NOT in the ops own list —
+    // there is no platform list endpoint and none is faked.
+    let loaded = await loadOpsTenants(opsApi, OPS_TENANTS_UNKNOWN);
+    assert.equal(loaded.state.phase, "ready",
+      JSON.stringify(loaded.state.error));
+    assert.ok(loaded.state.platformPermissions
+      .includes("platform.tenant.review"));
+    assert.ok(loaded.state.platformPermissions
+      .includes("platform.tenant.suspend"));
+    assert.ok(!loaded.state.tenants.some((t) => t.id === draft.id));
+    let state = loaded.state;
+
+    // Illegal/unknown moves by exact id: server refusals verbatim,
+    // rows standing, nothing flipped locally.
+    let refused = await performOpsTenantAction(opsApi, state,
+      { tenantId: "no-such-tenant", action: "activate" });
+    assert.equal(refused.error.code, "TENANT_NOT_FOUND");
+    assert.ok(refused.error.messageEn && refused.error.messageBn);
+    state = refused.state;
+
+    // Activate the foreign tenant by exact id; re-read own list
+    // still lacks it, so the notice says the result stands on the
+    // server answer. Member re-read proves active server-side.
+    let done = await performOpsTenantAction(opsApi, state,
+      { tenantId: draft.id, action: "activate" });
+    assert.equal(done.error, null, JSON.stringify(done.error));
+    assert.equal(done.result.status, "active");
+    assert.equal(done.state.notice, "opsTenants.doneForeignNotice");
+    state = done.state;
+    let memberTenants = await memberApi.myTenants();
+    assert.equal(memberTenants.tenants.find((t) => t.id === draft.id)
+      .status, "active");
+
+    // Re-activating an active tenant is the server's refusal.
+    refused = await performOpsTenantAction(opsApi, state,
+      { tenantId: draft.id, action: "activate" });
+    assert.equal(refused.error.code, "INVALID_TRANSITION");
+    state = refused.state;
+
+    // Suspend (explicit true), then reactivate (explicit false)
+    // restores the suspended-from status: active.
+    done = await performOpsTenantAction(opsApi, state,
+      { tenantId: draft.id, action: "suspend" });
+    assert.equal(done.error, null, JSON.stringify(done.error));
+    assert.equal(done.result.status, "suspended");
+    state = done.state;
+    memberTenants = await memberApi.myTenants();
+    assert.equal(memberTenants.tenants.find((t) => t.id === draft.id)
+      .status, "suspended");
+    // Suspending an already-suspended tenant is refused verbatim.
+    refused = await performOpsTenantAction(opsApi, state,
+      { tenantId: draft.id, action: "suspend" });
+    assert.equal(refused.error.code, "INVALID_TRANSITION");
+    state = refused.state;
+    done = await performOpsTenantAction(opsApi, state,
+      { tenantId: draft.id, action: "reactivate" });
+    assert.equal(done.error, null, JSON.stringify(done.error));
+    assert.equal(done.result.status, "active");
+    state = done.state;
+
+    // Own-tenant path: ops creates + submits its own tenant; the
+    // row appears in the own list and the re-read confirms it.
+    const ownDraft = await opsApi.createTenant({
+      slug: `opsten-own-${Date.now().toString(36)}`, kind: "college",
+      displayName: "Ops Own College", locale: "bn" });
+    await opsApi.submitTenantReview(ownDraft.id);
+    loaded = await loadOpsTenants(opsApi, state);
+    state = loaded.state;
+    assert.equal(opsTenantsCounts(state).byStatus.pending_review, 1);
+    done = await performOpsTenantAction(opsApi, state,
+      { tenantId: ownDraft.id, action: "activate" });
+    assert.equal(done.error, null, JSON.stringify(done.error));
+    assert.equal(done.state.notice, "opsTenants.doneNotice");
+    assert.equal(done.state.tenants.find((t) => t.id === ownDraft.id)
+      .status, "active");
+    state = done.state;
+
+    const screen = opsTenantsScreen({ locale: "bn",
+      session: { status: "signedIn", accountId: opsLogin.accountId },
+      opsTenantsState: state });
+    assert.equal(screen.header.toggle.id, "language-toggle");
+    assert.equal(screen.counts.ownTotal, 1);
+    assert.deepEqual(screen.tenants[0].actions.map((a) => a.id),
+      ["suspend"]);
+    assert.equal(screen.lastResult.status, "active");
+    assert.ok(screen.noPlatformListLabel.length > 0);
   } finally {
     await app.close();
   }
