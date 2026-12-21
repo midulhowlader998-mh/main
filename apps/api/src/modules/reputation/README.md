@@ -48,6 +48,27 @@ JS ESM, like the developer module. Parent app wires HTTP/auth and passes
 - **Kill-switch**: `setEnabled(false, {by, reason})` stops all writes and
   credential issuance; score/profile reads keep working so surfaces degrade
   to read-only trust instead of breaking.
+- **Explanation** (`explanation.js`, `presentation.js`, steps 61-65):
+  `getExplanation(subjectId, {viewerId, viewerRole})` gives the subject
+  (or ops/moderator) every ledger row with bn/en labels, weight, decay,
+  repeat divisor, contribution, status (counted / flagged / disputed /
+  rejected / reversed / lifted) and appeal guidance; row contributions
+  sum to the displayed raw score (`totals.matches`). The subject sees a
+  pseudonymous `actorRef`, never actor ids, reference ids or metadata.
+  An empty ledger says 500 is the neutral start, not an earned score.
+- **Defamation/appeal safeguards** (steps 61-65): one dispute per event
+  ever (no suspend/withdraw/reopen cycle), meaningful reasons
+  (10-1000 chars) for disputes/decisions/appeals, appeal within 30 days
+  to a different final adjudicator, negative-burst (brigading) and
+  retaliatory-negative flagging, moderation only of flagged events and
+  only once, bookkeeping entries cannot be forged via `recordEvent`,
+  target-subject/type integrity, server-assigned timestamps
+  (backdating refused; historical import is explicit + system/ops),
+  flat-scalar metadata with PII-shaped keys refused. `actorRole`, when
+  supplied to moderation/dispute-decision/kill-switch calls, is
+  enforced in the service; `routes.js` (reputation-owned, not yet
+  mounted by shared wiring) always supplies it. Migration 0002 adds
+  RLS deny-all, one-dispute-per-event and reason checks in SQL.
 
 ## Honest limits
 

@@ -1,4 +1,6 @@
 import { RbacError, denied, fail } from "./errors.js";
+import { RoleLifecycle } from "./roles/lifecycle.js";
+import { myRoles, resolveLanding } from "./roles/landing.js";
 
 /**
  * Framework-agnostic handler. `actorId` comes from the host session context
@@ -7,16 +9,41 @@ import { RbacError, denied, fail } from "./errors.js";
  *
  *   GET    /rbac/matrix?tenantId=            system matrix (+ tenant customs)
  *   GET    /rbac/me/effective?scope=&tenantId=   caller's own permissions
+ *   GET    /rbac/me/roles                    caller's own roles only
+ *   GET    /rbac/me/landing?tenantId=        caller's own landing only
  *   POST   /rbac/check {permission, tenantId}    caller's own decision only
  *   GET    /rbac/assignments?scope=&tenantId=    needs <scope>.rbac.read
  *   POST   /rbac/assignments                     needs <scope>.rbac.assign
  *   DELETE /rbac/assignments/:id {reason}        needs <scope>.rbac.revoke / self
  *   GET    /rbac/custom-roles?tenantId=          needs tenant.rbac.read
  *   POST   /rbac/custom-roles
- *   PATCH  /rbac/custom-roles/:code?tenantId=
+ *   PATCH  /rbac/custom-roles/:code?tenantId=    {expectedVersion required}
  *   DELETE /rbac/custom-roles/:code?tenantId=
+ *
+ * Steps 26-30: every mutation goes through RoleLifecycle, never straight
+ * to RbacService — otherwise the lifecycle guards (temporary/split
+ * authority cannot mint permanent custom roles, weak editors cannot
+ * shrink/rename/delete powerful roles, display-name impersonation and
+ * duplicates refused, last assign-holder protected, optimistic
+ * concurrency on update) would exist in code but not on the live path.
+ *
+ * Assignment additionally needs host oracles the module cannot supply
+ * itself: `isTenantMember(tenantId, userId)` for tenant roles and
+ * `accountExists(userId)` for platform roles. When the host passes them
+ * here, assignment is lifecycle-guarded and fail-closed. When it does
+ * not, assignment falls back to the service's own delegation rules only
+ * (the host is then responsible for membership/account checks, as the
+ * current server wiring does for custom-role grants) — recorded as a
+ * wiring requirement in docs/security/steps-0026-0030-security.md, not
+ * silently claimed as guarded.
  */
-export function createRbacRoutes(service) {
+export function createRbacRoutes(service, {
+  isTenantMember = null, accountExists = null, onRoleChange = null,
+} = {}) {
+  const lifecycle = new RoleLifecycle({
+    service, isTenantMember, accountExists, onRoleChange,
+  });
+  const assignGuarded = isTenantMember !== null || accountExists !== null;
   return async function handle({ method, path, actorId = null, body = {}, query = {} } = {}) {
     try {
       if (!actorId) fail("UNAUTHENTICATED", "authentication required", { status: 401 });
@@ -32,6 +59,14 @@ export function createRbacRoutes(service) {
         const scope = query.scope ?? "tenant";
         return ok(200, { userId: actorId, scope, tenantId: query.tenantId ?? null,
           permissions: service.effectivePermissions(actorId, { scope, tenantId: query.tenantId ?? null }) });
+      }
+      if (method === "GET" && rest.join("/") === "me/roles") {
+        // Self only: another user's roles would be an authority oracle.
+        return ok(200, { userId: actorId, roles: myRoles(service, actorId) });
+      }
+      if (method === "GET" && rest.join("/") === "me/landing") {
+        return ok(200, { userId: actorId,
+          landing: resolveLanding(service, actorId, { tenantId: query.tenantId ?? null }) });
       }
       if (method === "POST" && rest.join("/") === "check") {
         // Self-check only: checking others would be a permission oracle.
@@ -49,11 +84,14 @@ export function createRbacRoutes(service) {
       }
       if (rest[0] === "assignments" && rest.length === 1 && method === "POST") {
         const { userId, roleCode, tenantId, expiresAt, canDelegate, reason } = body;
-        return ok(201, await service.assignRole(actorId,
-          { userId, roleCode, tenantId: tenantId ?? null, expiresAt, canDelegate, reason }));
+        const input = { userId, roleCode, tenantId: tenantId ?? null, expiresAt, canDelegate, reason };
+        return ok(201, assignGuarded
+          ? await lifecycle.assignRole(actorId, input)
+          : await service.assignRole(actorId, input));
       }
       if (rest[0] === "assignments" && rest.length === 2 && method === "DELETE") {
-        return ok(200, await service.revokeRole(actorId, rest[1], { reason: body.reason ?? query.reason }));
+        return ok(200, await lifecycle.revokeRole(actorId, rest[1],
+          { reason: body.reason ?? query.reason }));
       }
       if (rest[0] === "custom-roles" && rest.length === 1 && method === "GET") {
         service.assertCan(actorId, "tenant.rbac.read", { tenantId: query.tenantId ?? null });
@@ -61,16 +99,18 @@ export function createRbacRoutes(service) {
       }
       if (rest[0] === "custom-roles" && rest.length === 1 && method === "POST") {
         const { tenantId, code, name, permissions } = body;
-        return ok(201, await service.createCustomRole(actorId, { tenantId, code, name, permissions }));
+        return ok(201, await lifecycle.createCustomRole(actorId,
+          { tenantId, code, name, permissions }));
       }
       if (rest[0] === "custom-roles" && rest.length === 2 && method === "PATCH") {
-        return ok(200, await service.updateCustomRole(actorId, {
+        return ok(200, await lifecycle.updateCustomRole(actorId, {
           tenantId: query.tenantId ?? body.tenantId, code: rest[1],
           name: body.name ?? null, permissions: body.permissions ?? null,
+          expectedVersion: body.expectedVersion,
         }));
       }
       if (rest[0] === "custom-roles" && rest.length === 2 && method === "DELETE") {
-        return ok(200, await service.deleteCustomRole(actorId,
+        return ok(200, await lifecycle.deleteCustomRole(actorId,
           { tenantId: query.tenantId ?? body.tenantId, code: rest[1] }));
       }
       if (rest[0] === "bootstrap" || rest[0] === "kill-switch") {

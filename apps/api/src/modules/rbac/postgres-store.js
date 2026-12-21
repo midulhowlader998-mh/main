@@ -29,11 +29,24 @@ import { DEFAULT_AUDIT_LOG_MAX_ENTRIES } from "./service.js";
  * ({ type, at, actorId?, userId?, tenantId?, roleCode?, assignmentId?,
  * detail? }) with absent fields absent, not null.
  *
- * Isolation: rbac_* tables have no RLS in 0001 (platform rows have
- * tenant_id NULL and hydrate is cross-tenant by definition), so every
- * tenant-scoped statement filters tenant_id explicitly and this adapter
- * must only run on the service connection, never a user-facing one.
- * Scope separation is additionally enforced by the 0001 triggers.
+ * Isolation: 0003 puts FORCE RLS on assignments/audit (direct
+ * tenant policy) and roles/permissions (system rows readable,
+ * own-tenant custom rows writable). Wave 29 split the store on
+ * exactly that boundary (the surface createTenantModuleAdapter
+ * routes on): tenant assignment insert/revoke, custom-role
+ * upsert/delete and tenant audit appends run through
+ * db.withTenant(tenantId); platform assignments/audit
+ * (tenant_id NULL), kill-switch audit events and the whole-store
+ * hydrate/list/count reads run on the plain connection, which
+ * must be the BYPASSRLS service role when roles are on -- the
+ * platform permission checker must never run under a tenant
+ * context. Wiring does NOT route rbac to main_app yet (first
+ * step: split proven by statement shape + pg-proof denial rows;
+ * the routing flip is a later counted step), so today
+ * withTenant runs under main_service + app.tenant_id. Every
+ * tenant-scoped statement also filters tenant_id explicitly,
+ * and scope separation is additionally enforced by the 0001
+ * triggers.
  */
 
 const ASSIGNMENT_COLS =
@@ -105,9 +118,29 @@ export class PostgresRbacStore {
   constructor(db) {
     if (!db || typeof db.query !== "function" || typeof db.transaction !== "function") {
       throw new TypeError(
-        "PostgresRbacStore needs a packages/db adapter ({ query, transaction })");
+        "PostgresRbacStore needs a packages/db adapter ({ query, transaction, withTenant })");
     }
     this.db = db;
+  }
+
+  /**
+   * Tenant write: db.withTenant(tenantId) inside one transaction
+   * when the record carries a tenant; plain transaction for
+   * platform rows (tenant_id NULL).
+   */
+  async #scopedTx(tenantId, fn) {
+    if (tenantId && typeof this.db.withTenant === "function") {
+      return this.db.withTenant(tenantId, fn);
+    }
+    return this.db.transaction(fn);
+  }
+
+  /** Single-statement variant of #scopedTx. */
+  async #scoped(tenantId, fn) {
+    if (tenantId && typeof this.db.withTenant === "function") {
+      return this.db.withTenant(tenantId, fn);
+    }
+    return fn(this.db);
   }
 
   // ---------- assignments ----------
@@ -124,7 +157,7 @@ export class PostgresRbacStore {
    */
   async insertAssignment(assignment) {
     try {
-      return await this.db.transaction(async (tx) => {
+      return await this.#scopedTx(assignment.tenantId ?? null, async (tx) => {
         const role = await tx.query(
           "SELECT id, scope, tenant_id, is_system FROM rbac_roles WHERE code = $1 " +
             "AND (is_system OR tenant_id = $2) ORDER BY is_system DESC LIMIT 1",
@@ -174,12 +207,25 @@ export class PostgresRbacStore {
     }
   }
 
-  /** Conditional revoke: true only for the caller that actually revoked. */
-  async revokeAssignment(assignmentId, revokedAtMs, reason) {
-    const { rows } = await this.db.query(
+  /**
+   * Conditional revoke: true only for the caller that actually
+   * revoked. { tenantId } is the assignment's tenant (the
+   * write-through passes the record's, null for platform): a
+   * tenant revoke runs through db.withTenant and filters
+   * tenant_id, so a foreign assignment id touches 0 rows;
+   * omitted keeps the legacy plain-connection shape.
+   */
+  async revokeAssignment(assignmentId, revokedAtMs, reason,
+      { tenantId } = {}) {
+    const scoped = tenantId !== undefined;
+    const { rows } = await this.#scoped(tenantId ?? null, (q) => q.query(
       "UPDATE rbac_role_assignments SET revoked_at = $2, revoke_reason = $3 " +
-        "WHERE id = $1 AND revoked_at IS NULL RETURNING id",
-      [assignmentId, isoOf(revokedAtMs), reason]);
+        "WHERE id = $1 AND revoked_at IS NULL" +
+        (scoped ? " AND tenant_id IS NOT DISTINCT FROM $4" : "") +
+        " RETURNING id",
+      scoped
+        ? [assignmentId, isoOf(revokedAtMs), reason, tenantId]
+        : [assignmentId, isoOf(revokedAtMs), reason]));
     return rows.length > 0;
   }
 
@@ -214,7 +260,7 @@ export class PostgresRbacStore {
    * the scope trigger still refuses platform.* codes in a tenant role.
    */
   async upsertCustomRole(role) {
-    return this.db.transaction(async (tx) => {
+    return this.#scopedTx(role.tenantId, async (tx) => {
       const id = customRoleRowId(role.tenantId, role.code);
       const upserted = await tx.query(
         "INSERT INTO rbac_roles (id, code, scope, tenant_id, name, is_system, " +
@@ -244,10 +290,10 @@ export class PostgresRbacStore {
    * Returns false when no such role exists in that tenant.
    */
   async deleteCustomRole(tenantId, code) {
-    const { rows } = await this.db.query(
+    const { rows } = await this.#scoped(tenantId, (q) => q.query(
       "DELETE FROM rbac_roles WHERE tenant_id = $1 AND code = $2 AND NOT is_system " +
         "RETURNING id",
-      [tenantId, code]);
+      [tenantId, code]));
     return rows.length > 0;
   }
 
@@ -267,13 +313,13 @@ export class PostgresRbacStore {
   // ---------- audit (append-only table) ----------
 
   async appendAudit(event) {
-    await this.db.query(
+    await this.#scoped(event.tenantId ?? null, (q) => q.query(
       "INSERT INTO rbac_audit_log (type, actor_id, user_id, tenant_id, role_code, " +
         "assignment_id, detail, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8)",
       [event.type, event.actorId ?? null, event.userId ?? null,
         event.tenantId ?? null, event.roleCode ?? null,
         event.assignmentId ?? null, JSON.stringify(event.detail ?? {}),
-        event.at ?? new Date().toISOString()]);
+        event.at ?? new Date().toISOString()]));
   }
 
   async listAudit({ tenantId = undefined, limit = 1000, latest = false } = {}) {

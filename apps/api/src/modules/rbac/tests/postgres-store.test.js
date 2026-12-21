@@ -13,7 +13,8 @@ function fakeStore(script) {
   const queue = [...script];
   async function query(text, params = []) {
     calls.push({ sql: text, params });
-    if (["BEGIN", "COMMIT", "ROLLBACK"].includes(text.trim())) {
+    if (["BEGIN", "COMMIT", "ROLLBACK"].includes(text.trim()) ||
+        text.includes("set_config('app.tenant_id'")) {
       return { rows: [], rowCount: 0 };
     }
     const entry = queue.shift();
@@ -204,4 +205,63 @@ test("migration 0002 lets deleted custom roles leave assignment history", () => 
   assert.match(up, /ALTER COLUMN role_id DROP NOT NULL/);
   assert.match(up, /ON DELETE SET NULL/);
   assert.match(down, /ALTER COLUMN role_id SET NOT NULL/);
+});
+
+test("Wave 29 split: tenant writes carry tenant context, platform writes do not", async () => {
+  const rowId = customRoleRowId("ten_1", "teacher");
+  const { store, calls } = fakeStore([
+    { match: "FROM rbac_roles WHERE code",
+      rows: [{ id: "role_tenant_admin", scope: "tenant",
+        tenant_id: null, is_system: true }] },
+    { match: "revoke_reason = 'expired'" },
+    { match: "INSERT INTO rbac_role_assignments", rows: [assignmentRow] },
+    { match: "UPDATE rbac_role_assignments SET revoked_at",
+      rows: [{ id: "asg_1" }] },
+    { match: "INSERT INTO rbac_roles",
+      rows: [{ id: rowId, code: "teacher", tenant_id: "ten_1",
+        name: "Teacher", version: 2, created_by: "acc_owner",
+        created_at: customRole.createdAt,
+        updated_at: customRole.updatedAt }] },
+    { match: "DELETE FROM rbac_role_permissions" },
+    { match: "INSERT INTO rbac_role_permissions" },
+    { match: "DELETE FROM rbac_roles WHERE tenant_id", rows: [{ id: rowId }] },
+    { match: "INSERT INTO rbac_audit_log" },
+    { match: "FROM rbac_roles WHERE code",
+      rows: [{ id: "role_platform_ops", scope: "platform",
+        tenant_id: null, is_system: true }] },
+    { match: "revoke_reason = 'expired'" },
+    { match: "INSERT INTO rbac_role_assignments",
+      rows: [{ ...assignmentRow, id: "asg_platform",
+        role_code: "platform_ops", scope: "platform",
+        tenant_id: null }] },
+    { match: "INSERT INTO rbac_audit_log" },
+  ]);
+  await store.insertAssignment(assignment);
+  assert.equal(await store.revokeAssignment("asg_1", NOW_MS, "left",
+    { tenantId: "ten_1" }), true);
+  const revoke = calls.find((c) =>
+    c.sql.includes("UPDATE rbac_role_assignments SET revoked_at"));
+  assert.match(revoke.sql, /tenant_id IS NOT DISTINCT FROM \$4/);
+  assert.equal(revoke.params[3], "ten_1");
+  await store.upsertCustomRole(customRole);
+  assert.equal(await store.deleteCustomRole("ten_1", "teacher"), true);
+  await store.appendAudit({ type: "role_assigned",
+    at: "2026-12-20T00:00:00.000Z", actorId: "acc_owner",
+    userId: "acc_1", tenantId: "ten_1", roleCode: "tenant_admin",
+    assignmentId: "asg_1", detail: {} });
+  const contexts = () => calls
+    .filter((c) => c.sql.includes("set_config('app.tenant_id'"))
+    .map((c) => c.params[0]);
+  assert.deepEqual(contexts(),
+    ["ten_1", "ten_1", "ten_1", "ten_1", "ten_1"],
+    "assignment/revoke/custom-role/delete/audit each withTenant(ten_1)");
+  // Platform assignment + platform audit: plain connection, no
+  // tenant context invented.
+  await store.insertAssignment({ ...assignment, id: "asg_platform",
+    roleCode: "platform_ops", scope: "platform", tenantId: null });
+  await store.appendAudit({ type: "kill_switch_changed",
+    at: "2026-12-20T00:00:00.000Z", actorId: "root",
+    tenantId: null, detail: { flag: "roleAssignment", value: false } });
+  assert.equal(contexts().length, 5,
+    "platform writes stayed on the plain connection");
 });

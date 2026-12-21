@@ -28,7 +28,23 @@ export const weightOf = (e) =>
   e.type === "review" ? (RATING_WEIGHT[e.rating] ?? 0) : (EVENT_TYPES[e.type]?.weight ?? 0);
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-const PII_KEYS = /^(email|phone|name|address|nid|passport|password|token|ip)$/i;
+// Substring match: phoneNumber / contactEmail / user_nid are PII too.
+const PII_KEYS = /(email|phone|mobile|name|address|nid|passport|password|secret|token|ipaddress|birth)/i;
+const META_KEY = /^[a-z][a-zA-Z0-9_]{0,31}$/;
+const UNSAFE_TEXT = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/;
+
+/**
+ * A reason that will be read by the subject and a moderator must say
+ * something: trimmed, 10-1000 chars, no control/BiDi spoofing chars.
+ * Returns the cleaned reason or throws with `code`.
+ */
+export function cleanReason(reason, { code = "INVALID_STATE", field = "reason" } = {}) {
+  if (typeof reason !== "string" || UNSAFE_TEXT.test(reason) ||
+      reason.trim().length < 10 || reason.trim().length > 1000)
+    fail(code, `${field} reason must be 10-1000 characters of plain text`);
+  return reason.trim();
+}
+export const isUnsafeText = (v) => typeof v === "string" && UNSAFE_TEXT.test(v);
 
 export function validateEventInput(input, { now = Date.now() } = {}) {
   if (!input || typeof input !== "object") fail("INVALID_EVENT", "event must be an object");
@@ -45,20 +61,34 @@ export function validateEventInput(input, { now = Date.now() } = {}) {
     fail("INVALID_EVENT", "rating is only allowed on reviews");
   // Peer events must point at a real interaction (order, course, post...).
   // Without a reference there is nothing to audit and nothing to dedupe on.
-  if (def.needsReference && (typeof referenceId !== "string" || !referenceId))
+  if (def.needsReference && (typeof referenceId !== "string" || !ID.test(referenceId)))
     fail("INVALID_EVENT", `${type} requires a referenceId (the underlying interaction)`);
-  if (def.targets && (typeof targetEventId !== "string" || !targetEventId))
+  if (def.targets && (typeof targetEventId !== "string" || !ID.test(targetEventId)))
     fail("INVALID_EVENT", `${type} requires targetEventId`);
-  if (typeof idempotencyKey !== "string" || idempotencyKey.length < 8 || idempotencyKey.length > 200)
+  if (typeof idempotencyKey !== "string" ||
+      !/^[A-Za-z0-9][A-Za-z0-9._:-]{7,199}$/.test(idempotencyKey))
     fail("INVALID_EVENT", "idempotencyKey (8-200 chars) is required");
   const ts = createdAt === undefined ? now : Date.parse(createdAt);
   if (!Number.isFinite(ts)) fail("INVALID_EVENT", "createdAt must be an ISO timestamp");
   if (ts > now + 5 * 60_000) fail("INVALID_EVENT", "createdAt is in the future");
   if (metadata !== undefined) {
+    // Flat scalars only, few keys, short text: the ledger is permanent
+    // and append-only, so it must not become a store for defamatory
+    // free text or nested PII that can never be edited out.
     if (!metadata || typeof metadata !== "object" || Array.isArray(metadata))
       fail("INVALID_EVENT", "metadata must be a plain object");
-    for (const k of Object.keys(metadata))
+    const keys = Object.keys(metadata);
+    if (keys.length > 8) fail("INVALID_EVENT", "metadata allows at most 8 keys");
+    for (const k of keys) {
+      if (!META_KEY.test(k)) fail("INVALID_EVENT", `bad metadata key: ${k}`);
       if (PII_KEYS.test(k)) fail("INVALID_EVENT", `metadata must not contain PII key: ${k}`);
+      const v = metadata[k];
+      if (typeof v === "string") {
+        if (v.length > 200 || UNSAFE_TEXT.test(v))
+          fail("INVALID_EVENT", `metadata.${k} must be plain text up to 200 chars`);
+      } else if (typeof v !== "number" && typeof v !== "boolean")
+        fail("INVALID_EVENT", `metadata.${k} must be a string, number or boolean`);
+    }
     if (JSON.stringify(metadata).length > 1024) fail("INVALID_EVENT", "metadata too large (max 1KB)");
   }
   return Object.freeze({ subjectId, actorId, type, context,

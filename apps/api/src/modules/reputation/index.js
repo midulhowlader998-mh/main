@@ -8,3 +8,6 @@ export * from "./disputes.js";
 export * from "./privacy.js";
 export * from "./service.js";
 export * from "./postgres-store.js";
+export * from "./explanation.js";
+export * from "./presentation.js";
+export * from "./routes.js";

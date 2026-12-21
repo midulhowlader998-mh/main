@@ -24,12 +24,12 @@ function seeded(over = {}) {
 }
 const code = (fn) => { try { fn(); } catch (e) { return e.code; } return null; };
 
-test("catalog/matrix invariants: 71 permissions, 9 roles, scope-pure, counted", () => {
-  assert.equal(PERMISSIONS.length, 71);
-  assert.equal(PLATFORM_PERMISSIONS.length, 25);
+test("catalog/matrix invariants: 73 permissions, 9 roles, scope-pure, counted", () => {
+  assert.equal(PERMISSIONS.length, 73);
+  assert.equal(PLATFORM_PERMISSIONS.length, 27);
   assert.equal(TENANT_PERMISSIONS.length, 46);
   assert.equal(ROLE_DEFINITIONS.length, 9);
-  assert.equal(ROLE_DEFINITIONS.reduce((n, r) => n + r.permissions.length, 0), 198);
+  assert.equal(ROLE_DEFINITIONS.reduce((n, r) => n + r.permissions.length, 0), 201);
   for (const r of ROLE_DEFINITIONS) {
     assert.ok(r.permissions.every((c) => c.startsWith(`${r.scope}.`)), r.code);
     assert.equal(new Set(r.permissions).size, r.permissions.length, r.code);
@@ -70,7 +70,9 @@ test("catalog/matrix invariants: 71 permissions, 9 roles, scope-pure, counted", 
   for (const c of ["platform.wallet.operate", "platform.wallet.points",
     "platform.payment.operate", "platform.billing.refund",
     // Wave 26: terms publishing is super-admin only, never delegatable.
-    "platform.terms.manage"]) {
+    "platform.terms.manage",
+    // Steps 101-105: plan catalog management is super-admin only.
+    "platform.billing.plan.manage"]) {
     assert.ok(!byCode.tenant_owner.includes(c), `${c} must stay out of tenant scope`);
     assert.ok(byCode.platform_super_admin.includes(c), c);
     assert.ok(!byCode.platform_ops.includes(c), `${c} is super-admin only in the matrix`);
@@ -106,9 +108,10 @@ test("catalog/matrix invariants: 71 permissions, 9 roles, scope-pure, counted", 
 });
 
 test("migration seed equals the code matrix exactly (no drift)", () => {
-  // 0001 seed + later grant migrations (0004 terms.manage); 0001
-  // itself is never edited after apply (checksum drift).
-  const sql = ["0001_rbac.sql", "0004_rbac_terms_permission.sql"]
+  // 0001 seed + later grant migrations (0004 terms.manage, 0007
+  // reserved_names.manage, 0008 billing.plan.manage); 0001 itself
+  // is never edited after apply (checksum drift).
+  const sql = ["0001_rbac.sql", "0004_rbac_terms_permission.sql", "0007_rbac_reserved_names_permission.sql", "0008_rbac_billing_plan_permission.sql"]
     .map((f) => readFileSync(
       new URL(`../migrations/${f}`, import.meta.url), "utf8"))
     .join("\n");
@@ -117,7 +120,7 @@ test("migration seed equals the code matrix exactly (no drift)", () => {
   const codePairs = ROLE_DEFINITIONS
     .flatMap((r) => r.permissions.map((c) => `${r.code}|${c}`)).sort();
   assert.deepEqual(seededPairs, codePairs);
-  assert.equal(seededPairs.length, 198);
+  assert.equal(seededPairs.length, 201);
 });
 
 test("deny-by-default: no assignment, unknown permission, missing tenant", () => {
