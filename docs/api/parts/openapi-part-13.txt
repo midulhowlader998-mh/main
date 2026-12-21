@@ -1,3 +1,603 @@
+                              "authorId": {
+                                "type": "string"
+                              },
+                              "note": {
+                                "type": "string"
+                              },
+                              "at": {
+                                "type": "string",
+                                "format": "date-time"
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "history": {
+                          "type": "array",
+                          "minItems": 1,
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "status",
+                              "at",
+                              "by"
+                            ],
+                            "properties": {
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "submitted",
+                                  "screening",
+                                  "shortlisted",
+                                  "interview",
+                                  "offer",
+                                  "hired",
+                                  "rejected",
+                                  "withdrawn"
+                                ]
+                              },
+                              "at": {
+                                "type": "string",
+                                "format": "date-time"
+                              },
+                              "by": {
+                                "type": "string"
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400 VALIDATION — unknown/withdrawn target or missing rejectionReason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "403 FORBIDDEN — only the employer's owner/admin/recruiter can move applications.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404 NOT_FOUND — unknown application id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409 INVALID_STATE — the pipeline does not allow this move from the current status (terminal states never move).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "422 LIMIT_EXCEEDED — hiring beyond the job's openings.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "description": "503 MODULE_DISABLED — applications kill switch is off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/jobs/applications/{id}/withdraw": {
+      "post": {
+        "operationId": "jobs_post_api_v1_jobs_applications_by_id_withdraw",
+        "summary": "Withdraw own application",
+        "description": "Any verified session.",
+        "tags": [
+          "jobs"
+        ],
+        "x-module": "jobs",
+        "x-permission": "authenticated",
+        "x-schema-status": "documented",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "No body fields are read; an empty JSON object (or empty body) is the whole request and unknown fields are ignored.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The withdrawn application in the applicant view. A withdrawn applicant may apply again; rejected/hired may not.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "jobId",
+                        "employerId",
+                        "applicantId",
+                        "coverLetter",
+                        "resumeRef",
+                        "resumeUrl",
+                        "portfolioUrl",
+                        "answers",
+                        "expectedSalaryMinor",
+                        "expectedSalaryCurrency",
+                        "status",
+                        "rejectionReason",
+                        "rejectionNote",
+                        "createdAt",
+                        "updatedAt",
+                        "history"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "jobId": {
+                          "type": "string"
+                        },
+                        "employerId": {
+                          "type": "string"
+                        },
+                        "applicantId": {
+                          "type": "string"
+                        },
+                        "coverLetter": {
+                          "type": "string"
+                        },
+                        "resumeRef": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "resumeUrl": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "portfolioUrl": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "answers": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "expectedSalaryMinor": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        "expectedSalaryCurrency": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "pattern": "^[A-Z]{3}$"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "submitted",
+                            "screening",
+                            "shortlisted",
+                            "interview",
+                            "offer",
+                            "hired",
+                            "rejected",
+                            "withdrawn"
+                          ]
+                        },
+                        "rejectionReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "enum": [
+                            "not_qualified",
+                            "experience_mismatch",
+                            "skills_mismatch",
+                            "salary_expectation",
+                            "position_filled",
+                            "no_response",
+                            "other",
+                            null
+                          ]
+                        },
+                        "rejectionNote": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "history": {
+                          "type": "array",
+                          "minItems": 1,
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "status",
+                              "at"
+                            ],
+                            "properties": {
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "submitted",
+                                  "screening",
+                                  "shortlisted",
+                                  "interview",
+                                  "offer",
+                                  "hired",
+                                  "rejected",
+                                  "withdrawn"
+                                ]
+                              },
+                              "at": {
+                                "type": "string",
+                                "format": "date-time"
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "description": "Applicant view: who moved it (by) and internalNotes are stripped, never sent."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "403 FORBIDDEN — only the applicant can withdraw.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404 NOT_FOUND — unknown application id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409 INVALID_STATE — hired/rejected/withdrawn applications cannot be withdrawn.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "description": "503 MODULE_DISABLED — module kill switch is off (withdrawal is a safety exit, never sub-flag gated).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/jobs/board": {
+      "get": {
+        "operationId": "jobs_get_api_v1_jobs_board",
+        "summary": "Public remote-job board (published, verified employers)",
+        "description": "Public: no session required.",
+        "tags": [
+          "jobs"
+        ],
+        "x-module": "jobs",
+        "x-permission": "public",
+        "x-schema-status": "documented",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Published, in-deadline jobs of currently verified employers, newest first. No application counts or contact data on the board; empty is empty, never seeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "total",
+                        "jobs"
+                      ],
+                      "properties": {
+                        "total": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "jobs": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "id",
+                              "employerId",
+                              "createdBy",
+                              "title",
+                              "description",
+                              "category",
+                              "employmentType",
+                              "experienceLevel",
+                              "workMode",
+                              "skills",
+                              "languages",
+                              "eligibleCountries",
+                              "timezoneOverlapHours",
+                              "salaryMinMinor",
+                              "salaryMaxMinor",
+                              "salaryCurrency",
+                              "salaryPeriod",
+                              "openings",
+                              "screeningQuestions",
+                              "applicationDeadline",
+                              "status",
+                              "publishedAt",
+                              "closedReason",
+                              "createdAt",
+                              "updatedAt",
+                              "employer"
+                            ],
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "employerId": {
+                                "type": "string"
+                              },
+                              "createdBy": {
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "description": {
+                                "type": "string"
+                              },
+                              "category": {
+                                "type": "string",
+                                "enum": [
+                                  "software-development",
+                                  "web-development",
+                                  "mobile-app-development",
+                                  "devops-and-cloud",
+                                  "qa-and-testing",
+                                  "data-and-ai",
+                                  "cybersecurity-remote",
+                                  "product-management",
+                                  "ui-ux-design",
+                                  "graphic-design",
+                                  "video-and-animation",
+                                  "writing-and-translation",
+                                  "copywriting",
+                                  "digital-marketing",
+                                  "seo-and-content-strategy",
+                                  "social-media-management",
+                                  "customer-support-remote",
+                                  "sales-remote",
+                                  "operations-remote",
+                                  "virtual-assistance",
+                                  "accounting-and-finance-remote",
+                                  "human-resources-remote",
+                                  "online-tutoring",
+                                  "course-creation",
+                                  "ecommerce-remote",
+                                  "legal-documents-remote"
+                                ]
+                              },
+                              "employmentType": {
+                                "type": "string",
+                                "enum": [
+                                  "full-time",
+                                  "part-time",
+                                  "contract",
+                                  "internship",
+                                  "temporary"
+                                ]
+                              },
+                              "experienceLevel": {
+                                "type": "string",
+                                "enum": [
+                                  "entry",
+                                  "junior",
+                                  "mid",
+                                  "senior",
+                                  "lead",
+                                  "executive"
+                                ]
+                              },
+                              "workMode": {
+                                "type": "string",
+                                "const": "remote"
+                              },
+                              "skills": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                },
+                                "minItems": 1,
+                                "maxItems": 15
+                              },
+                              "languages": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                },
+                                "maxItems": 10
+                              },
+                              "eligibleCountries": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "pattern": "^[A-Z]{2}$"
+                                },
+                                "maxItems": 50,
+                                "description": "Empty means worldwide."
+                              },
+                              "timezoneOverlapHours": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ],
+                                "minimum": 0,
+                                "maximum": 24
+                              },
+                              "salaryMinMinor": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ],
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              },
+                              "salaryMaxMinor": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ],
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              },
                               "salaryCurrency": {
                                 "type": [
                                   "string",
@@ -8880,605 +9480,3 @@
                             "reviews",
                             "drills",
                             "contentImport"
-                          ],
-                          "properties": {
-                            "module": {
-                              "type": "boolean"
-                            },
-                            "reviews": {
-                              "type": "boolean"
-                            },
-                            "drills": {
-                              "type": "boolean"
-                            },
-                            "contentImport": {
-                              "type": "boolean"
-                            }
-                          },
-                          "additionalProperties": false
-                        },
-                        "history": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "required": [
-                              "flag",
-                              "value",
-                              "by",
-                              "reason",
-                              "at"
-                            ],
-                            "properties": {
-                              "flag": {
-                                "type": "string",
-                                "enum": [
-                                  "module",
-                                  "reviews",
-                                  "drills",
-                                  "contentImport"
-                                ]
-                              },
-                              "value": {
-                                "type": "boolean"
-                              },
-                              "by": {
-                                "type": "string",
-                                "description": "Session account that made the change."
-                              },
-                              "reason": {
-                                "description": "Reason as sent (any truthy JSON value is stored verbatim); null when enabling without one."
-                              },
-                              "at": {
-                                "type": "string",
-                                "format": "date-time"
-                              }
-                            },
-                            "additionalProperties": false
-                          }
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      },
-      "post": {
-        "operationId": "language_post_api_v1_language_kill_switch",
-        "summary": "Toggle a language kill-switch flag (ops)",
-        "description": "Verified session plus the RBAC grant `platform.kill_switch.toggle` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "language"
-        ],
-        "x-module": "language",
-        "x-permission": "platform.kill_switch.toggle",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "flag",
-                  "value"
-                ],
-                "properties": {
-                  "flag": {
-                    "type": "string",
-                    "enum": [
-                      "module",
-                      "reviews",
-                      "drills",
-                      "contentImport"
-                    ]
-                  },
-                  "value": {
-                    "type": "boolean",
-                    "description": "Must be a JSON boolean; anything else is 400 INVALID_FIELD. (This wiring reads `value`, not `enabled`.)"
-                  },
-                  "reason": {
-                    "description": "Required (truthy) when disabling — absent/null/empty is 400 REASON_REQUIRED; stored as sent."
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "The recorded change.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "flag",
-                        "value",
-                        "by",
-                        "reason",
-                        "at"
-                      ],
-                      "properties": {
-                        "flag": {
-                          "type": "string",
-                          "enum": [
-                            "module",
-                            "reviews",
-                            "drills",
-                            "contentImport"
-                          ]
-                        },
-                        "value": {
-                          "type": "boolean"
-                        },
-                        "by": {
-                          "type": "string",
-                          "description": "The session account; never body-supplied."
-                        },
-                        "reason": {
-                          "description": "Reason as sent; null when absent."
-                        },
-                        "at": {
-                          "type": "string",
-                          "format": "date-time"
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "400 INVALID_FIELD (value not boolean) / UNKNOWN_FLAG / REASON_REQUIRED (disabling without a reason).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      }
-    },
-    "/api/v1/language/packs/import": {
-      "post": {
-        "operationId": "language_post_api_v1_language_packs_import",
-        "summary": "Import a content pack atomically (content admin)",
-        "description": "Verified session plus the RBAC grant `tenant.resource.publish` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "language"
-        ],
-        "x-module": "language",
-        "x-permission": "tenant.resource.publish",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "description": "Every entry is validated before anything is inserted; duplicates (language + normalised term/pattern + CEFR) are skipped and counted.",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "languageCode",
-                  "source"
-                ],
-                "properties": {
-                  "languageCode": {
-                    "type": "string",
-                    "pattern": "^[a-z]{2,3}(-[A-Za-z]{2,4}){0,2}$",
-                    "description": "Pack language; pinned onto every entry (entry languageCode is overwritten)."
-                  },
-                  "source": {
-                    "type": "string",
-                    "maxLength": 500,
-                    "description": "Mandatory pack provenance; entries may override with their own source."
-                  },
-                  "publish": {
-                    "description": "Only the JSON boolean true publishes; anything else imports as draft."
-                  },
-                  "vocab": {
-                    "type": [
-                      "array",
-                      "null"
-                    ],
-                    "items": {
-                      "type": "object",
-                      "required": [
-                        "term",
-                        "meaningBn",
-                        "cefr"
-                      ],
-                      "properties": {
-                        "term": {
-                          "type": "string",
-                          "maxLength": 200,
-                          "description": "Trimmed, 1-200 chars."
-                        },
-                        "meaningBn": {
-                          "type": "string",
-                          "maxLength": 500,
-                          "description": "Trimmed, 1-500 chars."
-                        },
-                        "example": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "maxLength": 500,
-                          "description": "Optional; absent/null/empty string becomes null."
-                        },
-                        "exampleBn": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "maxLength": 500,
-                          "description": "Optional; absent/null/empty string becomes null."
-                        },
-                        "cefr": {
-                          "type": "string",
-                          "enum": [
-                            "A1",
-                            "A2",
-                            "B1",
-                            "B2",
-                            "C1",
-                            "C2"
-                          ]
-                        },
-                        "skill": {
-                          "type": "string",
-                          "enum": [
-                            "vocabulary",
-                            "grammar",
-                            "phrase"
-                          ],
-                          "description": "Default \"vocabulary\" when absent or null."
-                        },
-                        "source": {
-                          "type": "string",
-                          "maxLength": 500,
-                          "description": "Mandatory provenance (pack imports may supply it at pack level)."
-                        },
-                        "languageCode": {
-                          "type": "string",
-                          "pattern": "^[a-z]{2,3}(-[A-Za-z]{2,4}){0,2}$",
-                          "description": "Ignored; the pack language wins."
-                        }
-                      }
-                    },
-                    "description": "Absent/null means []."
-                  },
-                  "frames": {
-                    "type": [
-                      "array",
-                      "null"
-                    ],
-                    "items": {
-                      "type": "object",
-                      "required": [
-                        "pattern",
-                        "slots",
-                        "cefr"
-                      ],
-                      "properties": {
-                        "pattern": {
-                          "type": "string",
-                          "maxLength": 300,
-                          "description": "Trimmed, 1-300 chars, at least one {slot}."
-                        },
-                        "glossBn": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "maxLength": 300,
-                          "description": "Optional; absent/null/empty becomes null."
-                        },
-                        "slots": {
-                          "type": "object",
-                          "additionalProperties": {
-                            "type": "object",
-                            "required": [
-                              "promptBn",
-                              "options"
-                            ],
-                            "properties": {
-                              "promptBn": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "maxLength": 200
-                              },
-                              "options": {
-                                "type": "array",
-                                "items": {
-                                  "type": "object",
-                                  "required": [
-                                    "value",
-                                    "glossBn"
-                                  ],
-                                  "properties": {
-                                    "value": {
-                                      "type": "string",
-                                      "maxLength": 120
-                                    },
-                                    "glossBn": {
-                                      "type": [
-                                        "string",
-                                        "null"
-                                      ],
-                                      "maxLength": 200
-                                    }
-                                  },
-                                  "additionalProperties": false
-                                },
-                                "minItems": 2,
-                                "description": "At least 2 unique (normalised) fillers."
-                              }
-                            },
-                            "additionalProperties": false
-                          },
-                          "description": "Every pattern slot declared with >= 2 unique options; no unused declarations."
-                        },
-                        "transforms": {
-                          "type": [
-                            "array",
-                            "null"
-                          ],
-                          "items": {
-                            "type": "object",
-                            "required": [
-                              "kind",
-                              "pattern"
-                            ],
-                            "properties": {
-                              "kind": {
-                                "type": "string",
-                                "enum": [
-                                  "question",
-                                  "negative",
-                                  "past",
-                                  "future",
-                                  "plural",
-                                  "polite",
-                                  "other"
-                                ]
-                              },
-                              "pattern": {
-                                "type": "string",
-                                "maxLength": 300
-                              },
-                              "instructionBn": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "maxLength": 300
-                              },
-                              "instructionEn": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "maxLength": 300
-                              }
-                            },
-                            "additionalProperties": false
-                          },
-                          "description": "Absent/null means []; kinds unique, patterns use only declared slots."
-                        },
-                        "alternatives": {
-                          "type": [
-                            "array",
-                            "null"
-                          ],
-                          "items": {
-                            "type": "string",
-                            "maxLength": 300
-                          },
-                          "description": "Absent/null means []; accepted alternative sentences or slot patterns."
-                        },
-                        "cefr": {
-                          "type": "string",
-                          "enum": [
-                            "A1",
-                            "A2",
-                            "B1",
-                            "B2",
-                            "C1",
-                            "C2"
-                          ]
-                        },
-                        "source": {
-                          "type": "string",
-                          "maxLength": 500,
-                          "description": "Mandatory provenance (pack imports may supply it at pack level)."
-                        },
-                        "languageCode": {
-                          "type": "string",
-                          "pattern": "^[a-z]{2,3}(-[A-Za-z]{2,4}){0,2}$",
-                          "description": "Ignored; the pack language wins."
-                        }
-                      }
-                    },
-                    "description": "Absent/null means []. Combined vocab+frames must be 1-5000 entries."
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Import counts.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "vocabCreated",
-                        "vocabSkipped",
-                        "framesCreated",
-                        "framesSkipped",
-                        "status"
-                      ],
-                      "properties": {
-                        "vocabCreated": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "vocabSkipped": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "framesCreated": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "framesSkipped": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "status": {
-                          "type": "string",
-                          "enum": [
-                            "draft",
-                            "published"
-                          ]
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "400 VALIDATION — empty/oversized pack, or any entry invalid (whole pack rejected, nothing inserted).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "description": "403 ADMIN_REQUIRED — content writes need owner/admin/manager membership; a member/viewer is a learner here.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "503": {
-            "description": "503 MODULE_DISABLED — language contentImport (or module) kill-switch off; reads stay available.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/language/progress": {
-      "get": {

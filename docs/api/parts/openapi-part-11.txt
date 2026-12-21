@@ -1,3 +1,559 @@
+                        },
+                        "delivery": {
+                          "description": "Whatever the injected deliverBytes host port returns; host-defined, never the storageKey."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "description": "403 LINK_INVALID (malformed/bad signature) / LINK_REVOKED / LINK_PURPOSE_MISMATCH / LINK_DOWNLOAD_LIMIT / FILE_NOT_VERIFIED — verification gate re-checked before redemption; a failed gate does not consume the download.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404 FILE_NOT_FOUND — unknown, deleted, another tenant's, or a private file of another member (indistinguishable on purpose).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409 FILE_NOT_DOWNLOADABLE — quarantined/deleted/scan state re-checked at redemption.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "410 LINK_EXPIRED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "502": {
+            "description": "502 BYTE_DELIVERY_FAILED — host delivery failed after redemption; the download was counted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "503 BYTE_DELIVERY_NOT_CONFIGURED — default wiring: no delivery port, refused BEFORE redeeming so the link is not consumed. Or MODULE_DISABLED (downloads off).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/files/quota": {
+      "get": {
+        "operationId": "files_get_api_v1_files_quota",
+        "summary": "Tenant storage quota usage and limits",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "files"
+        ],
+        "x-module": "files",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "documented",
+        "responses": {
+          "200": {
+            "description": "Quota usage for the bound tenant.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "reservedBytes",
+                        "storedBytes",
+                        "fileCount",
+                        "pendingCount",
+                        "usedBytes",
+                        "limits",
+                        "remainingBytes"
+                      ],
+                      "properties": {
+                        "reservedBytes": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Bytes reserved by pending uploads; counts against the cap."
+                        },
+                        "storedBytes": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "fileCount": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "pendingCount": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "usedBytes": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "reservedBytes + storedBytes."
+                        },
+                        "limits": {
+                          "type": "object",
+                          "required": [
+                            "maxStorageBytes",
+                            "maxFiles",
+                            "maxPendingUploads"
+                          ],
+                          "properties": {
+                            "maxStorageBytes": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "description": "Default 1073741824 (1 GiB)."
+                            },
+                            "maxFiles": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "description": "Default 10000."
+                            },
+                            "maxPendingUploads": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "description": "Default 100."
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "remainingBytes": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "files_patch_api_v1_files_quota",
+        "summary": "Set tenant quota limits (partial merge)",
+        "description": "Verified session plus the RBAC grant `tenant.settings.update` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "files"
+        ],
+        "x-module": "files",
+        "x-permission": "tenant.settings.update",
+        "x-schema-status": "documented",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Absent fields keep their current limit; 0 is allowed (blocks new uploads). An explicit null or non-integer is 400 QUOTA_INVALID. Unknown fields are ignored.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "maxStorageBytes": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "maxFiles": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "maxPendingUploads": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "New limits plus current usage.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "limits",
+                        "usage"
+                      ],
+                      "properties": {
+                        "limits": {
+                          "type": "object",
+                          "required": [
+                            "maxStorageBytes",
+                            "maxFiles",
+                            "maxPendingUploads"
+                          ],
+                          "properties": {
+                            "maxStorageBytes": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "description": "Default 1073741824 (1 GiB)."
+                            },
+                            "maxFiles": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "description": "Default 10000."
+                            },
+                            "maxPendingUploads": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "description": "Default 100."
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "usage": {
+                          "type": "object",
+                          "required": [
+                            "reservedBytes",
+                            "storedBytes",
+                            "fileCount",
+                            "pendingCount",
+                            "usedBytes",
+                            "limits",
+                            "remainingBytes"
+                          ],
+                          "properties": {
+                            "reservedBytes": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "description": "Bytes reserved by pending uploads; counts against the cap."
+                            },
+                            "storedBytes": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "fileCount": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "pendingCount": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "usedBytes": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "description": "reservedBytes + storedBytes."
+                            },
+                            "limits": {
+                              "type": "object",
+                              "required": [
+                                "maxStorageBytes",
+                                "maxFiles",
+                                "maxPendingUploads"
+                              ],
+                              "properties": {
+                                "maxStorageBytes": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "description": "Default 1073741824 (1 GiB)."
+                                },
+                                "maxFiles": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "description": "Default 10000."
+                                },
+                                "maxPendingUploads": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "description": "Default 100."
+                                }
+                              },
+                              "additionalProperties": false
+                            },
+                            "remainingBytes": {
+                              "type": "integer",
+                              "minimum": 0
+                            }
+                          },
+                          "additionalProperties": false
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400 QUOTA_INVALID — a limit is not a non-negative integer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/v1/files/scan-callback": {
+      "post": {
+        "operationId": "files_post_api_v1_files_scan_callback",
+        "summary": "Scanner verdict callback (signature-verified by the host)",
+        "description": "Signed webhook: no session; the handler verifies the provider signature before acting.",
+        "tags": [
+          "files"
+        ],
+        "x-module": "files",
+        "x-permission": "public:signature-verified",
+        "x-schema-status": "documented",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "description": "In the default wiring this always 503s before any field is read (see responses).",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "tenantId": {
+                    "type": "string",
+                    "description": "If present must match the file's tenant, else 404."
+                  },
+                  "fileId": {
+                    "type": "string"
+                  },
+                  "scanner": {
+                    "type": "string",
+                    "description": "Scanner name; absent/non-string is 400 SCANNER_REQUIRED (once a verifier is configured)."
+                  },
+                  "result": {
+                    "type": "string",
+                    "enum": [
+                      "clean",
+                      "infected",
+                      "error"
+                    ]
+                  },
+                  "detail": {
+                    "description": "Optional detail, stored String()-coerced and truncated to 500 chars; falsy becomes null."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Verdict recorded (clean duplicate replays deduplicated).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "file",
+                        "deduplicated"
+                      ],
+                      "properties": {
+                        "file": {
+                          "type": "object",
+                          "required": [
+                            "id",
+                            "tenantId",
+                            "ownerId",
+                            "visibility",
+                            "filename",
+                            "extension",
+                            "contentType",
+                            "category",
+                            "sizeBytes",
+                            "sha256",
+                            "status",
+                            "scanStatus",
+                            "scanner",
+                            "scannedAt",
+                            "scanDetail",
+                            "uploadExpiresAt",
+                            "createdAt",
+                            "updatedAt",
+                            "completedAt",
+                            "downloadable",
+                            "downloadBlockedReason"
+                          ],
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "tenantId": {
+                              "type": "string",
+                              "description": "Bound tenant; never body-supplied."
+                            },
+                            "ownerId": {
+                              "type": "string",
+                              "description": "Session account that initiated the upload."
+                            },
+                            "visibility": {
+                              "type": "string",
+                              "enum": [
+                                "private",
+                                "tenant"
+                              ],
+                              "description": "private = owner (or tenant owner/admin) only; tenant = same-tenant read, writes stay owner-or-admin."
+                            },
+                            "filename": {
+                              "type": "string",
+                              "maxLength": 255
+                            },
+                            "extension": {
+                              "type": "string",
+                              "description": "Lowercased allowlisted extension (png/jpg/jpeg/gif/webp/pdf/txt/md/csv/json/docx/xlsx/pptx/zip/mp3/mp4)."
+                            },
+                            "contentType": {
+                              "type": "string",
+                              "description": "Normalised MIME (parameters stripped, lowercased); must agree with the extension."
+                            },
+                            "category": {
+                              "type": "string",
+                              "enum": [
+                                "image",
+                                "document",
+                                "archive",
+                                "audio",
+                                "video"
+                              ]
+                            },
+                            "sizeBytes": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "description": "Declared size; per-type cap applies (5-100 MiB, global 100 MiB)."
+                            },
+                            "sha256": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "pattern": "^[a-f0-9]{64}$",
+                              "description": "Declared (or host-observed on complete) checksum, lowercased; null when never supplied."
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "pending_upload",
+                                "uploaded",
                                 "available",
                                 "quarantined",
                                 "rejected",
@@ -8955,617 +9511,3 @@
             "$ref": "#/components/responses/Unauthenticated"
           },
           "403": {
-            "description": "403 FORBIDDEN — only the contract's freelancer can submit.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "404 NOT_FOUND — unknown milestone id.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "409 INVALID_STATE — contract not active, or milestone not in_progress/revision_requested.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "503": {
-            "description": "503 MODULE_DISABLED — milestones kill switch is off.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/freelance/my-contracts": {
-      "get": {
-        "operationId": "freelance_get_api_v1_freelance_my_contracts",
-        "summary": "GET /api/v1/freelance/my-contracts",
-        "description": "Any verified session.",
-        "tags": [
-          "freelance"
-        ],
-        "x-module": "freelance",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/freelance/my-disputes": {
-      "get": {
-        "operationId": "freelance_get_api_v1_freelance_my_disputes",
-        "summary": "GET /api/v1/freelance/my-disputes",
-        "description": "Any verified session.",
-        "tags": [
-          "freelance"
-        ],
-        "x-module": "freelance",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/freelance/my-gigs": {
-      "get": {
-        "operationId": "freelance_get_api_v1_freelance_my_gigs",
-        "summary": "GET /api/v1/freelance/my-gigs",
-        "description": "Any verified session.",
-        "tags": [
-          "freelance"
-        ],
-        "x-module": "freelance",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/freelance/my-ledger": {
-      "get": {
-        "operationId": "freelance_get_api_v1_freelance_my_ledger",
-        "summary": "GET /api/v1/freelance/my-ledger",
-        "description": "Any verified session.",
-        "tags": [
-          "freelance"
-        ],
-        "x-module": "freelance",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/freelance/my-proposals": {
-      "get": {
-        "operationId": "freelance_get_api_v1_freelance_my_proposals",
-        "summary": "GET /api/v1/freelance/my-proposals",
-        "description": "Any verified session.",
-        "tags": [
-          "freelance"
-        ],
-        "x-module": "freelance",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/freelance/my-summary": {
-      "get": {
-        "operationId": "freelance_get_api_v1_freelance_my_summary",
-        "summary": "GET /api/v1/freelance/my-summary",
-        "description": "Any verified session.",
-        "tags": [
-          "freelance"
-        ],
-        "x-module": "freelance",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/freelance/proposals/{id}": {
-      "get": {
-        "operationId": "freelance_get_api_v1_freelance_proposals_by_id",
-        "summary": "GET /api/v1/freelance/proposals/:id",
-        "description": "Any verified session.",
-        "tags": [
-          "freelance"
-        ],
-        "x-module": "freelance",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      },
-      "patch": {
-        "operationId": "freelance_patch_api_v1_freelance_proposals_by_id",
-        "summary": "PATCH /api/v1/freelance/proposals/:id",
-        "description": "Any verified session.",
-        "tags": [
-          "freelance"
-        ],
-        "x-module": "freelance",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/freelance/proposals/{id}/accept": {
-      "post": {
-        "operationId": "freelance_post_api_v1_freelance_proposals_by_id_accept",
-        "summary": "Accept a proposal: creates the contract and its milestones",
-        "description": "Any verified session.",
-        "tags": [
-          "freelance"
-        ],
-        "x-module": "freelance",
-        "x-permission": "authenticated",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "description": "No body fields are read; an empty JSON object (or empty body) is the whole request and unknown fields are ignored.",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {}
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "The accepted proposal, the active contract, and its pending_funding milestones. Accepting a request gig fills it and rejects other submitted proposals; a service gig stays published. No money is collected — milestones are unfunded until escrow is host-verified.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "proposal",
-                        "contract",
-                        "milestones"
-                      ],
-                      "properties": {
-                        "proposal": {
-                          "type": "object",
-                          "required": [
-                            "id",
-                            "gigId",
-                            "proposerId",
-                            "coverLetter",
-                            "amountMinor",
-                            "currency",
-                            "deliveryDays",
-                            "revisionsIncluded",
-                            "milestonePlan",
-                            "status",
-                            "rejectionReason",
-                            "contractId",
-                            "expiresAt",
-                            "createdAt",
-                            "updatedAt"
-                          ],
-                          "properties": {
-                            "id": {
-                              "type": "string"
-                            },
-                            "gigId": {
-                              "type": "string"
-                            },
-                            "proposerId": {
-                              "type": "string"
-                            },
-                            "coverLetter": {
-                              "type": "string"
-                            },
-                            "amountMinor": {
-                              "type": "integer",
-                              "minimum": 1,
-                              "maximum": 9007199254740991
-                            },
-                            "currency": {
-                              "type": "string",
-                              "pattern": "^[A-Z]{3}$"
-                            },
-                            "deliveryDays": {
-                              "type": "integer",
-                              "minimum": 1,
-                              "maximum": 365
-                            },
-                            "revisionsIncluded": {
-                              "type": [
-                                "integer",
-                                "null"
-                              ],
-                              "minimum": 0,
-                              "maximum": 20
-                            },
-                            "milestonePlan": {
-                              "type": "array",
-                              "items": {
-                                "type": "object",
-                                "required": [
-                                  "seq",
-                                  "title",
-                                  "amountMinor",
-                                  "dueInDays"
-                                ],
-                                "properties": {
-                                  "seq": {
-                                    "type": "integer",
-                                    "minimum": 1,
-                                    "maximum": 20
-                                  },
-                                  "title": {
-                                    "type": "string"
-                                  },
-                                  "amountMinor": {
-                                    "type": "integer",
-                                    "minimum": 1,
-                                    "maximum": 9007199254740991
-                                  },
-                                  "dueInDays": {
-                                    "type": [
-                                      "integer",
-                                      "null"
-                                    ],
-                                    "minimum": 1,
-                                    "maximum": 365
-                                  }
-                                },
-                                "additionalProperties": false
-                              },
-                              "minItems": 1,
-                              "maxItems": 20
-                            },
-                            "status": {
-                              "type": "string",
-                              "enum": [
-                                "submitted",
-                                "accepted",
-                                "rejected",
-                                "withdrawn",
-                                "expired"
-                              ]
-                            },
-                            "rejectionReason": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "contractId": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "expiresAt": {
-                              "type": "string",
-                              "format": "date-time"
-                            },
-                            "createdAt": {
-                              "type": "string",
-                              "format": "date-time"
-                            },
-                            "updatedAt": {
-                              "type": "string",
-                              "format": "date-time"
-                            }
-                          },
-                          "additionalProperties": false
-                        },
-                        "contract": {
-                          "type": "object",
-                          "required": [
-                            "id",
-                            "gigId",
-                            "proposalId",
-                            "clientId",
-                            "freelancerId",
-                            "title",
-                            "category",
-                            "totalMinor",
-                            "currency",
-                            "deliveryDays",
-                            "revisionsIncluded",
-                            "platformFeeBps",
-                            "status",
-                            "outcome",
-                            "cancelRequestedBy",
-                            "cancelReason",
-                            "startedAt",
-                            "completedAt",
-                            "cancelledAt",
-                            "createdAt",
-                            "updatedAt",
-                            "milestoneCount",
-                            "fundedMinor",
-                            "releasedGrossMinor",
-                            "refundedMinor"
-                          ],
-                          "properties": {
-                            "id": {
-                              "type": "string"
-                            },
-                            "gigId": {
-                              "type": "string"
-                            },
-                            "proposalId": {
-                              "type": "string"
-                            },
-                            "clientId": {
-                              "type": "string"
-                            },
-                            "freelancerId": {
-                              "type": "string"
-                            },
-                            "title": {
-                              "type": "string"
-                            },
-                            "category": {
-                              "type": "string",
-                              "enum": [
-                                "software-development",
-                                "web-design",
-                                "mobile-app-development",
-                                "graphic-design",
-                                "logo-and-branding",
-                                "ui-ux-design",
-                                "writing-and-translation",
-                                "copywriting",
-                                "digital-marketing",
-                                "seo-and-content-strategy",
-                                "social-media-management",
-                                "video-and-animation",
-                                "audio-and-music",
-                                "voice-over-remote",
-                                "data-and-ai",
-                                "data-entry-and-research",
-                                "cybersecurity-remote",
-                                "ecommerce-setup",
-                                "online-tutoring",
-                                "course-creation",
-                                "business-consulting-remote",
-                                "virtual-assistance",
-                                "accounting-and-finance-remote",
-                                "legal-documents-remote"
-                              ]
-                            },
-                            "totalMinor": {
-                              "type": "integer",
-                              "minimum": 1,
-                              "maximum": 9007199254740991
-                            },
-                            "currency": {
-                              "type": "string",
-                              "pattern": "^[A-Z]{3}$"
-                            },
-                            "deliveryDays": {
-                              "type": "integer",
-                              "minimum": 1,
-                              "maximum": 365
-                            },
-                            "revisionsIncluded": {
-                              "type": [
-                                "integer",
-                                "null"
-                              ],
-                              "minimum": 0,
-                              "maximum": 20
-                            },
-                            "platformFeeBps": {
-                              "type": "integer",
-                              "minimum": 0,
