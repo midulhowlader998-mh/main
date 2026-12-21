@@ -91,7 +91,7 @@
     },
     {
       "name": "creator",
-      "description": "59 operation(s) registered by the \"creator\" module."
+      "description": "103 operation(s) registered by the \"creator\" module."
     },
     {
       "name": "design",
@@ -143,7 +143,7 @@
     },
     {
       "name": "learning",
-      "description": "128 operation(s) registered by the \"learning\" module."
+      "description": "131 operation(s) registered by the \"learning\" module."
     },
     {
       "name": "miniapps",
@@ -163,7 +163,7 @@
     },
     {
       "name": "platform",
-      "description": "27 operation(s) registered by the \"platform\" module."
+      "description": "32 operation(s) registered by the \"platform\" module."
     },
     {
       "name": "portfolio",
@@ -191,7 +191,7 @@
     },
     {
       "name": "shop",
-      "description": "37 operation(s) registered by the \"shop\" module."
+      "description": "122 operation(s) registered by the \"shop\" module."
     },
     {
       "name": "site-builder",

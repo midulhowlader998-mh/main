@@ -660,11 +660,113 @@ QA Engineer → Security চক্র; সমস্যা পেলে Architect
   তালিকা-ভিত্তিক facts, ওয়েব/মোবাইল পর্দা, স্থায়ী সংগ্রহ।
   কোনোটিই পাস বলে চালানো হয়নি। গ্রাহক ০, আয় ০, পাইলট ০।
 
+## ধাপ ৩৬৬–৩৯০-এর গোনা প্রমাণ
+
+- পাঁচ বিষয় সমান্তরাল চক্র, সংঘর্ষ নেই: বাংলা ইংরেজি
+  `platform/bilingual` ২৭/২৭, অফলাইন খসড়া
+  `platform/offline-draft` ৪৩/৪৩, অগ্রগতি প্রতিবেদন
+  `learning/progress-report` ৩০/৩০, ডিজিটাল দোকান
+  `shop/digital-shop` ২৮/২৮, পণ্য `shop/product-catalog`
+  ২১/২১ — মোট ১৪৯/১৪৯, Coordinator নিজে চালিয়ে যাচাই।
+  স্থিতিশীলতা যাচাইয়ের পর merge।
+- Coordinator ৪৯টি route জীবন্ত পথে বসিয়েছেন (দ্বিভাষিক ২,
+  খসড়া ৩, প্রতিবেদন ৩, দোকান ১৮, পণ্য ২৩), প্রতিটি ঠিক
+  একবার, নতুন RBAC code ছাড়া; মডিউল নাম
+  platform/learning/shop (ভুয়া নাম নেই), catalog ৪৯-ই
+  থাকে। Router ১৫২০ → ১৫৬৯।
+- ভূমিকা tenant membership থেকে প্রতি অনুরোধে; manager-এর
+  আসল শিক্ষক-প্রমাণ থাকলে teacher। অভিভাবকের
+  সন্তান-সংযোগ শুধু যাচাই-করা সংযোগ (child-safety verified
+  + সক্রিয় guardian-link); ops-এর tenant তথ্য নেই।
+  দোকানের পর্যালোচক-নাম প্রতি অনুরোধে আসল tenant grant
+  থেকে মানচিত্র করা (tenant.content.moderate /
+  tenant.audit.read), নিজে পর্যালোচনা বাতিল; পণ্যের
+  product_reviewer self-registered অ্যাকাউন্টে বাঁধা নয়।
+  প্রতিবেদনের সব সংখ্যা আসল store-এর নথিভুক্ত সারি থেকে
+  (ভর্তি/মার্ক করা মূল্যায়ন/ভুলের খাতা/শ্রেণি), ছোট-দল
+  দমন (k=৫) অটল; প্রতিবেদন ও পণ্যের audit chain বাঁধা।
+- বাঁধা বনাম আটকানো সৎ: ভাষা-পছন্দের টেকসই সংরক্ষণ বাঁধা
+  নয় (`preferenceDurable:false`); খসড়ার এনক্রিপশন-চাবি
+  বাঁধা নয় (`encryptionAtRest:false`); দোকানের
+  payment/entitlement বাঁধা নয় (অভিপ্রায়
+  `pending_payment`, confirm সৎ ৫০৩); প্রতিবেদনের
+  PDF/file exporter বাঁধা নয় (রপ্তানি সৎ ৫০৩); পণ্যের
+  entitlement/file-delivery বাঁধা নয় (সরবরাহ সৎ ৫০৩)।
+- pg-proof পুনঃগণনা: scope ৯৬ → ১০১ (১০০ মডিউল scope +
+  platform; নতুন learning-progress-report,
+  platform-bilingual, platform-offline-draft,
+  shop-digital-shop, shop-product-catalog), migration
+  ১৭৮ → ১৮৩, প্রতিটির down আছে (আসল PostgreSQL প্রয়োগ
+  প্রমাণিত নয়)।
+- গোনা ফল: merge regression আসল HTTP-তে ২/২, syntax
+  ১২৯৫/১২৯৫, OpenAPI ১৫৬৯ operation (৬৬৯ আসল schema,
+  ৯০০ envelope-only), ১৩৬৭ path, ৪৯ মডিউল, drift নেই;
+  পুরো রিপো ৪১১৭/৪১১৭ পাস, ব্যর্থ ০, typecheck ত্রুটি ০।
+  বিস্তারিত `docs/qa/steps-0366-0390-merge-qa.md`।
+- আটকানো: আসল PostgreSQL migration/RLS ও জীবন্ত pg-proof,
+  ভাষা-পছন্দের টেকসই সংরক্ষণ, খসড়ার এনক্রিপশন-চাবি,
+  দোকানের payment/entitlement ও বিক্রেতা-যাচাই
+  সরবরাহকারী, প্রতিবেদনের PDF/file exporter, পণ্যের
+  entitlement/file-delivery, ওয়েব/মোবাইল পর্দা, স্থায়ী
+  সংগ্রহ। কোনোটিই পাস বলে চালানো হয়নি। গ্রাহক ০, আয় ০,
+  পাইলট ০।
+
+## ধাপ ৩৯১–৪১৫-এর গোনা প্রমাণ
+
+- পাঁচ বিষয় সমান্তরাল চক্র, সংঘর্ষ নেই: চেকআউট
+  `shop/checkout` ২৭/২৭, অর্ডার `shop/order` ৩২/৩২,
+  ফেরত প্রবাহ `shop/refund-flow` ১৬/১৬, ক্রিয়েটর
+  প্রোফাইল `creator/creator-profile` ৪৬/৪৬, প্রকাশনা
+  `creator/publishing` ৩২/৩২ — মোট ১৫৩/১৫৩, Coordinator
+  নিজে চালিয়ে যাচাই। স্থিতিশীলতা যাচাইয়ের পর merge।
+- Coordinator ৮৮টি route জীবন্ত পথে বসিয়েছেন (চেকআউট ১৪,
+  অর্ডার ২০, ফেরত ১০, প্রোফাইল ১৬, প্রকাশনা ২৮), প্রতিটি
+  ঠিক একবার, নতুন RBAC code ছাড়া; মডিউল নাম shop/creator
+  (ভুয়া নাম নেই), catalog ৪৯-ই থাকে। Router ১৫৬৯ → ১৬৫৭।
+- ভূমিকা tenant membership থেকে প্রতি অনুরোধে; manager-এর
+  আসল শিক্ষক-প্রমাণ থাকলে teacher। বয়স-দাবি child-safety
+  store থেকে, অভিভাবক-সম্মতি কেবল যাচাই-করা সংযোগে; ops-এর
+  tenant তথ্য নেই। অর্ডার তৈরি host-checkout-অভ্যন্তরীণ —
+  কোনো ব্যবহারকারী-ভূমিকা checkout/system-এ মানচিত্র নয়,
+  ক্রেতা মুখের কথায় পরিশোধ বানাতে পারেন না। ফেরতের
+  অনুমতি-নাম প্রতি অনুরোধে আসল tenant grant থেকে
+  (tenant.content.moderate / tenant.audit.read), চার-চোখ
+  মডিউলেই অটল; publication_reviewer self-registered
+  অ্যাকাউন্টে বাঁধা নয়।
+- বাঁধা বনাম আটকানো সৎ: চেকআউট catalog আসল product-catalog
+  store-এ (নথিভুক্ত মূল্যেই ঝুড়ি/session), চারটির audit
+  chain বাঁধা, প্রোফাইলের works প্রকাশিত প্রকাশনায় ও
+  সম্পন্ন-অর্ডার গণনা fulfilled অর্ডারে; payment/
+  entitlement বাঁধা নয় (session pending_payment, pay সৎ
+  ৫০৩, প্রবেশাধিকার নয়), ফেরতের order/provider/ledger
+  বাঁধা নয় (অর্ডার store-এ নীতি-সংস্করণ নেই, নীতি বানানো
+  হয়নি — আবেদন সৎ ORDER_NOT_REFUNDABLE), প্রোফাইলের
+  reviews/verification বাঁধা নয় (reviewSummary null, চিহ্ন
+  সৎ ৫০৩), প্রকাশনার entitlement/file-delivery বাঁধা নয়
+  (সরবরাহ সৎ ৫০৩, fileRef উত্তরে নয়)।
+- pg-proof পুনঃগণনা: scope ১০১ → ১০৬ (১০৫ মডিউল scope +
+  platform; নতুন shop-checkout, shop-order, shop-refund-flow,
+  creator-creator-profile, creator-publishing), migration
+  ১৮৩ → ১৮৮, প্রতিটির down আছে (আসল PostgreSQL প্রয়োগ
+  প্রমাণিত নয়)।
+- গোনা ফল: merge regression আসল HTTP-তে ২/২, syntax
+  ১৩৩৩/১৩৩৩, OpenAPI ১৬৫৭ operation (৬৬৯ আসল schema,
+  ৯৮৮ envelope-only), ১৪৫০ path, ৪৯ মডিউল, drift নেই;
+  পুরো রিপো ৪২৭২/৪২৭২ পাস, ব্যর্থ ০, typecheck ত্রুটি ০।
+  বিস্তারিত `docs/qa/steps-0391-0415-merge-qa.md`।
+- আটকানো: আসল PostgreSQL migration/RLS ও জীবন্ত pg-proof,
+  আসল payment/entitlement সরবরাহকারী (চেকআউট→অর্ডার তখনই
+  বাঁধা যাবে), ফেরতের নীতি-বহনকারী অর্ডার উৎস ও
+  provider/ledger, রসিদ exporter, রিভিউ store ও যাচাই
+  সরবরাহকারী, প্রকাশনার entitlement/file-delivery, ওয়েব/
+  মোবাইল পর্দা, স্থায়ী সংগ্রহ। কোনোটিই পাস বলে চালানো
+  হয়নি। গ্রাহক ০, আয় ০, পাইলট ০।
+
 ## পরের ধাপ
 
-ধাপ ৩৬৬ থেকে সমান্তরাল ৫ বিষয় (২৫ ধাপ): বাংলা ইংরেজি
-(৩৬৬–৩৭০), অফলাইন খসড়া (৩৭১–৩৭৫), অগ্রগতি প্রতিবেদন
-(৩৭৬–৩৮০), ডিজিটাল দোকান (৩৮১–৩৮৫), পণ্য (৩৮৬–৩৯০) —
+ধাপ ৪১৬ থেকে সমান্তরাল ৫ বিষয় (২৫ ধাপ): আয় খাতা
+(৪১৬–৪২০), ক্রিয়েটর পেআউট (৪২১–৪২৫), রিভিউ (৪২৬–৪৩০),
+ফ্রিল্যান্স কাজ (৪৩১–৪৩৫), প্রস্তাব (৪৩৬–৪৪০) —
 পরস্পর-ছোঁয়াহীন ফাইল, যৌথ ফাইল Coordinator-এর, প্রতি
 বিষয়ে Architect → Developer → QA → Security, সংঘর্ষে থামা,
-মান আগে। বাকি ধাপ ৩৬৬–১০০০, বাকি ১২৭ বিষয়।
+মান আগে। বাকি ধাপ ৪১৬–১০০০, বাকি ১১৭ বিষয়।

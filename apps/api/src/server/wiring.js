@@ -395,6 +395,59 @@
  * empty-state list facts stay unbound by default (honest
  * blocked/pending/503 or declared default, never fake success;
  * a client completion claim is never recorded as completion).
+ *
+ * Steps 366-390 (wiring-steps-0366-0390.js): bilingual,
+ * offline draft, progress report, digital shop and product
+ * catalog mount 49 operations under platform/learning/shop
+ * (catalog stays 49), router 1520 -> 1569; all five teams
+ * finished with no collision (module tests 149/149).
+ * Membership roles + teacher proof as in steps 241-265;
+ * guardian child links are verified-only (child-safety
+ * verified plus active guardian-link links), age claims bind
+ * from the child-safety store; ops read-all is not bound over
+ * tenant routes. Digital-shop reviewer names map per request
+ * from real tenant grants (tenant.content.moderate /
+ * tenant.audit.read; no new RBAC code, self-review refused in
+ * the module); product_reviewer is not bound to
+ * self-registered accounts (non-owner institution_admin/
+ * owner reviews). Progress-report sources bind to the real
+ * course-catalog/assessment/mistake-notebook/class stores and
+ * its audit, like product catalog's, to the tenant audit
+ * chain. Bilingual preference durability, offline-draft
+ * encryption at rest, digital-shop payment/entitlement,
+ * progress-report file export and product entitlement/file
+ * delivery stay unbound by default (preferenceDurable:false,
+ * encryptionAtRest:false, pending_payment, honest 503 —
+ * never fake success, a granted entitlement or an invented
+ * file link).
+ *
+ * Steps 391-415 (wiring-steps-0391-0415.js): checkout, order,
+ * refund flow, creator profile and publishing mount 88
+ * operations under shop/creator (catalog stays 49), router
+ * 1569 -> 1657; all five teams finished with no collision
+ * (module tests 153/153). Membership roles + teacher proof as
+ * in steps 241-265; age claims bind from the child-safety
+ * store; ops read-all is not bound over tenant routes.
+ * Checkout catalog binds to the real product-catalog store
+ * and its audit, like order/creator-profile/publishing
+ * audits, to the tenant audit chain; creator-profile works
+ * bind to published publications and completed-order count
+ * to fulfilled orders. Refund grant names map per request
+ * from real tenant grants (tenant.content.moderate /
+ * tenant.audit.read; no new RBAC code, four-eyes inside the
+ * module); publication_reviewer is not bound to
+ * self-registered accounts (non-owner institution_admin/
+ * owner reviews). Order creation is host-checkout-internal —
+ * no user role maps to the module's checkout/system creator
+ * roles, so a buyer can never claim a payment into
+ * existence. Checkout payment/entitlements, order payment/
+ * entitlement/refund/export, refund order/provider/ledger/
+ * entitlement (no refund policy version exists in the order
+ * store, none is invented), creator-profile reviews/
+ * verification and publishing entitlements/file delivery
+ * stay unbound by default (pending_payment, honest 503 —
+ * never fake success, a granted entitlement, a fabricated
+ * rating/badge or an invented file link).
  */
 import { createApp } from "./app.js";
 import { sessionTokenFromHeaders } from "./session.js";
@@ -555,6 +608,20 @@ import {
   createMobileLearningWiring, MOBILE_LEARNING_ROUTE_PERMISSIONS,
   createEmptyStateWiring, EMPTY_STATE_ROUTE_PERMISSIONS,
 } from "./wiring-steps-0341-0365.js";
+import {
+  createBilingualWiring, BILINGUAL_ROUTE_PERMISSIONS,
+  createOfflineDraftWiring, OFFLINE_DRAFT_ROUTE_PERMISSIONS,
+  createProgressReportWiring, PROGRESS_REPORT_ROUTE_PERMISSIONS,
+  createDigitalShopWiring, DIGITAL_SHOP_ROUTE_PERMISSIONS,
+  createProductCatalogWiring, PRODUCT_CATALOG_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0366-0390.js";
+import {
+  createCheckoutWiring, CHECKOUT_ROUTE_PERMISSIONS,
+  createOrderWiring, ORDER_ROUTE_PERMISSIONS,
+  createRefundFlowWiring, REFUND_FLOW_ROUTE_PERMISSIONS,
+  createCreatorProfileWiring, CREATOR_PROFILE_ROUTE_PERMISSIONS,
+  createPublishingWiring, PUBLISHING_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0391-0415.js";
 
 export { PASSKEY_RATE_LIMITS } from "./passkey-wiring.js";
 
@@ -601,6 +668,14 @@ export {
   INSTITUTION_DASHBOARD_ROUTE_PERMISSIONS,
   MOBILE_LEARNING_ROUTE_PERMISSIONS,
   EMPTY_STATE_ROUTE_PERMISSIONS,
+  BILINGUAL_ROUTE_PERMISSIONS, OFFLINE_DRAFT_ROUTE_PERMISSIONS,
+  PROGRESS_REPORT_ROUTE_PERMISSIONS,
+  DIGITAL_SHOP_ROUTE_PERMISSIONS,
+  PRODUCT_CATALOG_ROUTE_PERMISSIONS,
+  CHECKOUT_ROUTE_PERMISSIONS, ORDER_ROUTE_PERMISSIONS,
+  REFUND_FLOW_ROUTE_PERMISSIONS,
+  CREATOR_PROFILE_ROUTE_PERMISSIONS,
+  PUBLISHING_ROUTE_PERMISSIONS,
 };
 export {
   COMMUNITY_ROUTE_PERMISSIONS, CHAT_ROUTE_PERMISSIONS,
@@ -947,6 +1022,45 @@ export async function createWiredApp({
   institutionDashboardDeps = {},
   mobileLearningDeps = {},
   emptyStateDeps = {},
+  // Steps 366-390 host seams: bilingualDeps { service,
+  // extraEntries, legacyEntries, preferenceStore },
+  // offlineDraftDeps { service, store, encryptionKey,
+  // applyHook }, progressReportDeps { service, auditSink,
+  // progressSource, assessmentSource, mistakeSource,
+  // guardianLinks, teacherScope, classRoster,
+  // institutionScope, fileExporter }, digitalShopDeps
+  // { service, can, paymentPort, entitlementPort, limits },
+  // productCatalogDeps { service, auditSink, entitlements,
+  // fileDelivery }. Progress sources + audit defaults bind to
+  // the real course/assessment/mistake/class stores and the
+  // tenant audit chain; preference durability, draft
+  // encryption, shop payment/entitlement, report file export
+  // and product entitlement/file delivery stay unbound by
+  // default (honest blocked states).
+  bilingualDeps = {},
+  offlineDraftDeps = {},
+  progressReportDeps = {},
+  digitalShopDeps = {},
+  productCatalogDeps = {},
+  // Steps 391-415 host seams: checkoutDeps { service, catalog,
+  // payment, entitlements, auditSink }, orderDeps { service,
+  // auditSink, paymentVerifier, entitlementPort,
+  // refundProcessor, receiptExporter }, refundFlowDeps
+  // { service, can, orderPort, providerPort, ledgerPort,
+  // entitlementPort }, creatorProfileDeps { service,
+  // auditSink, works, reviews, sales, verification },
+  // publishingDeps { service, auditSink, entitlements,
+  // fileDelivery }. Checkout catalog + audits + profile
+  // works/sales defaults bind to the real product-catalog/
+  // publishing/order stores and the tenant audit chain;
+  // payment, entitlement, refund, export, review,
+  // verification and file-delivery ports stay unbound by
+  // default (honest blocked states).
+  checkoutDeps = {},
+  orderDeps = {},
+  refundFlowDeps = {},
+  creatorProfileDeps = {},
+  publishingDeps = {},
   persistent = false,
   // Wave 17: { env } | { pool } | { adapter } — see postgres-wiring.js.
   // null (default) keeps the in-memory path exactly as before;
@@ -2064,10 +2178,18 @@ export async function createWiredApp({
     return actor;
   };
   let sections216Ref = null;
-  const auditSinkFor = (resourceType, idField) => (entry) =>
+  // actionPrefix namespaces a module whose internal audit
+  // actions are undotted (publishing "created") into the
+  // chain's dot-namespaced form ("publication.created");
+  // already-dotted actions pass through unchanged.
+  const auditSinkFor = (resourceType, idField,
+    actionPrefix = null) => (entry) =>
     tenantAuditAppend({
       tenantId: entry.tenantId, actorId: entry.actorId,
-      actorType: "user", action: entry.action, resourceType,
+      actorType: "user",
+      action: actionPrefix && !entry.action.includes(".")
+        ? `${actionPrefix}.${entry.action}` : entry.action,
+      resourceType,
       resourceId: entry[idField] ?? undefined, outcome: "success",
       metadata: { ...(entry.detail ?? {}) },
     });
@@ -3240,6 +3362,313 @@ export async function createWiredApp({
         ? "platform_admin" : "member",
       classIds: [], isOps: false }),
   });
+  // ---- steps 366-390 construction ----
+  // Bilingual: any signed-in role; platform_admin (gap count)
+  // only from the platform.system.configure grant. Preference
+  // store stays in-memory by default (preferenceDurable:false).
+  const bilingual366 = createBilingualWiring({
+    ...bilingualDeps,
+    resolveActor: async (ctx) => ({
+      accountId: ctx.accountId, id: ctx.accountId,
+      userId: ctx.accountId, tenantId: ctx.tenantId ?? null,
+      role: staffClass166(ctx) === "admin"
+        ? "platform_admin" : "member",
+      classIds: [], isOps: false }),
+  });
+  const offlineDraft371 = createOfflineDraftWiring({
+    ...offlineDraftDeps,
+    // encryptionKey: host-only, unbound by default
+    // (encryptionAtRest:false, never claimed).
+    resolveActor: steps341Actor((r) =>
+      r === "owner" || r === "admin" ? "institution_admin"
+        : r === "staff" ? "creator" : r),
+  });
+  // Progress-report scope truth: class memberships plus
+  // subject teacher assignments (the steps 341-365 roster
+  // rule); guardian links verified-only via guardianLinks316.
+  const teacherClassIds376 = (tenantId, teacherId) =>
+    [...new Set([
+      ...classMembersOf(tenantId)
+        .filter((m) => m.accountId === teacherId &&
+          m.role === "teacher")
+        .map((m) => m.classId),
+      ...[...subjects221.service.teacherAssignments.values()]
+        .filter((a) => a.tenantId === tenantId &&
+          a.teacherId === teacherId && a.status === "active")
+        .map((a) => a.classId),
+    ])];
+  const progressReport376 = createProgressReportWiring({
+    ...progressReportDeps,
+    ...(progressReportDeps.now ? {} : { now: () => nowMs() }),
+    ...(progressReportDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("progress_report", "reportId") }),
+    ...(progressReportDeps.progressSource ? {} : {
+      progressSource: {
+        // Active enrollments only; a pending_payment
+        // enrollment contributes no row.
+        listForLearner: (tenantId, learnerId) =>
+          enrollmentRows341(tenantId, learnerId).map((r) => ({
+            tenantId, learnerId, courseId: r.courseId,
+            titleBn: r.title.bn, titleEn: r.title.en,
+            lessonsTotal: r.totalLessons,
+            lessonsCompleted: r.completedLessons })),
+      } }),
+    ...(progressReportDeps.assessmentSource ? {} : {
+      assessmentSource: {
+        // Latest submitted attempt per assessment; released
+        // complete scores only, anything else pending.
+        listForLearner: (tenantId, learnerId) => {
+          const svc = assessment306.service;
+          const rows = [];
+          for (const asm of svc.state.assessments) {
+            if (asm.tenantId !== tenantId) continue;
+            const mine = svc.state.attempts.filter((t) =>
+              t.tenantId === tenantId &&
+              t.assessmentId === asm.id &&
+              t.learnerId === learnerId &&
+              t.status !== "in_progress")
+              .sort((x, y) => y.attemptNo - x.attemptNo);
+            if (!mine.length) continue;
+            const released = asm.resultRelease === "immediate" ||
+              asm.resultsReleased;
+            const score = svc.scoreAttempt(asm, mine[0]);
+            if (released && score.complete && score.maxTotal > 0)
+              rows.push({ tenantId, learnerId,
+                assessmentId: asm.id, titleBn: asm.titleBn,
+                titleEn: asm.titleEn, score: score.total,
+                maxScore: score.maxTotal, status: "released" });
+            else
+              rows.push({ tenantId, learnerId,
+                assessmentId: asm.id, titleBn: asm.titleBn,
+                titleEn: asm.titleEn, status: "pending" });
+          }
+          return rows;
+        },
+      } }),
+    ...(progressReportDeps.mistakeSource ? {} : {
+      mistakeSource: {
+        summaryForLearner: (tenantId, learnerId) => {
+          const entries = mistakeNotebook321.service.state.entries
+            .filter((e) => e.tenantId === tenantId &&
+              e.learnerId === learnerId);
+          const topics = new Map();
+          for (const e of entries) {
+            if (!e.topicId || e.status === "learned") continue;
+            const cur = topics.get(e.topicId) ?? {
+              topicId: e.topicId, titleBn: e.topicTitleBn,
+              titleEn: e.topicTitleEn, openCount: 0 };
+            cur.openCount += 1;
+            topics.set(e.topicId, cur);
+          }
+          return { tenantId, learnerId,
+            openCount: entries.filter(
+              (e) => e.status !== "learned").length,
+            learnedCount: entries.filter(
+              (e) => e.status === "learned").length,
+            byTopic: [...topics.values()] };
+        },
+      } }),
+    ...(progressReportDeps.guardianLinks ? {} : {
+      guardianLinks: guardianLinks316 }),
+    ...(progressReportDeps.teacherScope ? {} : {
+      teacherScope: {
+        listClasses: (tenantId, teacherId) =>
+          teacherClassIds376(tenantId, teacherId),
+        listLearners: (tenantId, teacherId, classId) =>
+          teacherClassIds376(tenantId, teacherId)
+            .includes(classId)
+            ? classStudentIds341(tenantId, classId) : [],
+        isTeacherOfLearner: (tenantId, teacherId, learnerId) =>
+          teacherClassIds376(tenantId, teacherId).some(
+            (classId) =>
+              classStudentIds341(tenantId, classId)
+                .includes(learnerId)),
+      } }),
+    ...(progressReportDeps.classRoster ? {} : {
+      classRoster: {
+        listLearners: (tenantId, classId) => {
+          const cls = classRecord(classId);
+          return cls && cls.tenantId === tenantId &&
+            cls.status === "active"
+            ? classStudentIds341(tenantId, classId) : [];
+        },
+      } }),
+    ...(progressReportDeps.institutionScope ? {} : {
+      institutionScope: {
+        listLearners: (tenantId) => [...new Set(
+          classMembersOf(tenantId)
+            .filter((m) => m.role === "student")
+            .map((m) => m.accountId))],
+      } }),
+    // fileExporter: host-only, unbound by default (honest
+    // 503 EXPORT_UNAVAILABLE, failed attempt recorded).
+    resolveActor: steps341Actor((r) => adminOr(r, r)),
+  });
+  const digitalShop381 = createDigitalShopWiring({
+    ...digitalShopDeps,
+    // paymentPort/entitlementPort: host-only, unbound by
+    // default (intents stay pending_payment, confirm 503).
+    resolveActor: async (ctx) => {
+      const actor = await steps341Actor((r) => r)(ctx);
+      // Reviewer names map from real tenant grants, re-read
+      // per request; no new RBAC catalog code.
+      const grants = [];
+      if (ctx.tenantId && rbac.can(ctx.accountId,
+          "tenant.content.moderate", { tenantId: ctx.tenantId }))
+        grants.push("shop.seller.verify", "shop.listing.review",
+          "shop.store.suspend");
+      if (ctx.tenantId && rbac.can(ctx.accountId,
+          "tenant.audit.read", { tenantId: ctx.tenantId }))
+        grants.push("shop.audit.read");
+      return { ...actor, shopGrants: grants };
+    },
+  });
+  const productCatalog386 = createProductCatalogWiring({
+    ...productCatalogDeps,
+    ...(productCatalogDeps.now ? {} : { now: () => nowMs() }),
+    ...(productCatalogDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("product_catalog", "productId") }),
+    // entitlements/fileDelivery: host-only, unbound by
+    // default (asset delivery honest 503, no invented URL).
+    // product_reviewer is not bound: review is a non-owner
+    // institution_admin/owner inside the tenant.
+    resolveActor: steps341Actor((r) =>
+      r === "admin" ? "institution_admin"
+        : r === "owner" ? "owner"
+        : r === "staff" || r === "teacher" ? "seller"
+        : "buyer"),
+  });
+  // ---- steps 391-415 construction ----
+  // Checkout catalog reads the real product-catalog store:
+  // recorded price/currency/audience, seller is the recorded
+  // owner; only a published row can enter a cart (module
+  // re-checks). payment/entitlements: host-only, unbound by
+  // default (sessions stay pending_payment, pay honest 503).
+  const shopActor391 = steps341Actor((r) =>
+    r === "admin" ? "institution_admin"
+      : r === "owner" ? "owner"
+      : r === "staff" || r === "teacher" ? "seller"
+      : "buyer");
+  const checkout391 = createCheckoutWiring({
+    ...checkoutDeps,
+    ...(checkoutDeps.now ? {} : { now: () => nowMs() }),
+    ...(checkoutDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("checkout", "sessionId") }),
+    ...(checkoutDeps.catalog ? {} : {
+      catalog: {
+        getProduct: ({ tenantId, productId }) => {
+          const p = productCatalog386.service.state.products
+            .find((x) => x.tenantId === tenantId &&
+              x.id === productId);
+          if (!p) return null;
+          return { id: p.id, tenantId: p.tenantId,
+            sellerId: p.ownerId, titleBn: p.titleBn,
+            titleEn: p.titleEn, priceMinor: p.priceMinor,
+            currency: p.currency, status: p.status,
+            audience: p.audience ?? "all_ages",
+            minAge: p.minAge ?? 0 };
+        },
+      } }),
+    resolveActor: async (ctx) => ({
+      ...(await shopActor391(ctx)), ...ageClaimsFor(ctx) }),
+  });
+  // Order creation is host-checkout-internal: no user role
+  // maps to checkout/system, so POST /orders refuses users.
+  // paymentVerifier/entitlement/refund/export ports:
+  // host-only, unbound by default (pending / honest 503).
+  const order396 = createOrderWiring({
+    ...orderDeps,
+    ...(orderDeps.now ? {} : { now: () => nowMs() }),
+    ...(orderDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("order", "orderId") }),
+    resolveActor: shopActor391,
+  });
+  // Refund orderPort/provider/ledger/entitlement: host-only,
+  // unbound by default. The order store carries no refund
+  // policy version or fee split, so none is invented here —
+  // creation answers ORDER_NOT_REFUNDABLE until a
+  // policy-bearing order source is bound. Grant names map
+  // from real tenant grants, re-read per request.
+  const refundFlow401 = createRefundFlowWiring({
+    ...refundFlowDeps,
+    resolveActor: async (ctx) => {
+      const actor = await steps341Actor((r) => r)(ctx);
+      const grants = [];
+      if (ctx.tenantId && rbac.can(ctx.accountId,
+          "tenant.content.moderate", { tenantId: ctx.tenantId }))
+        grants.push("shop.refund.ops", "shop.refund.execute");
+      if (ctx.tenantId && rbac.can(ctx.accountId,
+          "tenant.audit.read", { tenantId: ctx.tenantId }))
+        grants.push("shop.refund.audit.read");
+      return { ...actor, refundGrants: grants };
+    },
+  });
+  // Publishing before creator profile: profile works read
+  // published publications. entitlements/fileDelivery:
+  // host-only, unbound by default (delivery honest 503).
+  // Review is a non-owner institution_admin/owner;
+  // publication_reviewer is not bound to self-registered
+  // accounts, and no user is platform ops here.
+  const publishing411 = createPublishingWiring({
+    ...publishingDeps,
+    ...(publishingDeps.now ? {} : { now: () => nowMs() }),
+    ...(publishingDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("publication", "publicationId",
+        "publication") }),
+    resolveActor: steps341Actor((r) =>
+      r === "admin" ? "institution_admin"
+        : r === "owner" ? "owner"
+        : r === "staff" || r === "teacher" ? "creator" : r),
+  });
+  // Creator-profile works bind to the owner's published
+  // publications (live snapshot; template -> other, the
+  // profile module's kind table) and completed orders to
+  // fulfilled orders where the owner is seller — counted
+  // from recorded rows. reviews/verification: host-only,
+  // unbound by default (reviewSummary null, badge honest
+  // 503, never a fabricated rating or badge).
+  const creatorProfile406 = createCreatorProfileWiring({
+    ...creatorProfileDeps,
+    ...(creatorProfileDeps.now ? {} : { now: () => nowMs() }),
+    ...(creatorProfileDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("creator_profile", "entityId") }),
+    ...(creatorProfileDeps.works ? {} : {
+      works: {
+        listPublishedWorks: ({ tenantId, ownerId }) =>
+          publishing411.service.state.publications
+            .filter((p) => p.tenantId === tenantId &&
+              p.ownerId === ownerId &&
+              p.status === "published" &&
+              p.liveVersionNo !== null)
+            .map((p) => {
+              const snap = publishing411.service.state.versions
+                .find((v) => v.tenantId === tenantId &&
+                  v.publicationId === p.id &&
+                  v.versionNo === p.liveVersionNo)?.snapshot;
+              const src = snap ?? p;
+              return { slug: p.slug,
+                kind: src.kind === "template"
+                  ? "other" : src.kind,
+                audience: src.audience ?? "all_ages",
+                titleBn: src.titleBn, titleEn: src.titleEn };
+            }),
+      } }),
+    ...(creatorProfileDeps.sales ? {} : {
+      sales: {
+        completedOrderCount: ({ tenantId, ownerId }) =>
+          order396.service.state.orders.filter((o) =>
+            o.tenantId === tenantId &&
+            o.sellerId === ownerId &&
+            o.status === "fulfilled").length,
+      } }),
+    resolveActor: async (ctx) => ({
+      ...(await steps341Actor((r) =>
+        r === "admin" ? "institution_admin"
+          : r === "owner" ? "owner"
+          : r === "staff" || r === "teacher" ? "creator"
+          : r)(ctx)),
+      ...ageClaimsFor(ctx) }),
+  });
   const app = await createApp({
     hostGuard: (ctx) => hostGuardRef ? hostGuardRef(ctx) : undefined,
     modulesDir,
@@ -4349,6 +4778,30 @@ export async function createWiredApp({
     { name: "learning", routes: mobileLearning356.routes });
   app.registry.registerModule(
     { name: "platform", routes: emptyStates361.routes });
+  // ---- steps 366-390: bilingual, offline draft, progress
+  // report, digital shop, product catalog ----
+  app.registry.registerModule(
+    { name: "platform", routes: bilingual366.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: offlineDraft371.routes });
+  app.registry.registerModule(
+    { name: "learning", routes: progressReport376.routes });
+  app.registry.registerModule(
+    { name: "shop", routes: digitalShop381.routes });
+  app.registry.registerModule(
+    { name: "shop", routes: productCatalog386.routes });
+  // ---- steps 391-415: checkout, order, refund flow,
+  // creator profile, publishing ----
+  app.registry.registerModule(
+    { name: "shop", routes: checkout391.routes });
+  app.registry.registerModule(
+    { name: "shop", routes: order396.routes });
+  app.registry.registerModule(
+    { name: "shop", routes: refundFlow401.routes });
+  app.registry.registerModule(
+    { name: "creator", routes: creatorProfile406.routes });
+  app.registry.registerModule(
+    { name: "creator", routes: publishing411.routes });
   const comms = registerCommsModules(app, {
     tenant, rbac, now, communityDeps, chatDeps, supportDeps, notificationsDeps,
   });
@@ -4580,6 +5033,26 @@ export async function createWiredApp({
       mobileLearningWiring: mobileLearning356,
       emptyStates361: emptyStates361.service,
       emptyStateWiring: emptyStates361,
+      bilingual366: bilingual366.service,
+      bilingualWiring: bilingual366,
+      offlineDraft371: offlineDraft371.service,
+      offlineDraftWiring: offlineDraft371,
+      progressReport376: progressReport376.service,
+      progressReportWiring: progressReport376,
+      digitalShop381: digitalShop381.service,
+      digitalShopWiring: digitalShop381,
+      productCatalog386: productCatalog386.service,
+      productCatalogWiring: productCatalog386,
+      checkout391: checkout391.service,
+      checkoutWiring: checkout391,
+      order396: order396.service,
+      orderWiring: order396,
+      refundFlow401: refundFlow401.service,
+      refundFlowWiring: refundFlow401,
+      creatorProfile406: creatorProfile406.service,
+      creatorProfileWiring: creatorProfile406,
+      publishing411: publishing411.service,
+      publishingWiring: publishing411,
       ...education, ...marketplace, ...aiEarning, ...infra, ...growth,
     },
     persistence: persistent ? "injected" : pg ? "postgres-partial" : "in-memory",

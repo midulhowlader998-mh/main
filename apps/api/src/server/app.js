@@ -80,7 +80,11 @@ export const HSTS_HEADER = "max-age=31536000; includeSubDomains";
 // no-store security header above and poison shared caches across
 // tenant hosts (steps 41-45 cache contract).
 const SAFE_HANDLER_HEADER =
-  /^(cache-control|vary|retry-after|ratelimit-[a-z]+|www-authenticate)$/i;
+  /^(cache-control|vary|retry-after|ratelimit-[a-z]+|www-authenticate|location)$/i;
+// Location (steps 406-410 slug redirect) is same-origin API
+// paths only: a handler can never redirect a caller off-site
+// or to a non-API path through this allowlist.
+const SAFE_LOCATION = /^\/api\/v1\/[A-Za-z0-9._~!$&'()*+,;=:@%\/-]*$/;
 const SAFE_CACHE_CONTROL =
   /^(?:private|no-store|no-cache)(?:\s*,\s*(?:private|no-store|no-cache))*$/i;
 export function safeHandlerHeaders(headers) {
@@ -88,7 +92,8 @@ export function safeHandlerHeaders(headers) {
   return Object.fromEntries(Object.entries(headers).filter(([k, v]) =>
     SAFE_HANDLER_HEADER.test(k) && typeof v === "string" &&
     !/[\r\n]/.test(v) &&
-    (k.toLowerCase() !== "cache-control" || SAFE_CACHE_CONTROL.test(v.trim()))));
+    (k.toLowerCase() !== "cache-control" || SAFE_CACHE_CONTROL.test(v.trim())) &&
+    (k.toLowerCase() !== "location" || SAFE_LOCATION.test(v.trim()))));
 }
 
 // Binary answers (steps 106-110 invoice PDF): a handler returning
