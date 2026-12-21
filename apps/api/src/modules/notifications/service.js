@@ -6,6 +6,11 @@ import {
   isQuietTime, quietHoursEnd,
 } from "./preferences.js";
 import { validateDestination } from "./providers.js";
+import {
+  requireId, optionalKey, validateVars, validateDestinations,
+  validatePriority, validateAction, validateLimit,
+  encodeCursor, decodeCursor, maskDestination, redactVars,
+} from "./validation.js";
 import { createRetryPolicy } from "./retry.js";
 import { MemoryStore } from "./store.js";
 
@@ -99,14 +104,16 @@ export class NotificationService {
   }
 
   // ---- preferences ------------------------------------------------------
-  #prefsKey(tenantId, userId) { return `${tenantId}:${userId}`; }
+  // JSON scope, never `${tenantId}:${userId}`: separator characters
+  // in an id must not forge another tenant/user preference row.
+  #prefsKey(tenantId, userId) { return JSON.stringify([tenantId, userId]); }
   getPreferences(tenantId, userId) {
+    requireId(tenantId, "tenantId"); requireId(userId, "userId");
     return structuredClone(
       this.store.preferences.get(this.#prefsKey(tenantId, userId)) ?? defaultPreferences());
   }
   setPreferences(tenantId, userId, input) {
-    if (!tenantId || !userId)
-      throw new NotificationError("INVALID_REQUEST", "tenantId and userId are required");
+    requireId(tenantId, "tenantId"); requireId(userId, "userId");
     const next = validatePreferences(input, this.getPreferences(tenantId, userId));
     this.store.preferences.set(this.#prefsKey(tenantId, userId), next);
     return structuredClone(next);
@@ -117,35 +124,46 @@ export class NotificationService {
     tenantId, userId, senderId = null, templateId, vars = {}, channels = ["in_app"],
     locale = null, category = null, destinations = {},
     idempotencyKey = null, dedupeKey = null,
-    priority = 0, scheduledFor = null,
+    priority = 0, scheduledFor = null, action = null,
   } = {}) {
-    if (!tenantId || !userId || !templateId)
-      throw new NotificationError("INVALID_REQUEST", "tenantId, userId and templateId are required");
-    if (senderId !== null && (typeof senderId !== "string" || !senderId))
-      throw new NotificationError("INVALID_REQUEST", "senderId must be a non-empty string or null");
+    requireId(tenantId, "tenantId"); requireId(userId, "userId");
+    requireId(templateId, "templateId");
+    if (senderId !== null) requireId(senderId, "senderId");
+    vars = validateVars(vars);
+    destinations = validateDestinations(destinations);
+    idempotencyKey = optionalKey(idempotencyKey, "idempotencyKey");
+    dedupeKey = optionalKey(dedupeKey, "dedupeKey");
+    const safeAction = validateAction(action);
     if (!Array.isArray(channels) || channels.length === 0)
       throw new NotificationError("INVALID_REQUEST", "channels must be a non-empty array");
     const uniqueChannels = [...new Set(channels)];
     for (const c of uniqueChannels)
       if (!CHANNELS.includes(c))
         throw new NotificationError("INVALID_REQUEST", `unknown channel: ${c}`);
-    if (!Number.isInteger(priority))
-      throw new NotificationError("INVALID_REQUEST", "priority must be an integer");
+    validatePriority(priority);
 
     const prefs = this.getPreferences(tenantId, userId);
     const effectiveLocale = locale ?? prefs.locale;
     const rendered = this.templates.render(templateId, effectiveLocale, vars);
-    const effectiveCategory = category ?? rendered.category;
-    if (!["security", "transactional", "learning", "social", "marketing"].includes(effectiveCategory))
-      throw new NotificationError("INVALID_REQUEST", `unknown category: ${effectiveCategory}`);
+    // Category is the template's, never the caller's: relabelling a
+    // learning/marketing message "security" would bypass opt-out
+    // and quiet hours. A mismatched caller value is a loud error.
+    const effectiveCategory = rendered.category;
+    if (category !== null && category !== effectiveCategory)
+      throw new NotificationError("INVALID_REQUEST",
+        `category is fixed by the template (${effectiveCategory}), not the caller`);
     const critical = CRITICAL_CATEGORIES.includes(effectiveCategory);
 
     const now = this.clock();
     let dueAt = scheduledFor ? new Date(scheduledFor) : now;
     if (Number.isNaN(dueAt.getTime()))
       throw new NotificationError("INVALID_REQUEST", "scheduledFor must be a valid date");
+    if (dueAt.getTime() > now.getTime() + 366 * 86400000)
+      throw new NotificationError("INVALID_REQUEST",
+        "scheduledFor may be at most 366 days ahead");
     const hash = payloadHash({ tenantId, userId, senderId, templateId, vars, channels: uniqueChannels,
-      locale: effectiveLocale, category: effectiveCategory, destinations });
+      locale: effectiveLocale, category: effectiveCategory, destinations,
+      action: safeAction });
     // SEC-17 scope key, JSON-encoded so no component can forge
     // another scope with separator characters.
     const principal = `account:${senderId ?? userId}`;
@@ -175,6 +193,7 @@ export class NotificationService {
       id: this.idGen(), tenantId, userId, senderId, templateId,
       category: effectiveCategory, locale: effectiveLocale,
       vars: structuredClone(vars), rendered,
+      ...(safeAction ? { action: safeAction } : {}),
       idempotencyKey, dedupeKey, priority, createdAt: now.toISOString(),
     };
     this.store.notifications.set(notification.id, notification);
@@ -219,15 +238,32 @@ export class NotificationService {
     const notification = this.store.notifications.get(notificationId);
     if (!notification)
       throw new NotificationError("NOT_FOUND", `unknown notification: ${notificationId}`);
+    // Views leave the service (sender/moderator screens): secret
+    // template vars (OTP code, reset link) and raw destinations
+    // (email/phone/push token) are redacted/masked here. The
+    // stored record is untouched; dispatch uses it directly.
+    const view = structuredClone(notification);
+    view.vars = redactVars(view.vars);
+    if (view.rendered && notification.category === "security") {
+      // Rendered security text embeds the secret itself.
+      view.rendered = { ...view.rendered, subject: view.rendered.subject,
+        body: "[redacted]", bodyHtml: "[redacted]", sms: "[redacted]",
+        pushBody: "[redacted]" };
+    }
     return {
-      notification: structuredClone(notification),
-      deliveries: this.store.deliveriesOf(notificationId).map((d) => structuredClone(d)),
+      notification: view,
+      deliveries: this.store.deliveriesOf(notificationId).map((d) => {
+        const copy = structuredClone(d);
+        copy.destination = maskDestination(copy.channel, copy.destination);
+        return copy;
+      }),
     };
   }
   getNotification(id) { return this.#view(id); }
 
   // ---- dispatch ---------------------------------------------------------
   async processQueue({ limit = 100 } = {}) {
+    limit = validateLimit(limit, { def: 100, max: 1000 });
     const now = this.clock();
     const due = [...this.store.deliveries.values()]
       .filter((d) => d.status === "queued" && new Date(d.nextAttemptAt) <= now)
@@ -238,13 +274,26 @@ export class NotificationService {
       })
       .slice(0, limit);
     const summary = { considered: due.length, sent: 0, delivered: 0, failed: 0,
-      retried: 0, noProvider: 0, skippedKillSwitch: 0, deferredQuietHours: 0 };
+      retried: 0, noProvider: 0, skippedKillSwitch: 0, deferredQuietHours: 0,
+      suppressed: 0 };
     for (const delivery of due) {
       if (delivery.status !== "queued") continue; // claimed by a parallel run
       if (this.isKilled(delivery.channel)) { summary.skippedKillSwitch++; continue; }
       const notification = this.store.notifications.get(delivery.notificationId);
       const critical = CRITICAL_CATEGORIES.includes(notification.category);
       const prefs = this.getPreferences(delivery.tenantId, delivery.userId);
+      // Preferences are re-checked at dispatch, not only enqueue:
+      // opting out while a message is queued/scheduled/quiet-held
+      // must stop it. Critical (security) still bypasses opt-out.
+      if (!critical && (prefs.channels[delivery.channel] === false
+          || prefs.categories[notification.category] === false)) {
+        delivery.status = "suppressed";
+        delivery.reason = prefs.channels[delivery.channel] === false
+          ? "channel_opt_out" : "category_opt_out";
+        delivery.updatedAt = now.toISOString();
+        summary.suppressed++;
+        continue; // also counted in stats().byStatus.suppressed
+      }
       if (!critical && isQuietTime(prefs.quietHours, now)) {
         delivery.nextAttemptAt = quietHoursEnd(prefs.quietHours, now).toISOString();
         delivery.reason = "quiet_hours";
@@ -384,30 +433,96 @@ export class NotificationService {
   }
 
   // ---- in-app inbox -----------------------------------------------------
-  listInbox(tenantId, userId, { unreadOnly = false, limit = 50 } = {}) {
+  // One sorted source for list, page and unread count, so the bell
+  // number and the list can never disagree. Newest first; insertion
+  // order breaks same-millisecond ties (ids are random).
+  #inboxRows(predicate) {
+    const insertion = new Map(
+      [...this.store.deliveries.keys()].map((id, i) => [id, i]));
     return [...this.store.deliveries.values()]
-      .filter((d) => d.channel === "in_app" && d.tenantId === tenantId
-        && d.userId === userId && d.status === "delivered"
-        && (!unreadOnly || !d.readAt))
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      .slice(0, limit)
-      .map((d) => {
-        const n = this.store.notifications.get(d.notificationId);
-        return { deliveryId: d.id, notificationId: n.id, templateId: n.templateId,
-          category: n.category, subject: n.rendered.subject, body: n.rendered.body,
-          createdAt: d.createdAt, deliveredAt: d.deliveredAt, readAt: d.readAt };
-      });
+      .filter(predicate)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt)
+        || insertion.get(b.id) - insertion.get(a.id));
+  }
+  #inboxItem(d) {
+    const n = this.store.notifications.get(d.notificationId);
+    return { deliveryId: d.id, notificationId: n.id, templateId: n.templateId,
+      category: n.category, subject: n.rendered.subject, body: n.rendered.body,
+      action: n.action ?? null,
+      createdAt: d.createdAt, deliveredAt: d.deliveredAt, readAt: d.readAt };
+  }
+  #page(rows, { unreadOnly = false, limit = 50, cursor = null } = {}) {
+    const capped = validateLimit(limit);
+    const after = decodeCursor(cursor);
+    const unreadCount = rows.filter((d) => !d.readAt).length;
+    let visible = unreadOnly ? rows.filter((d) => !d.readAt) : rows;
+    const total = visible.length;
+    if (after) {
+      const idx = visible.findIndex((d) => d.id === after.deliveryId
+        && d.createdAt === after.createdAt);
+      if (idx === -1)
+        throw new NotificationError("INVALID_CURSOR",
+          "inbox cursor does not match this inbox");
+      visible = visible.slice(idx + 1);
+    }
+    const slice = visible.slice(0, capped);
+    const items = slice.map((d) => this.#inboxItem(d));
+    return {
+      items,
+      // total always means the whole (unread-filtered) inbox, on
+      // every page; remaining is what is left after the cursor.
+      // The two must never be conflated or the count jumps mid-scroll.
+      total,
+      remaining: visible.length,
+      unreadCount,
+      nextCursor: visible.length > capped
+        ? encodeCursor(items[items.length - 1]) : null,
+    };
+  }
+  listInboxPage(tenantId, userId, options = {}) {
+    requireId(tenantId, "tenantId"); requireId(userId, "userId");
+    return this.#page(this.#inboxRows((d) => d.channel === "in_app"
+      && d.tenantId === tenantId && d.userId === userId
+      && d.status === "delivered"), options);
+  }
+  listInbox(tenantId, userId, options = {}) {
+    return this.listInboxPage(tenantId, userId, options).items;
   }
   unreadCount(tenantId, userId) {
-    return this.listInbox(tenantId, userId, { unreadOnly: true, limit: Infinity }).length;
+    requireId(tenantId, "tenantId"); requireId(userId, "userId");
+    return this.#inboxRows((d) => d.channel === "in_app"
+      && d.tenantId === tenantId && d.userId === userId
+      && d.status === "delivered" && !d.readAt).length;
   }
   markRead(tenantId, userId, notificationId) {
+    requireId(tenantId, "tenantId"); requireId(userId, "userId");
+    requireId(notificationId, "notificationId");
     const delivery = this.store.deliveriesOf(notificationId)
       .find((d) => d.channel === "in_app" && d.tenantId === tenantId && d.userId === userId);
     if (!delivery || delivery.status !== "delivered")
       throw new NotificationError("NOT_FOUND", "no delivered in-app notification for this user");
     if (!delivery.readAt) delivery.readAt = this.clock().toISOString();
     return structuredClone(delivery);
+  }
+  /** Mark every unread inbox item read. Idempotent: a double tap
+   *  marks 0 the second time and the count stays 0. */
+  markAllRead(tenantId, userId) {
+    requireId(tenantId, "tenantId"); requireId(userId, "userId");
+    const marked = this.#markAll((d) => d.channel === "in_app"
+      && d.tenantId === tenantId && d.userId === userId
+      && d.status === "delivered");
+    return { marked, unreadCount: this.unreadCount(tenantId, userId) };
+  }
+  #markAll(predicate) {
+    const now = this.clock().toISOString();
+    let marked = 0;
+    for (const d of this.store.deliveries.values()) {
+      if (!predicate(d) || d.readAt) continue;
+      d.readAt = now;
+      d.updatedAt = now;
+      marked++;
+    }
+    return marked;
   }
 
   // ---- own inbox incl. tenant invites (Wave 27) -------------------------
@@ -429,37 +544,58 @@ export class NotificationService {
     return this.store.notifications.get(delivery.notificationId)
       ?.templateId === "tenant_invite";
   }
-  listOwnInbox(userId, { tenantId = null, unreadOnly = false, limit = 50 } = {}) {
-    if (!userId)
-      throw new NotificationError("INVALID_REQUEST", "userId is required");
-    // Newest first; insertion order breaks same-millisecond ties
-    // (delivery ids are random, so they must not decide order).
-    const insertion = new Map(
-      [...this.store.deliveries.keys()].map((id, i) => [id, i]));
-    return [...this.store.deliveries.values()]
-      .filter((d) => this.#ownVisible(d, userId, tenantId)
-        && (!unreadOnly || !d.readAt))
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt)
-        || insertion.get(b.id) - insertion.get(a.id))
-      .slice(0, limit)
-      .map((d) => {
-        const n = this.store.notifications.get(d.notificationId);
-        return { deliveryId: d.id, notificationId: n.id, templateId: n.templateId,
-          category: n.category, subject: n.rendered.subject, body: n.rendered.body,
-          createdAt: d.createdAt, deliveredAt: d.deliveredAt, readAt: d.readAt };
-      });
+  listOwnInboxPage(userId, { tenantId = null, ...options } = {}) {
+    requireId(userId, "userId");
+    if (tenantId !== null) requireId(tenantId, "tenantId");
+    return this.#page(
+      this.#inboxRows((d) => this.#ownVisible(d, userId, tenantId)), options);
+  }
+  listOwnInbox(userId, options = {}) {
+    return this.listOwnInboxPage(userId, options).items;
   }
   unreadOwnCount(userId, { tenantId = null } = {}) {
-    return this.listOwnInbox(userId,
-      { tenantId, unreadOnly: true, limit: Infinity }).length;
+    requireId(userId, "userId");
+    if (tenantId !== null) requireId(tenantId, "tenantId");
+    return this.#inboxRows((d) => this.#ownVisible(d, userId, tenantId)
+      && !d.readAt).length;
   }
   markOwnRead(userId, notificationId, { tenantId = null } = {}) {
+    requireId(userId, "userId"); requireId(notificationId, "notificationId");
+    if (tenantId !== null) requireId(tenantId, "tenantId");
     const delivery = this.store.deliveriesOf(notificationId)
       .find((d) => this.#ownVisible(d, userId, tenantId));
     if (!delivery)
       throw new NotificationError("NOT_FOUND", "no delivered in-app notification for this user");
     if (!delivery.readAt) delivery.readAt = this.clock().toISOString();
     return structuredClone(delivery);
+  }
+  markAllOwnRead(userId, { tenantId = null } = {}) {
+    requireId(userId, "userId");
+    if (tenantId !== null) requireId(tenantId, "tenantId");
+    const marked = this.#markAll((d) => this.#ownVisible(d, userId, tenantId));
+    return { marked, unreadCount: this.unreadOwnCount(userId, { tenantId }) };
+  }
+  /**
+   * Open one own notification: marks it read and resolves its
+   * action target. `targetExists(action)` is the host's existence
+   * check; a deleted subject yields action:null +
+   * targetMissing:true (honest screen state), never a dead link
+   * and never an error that hides the notification itself.
+   * Another user's / another tenant's id is NOT_FOUND.
+   */
+  openOwnNotification(userId, notificationId,
+      { tenantId = null, targetExists = null } = {}) {
+    const delivery = this.markOwnRead(userId, notificationId, { tenantId });
+    const item = this.#inboxItem(
+      this.store.deliveries.get(delivery.id));
+    const missing = Boolean(item.action)
+      && typeof targetExists === "function"
+      && targetExists(item.action) === false;
+    return {
+      item: { ...item, action: missing ? null : item.action },
+      targetMissing: missing,
+      unreadCount: this.unreadOwnCount(userId, { tenantId }),
+    };
   }
 
   stats() { return this.store.stats(); }
