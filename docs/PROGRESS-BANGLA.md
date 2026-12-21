@@ -872,11 +872,72 @@ QA Engineer → Security চক্র; সমস্যা পেলে Architect
   scanner, ওয়েব/মোবাইল পর্দা, স্থায়ী সংগ্রহ। কোনোটিই
   পাস বলে চালানো হয়নি। গ্রাহক ০, আয় ০, পাইলট ০।
 
+## ধাপ ৪৬৬–৪৯০-এর গোনা প্রমাণ
+
+- পাঁচ বিষয় সমান্তরাল চক্র, সংঘর্ষ নেই: অ্যাফিলিয়েট
+  `earning/affiliate` ২০/২০, কুপন `shop/coupon`
+  ২৩/২৩, বান্ডল `shop/bundle` ৩৪/৩৪, কমিউনিটি গ্রুপ
+  `community/community-group` ৩০/৩০, ফোরাম
+  `community/forum` ২৪/২৪ — মোট ১৩১/১৩১, Coordinator
+  নিজে চালিয়ে যাচাই। স্থিতিশীলতা যাচাইয়ের পর merge।
+- Coordinator ৮৭টি route জীবন্ত পথে বসিয়েছেন
+  (অ্যাফিলিয়েট ১৭, কুপন ৯, বান্ডল ২২, কমিউনিটি গ্রুপ
+  ১০, ফোরাম ২৯), প্রতিটি ঠিক একবার, নতুন RBAC code
+  ছাড়া; মডিউল নাম earning/shop/community (ভুয়া নাম
+  নেই), catalog ৪৯-ই থাকে। Router ১৮৫৩ → ১৯৪০।
+  সংঘর্ষ মেলানো: কমিউনিটি গ্রুপের spec জীবন্ত community
+  groups route-এর সঙ্গে মিলত বলে
+  `community/member-groups`-এ — জীবন্ত route অক্ষত।
+  বান্ডলের প্রস্তাবিত নতুন অনুমতি code তৈরি হয়নি:
+  `shop.audit.read` → বিদ্যমান `tenant.audit.read`,
+  `shop.bundle.dispute.resolve` ও
+  `shop.bundle.entitlement.moderate` → বিদ্যমান
+  `tenant.content.moderate`, প্রতি অনুরোধে আসল grant
+  থেকে।
+- ভূমিকা tenant membership থেকে প্রতি অনুরোধে;
+  মালিক/পরিচালক/কর্মী নিজ tenant-এ বিক্রেতা, বাকিরা
+  প্রচারক/ক্রেতা। কোনো tenant ব্যবহারকারী অ্যাফিলিয়েট
+  ops, প্ল্যাটফর্ম-বহনকারী কুপনের স্রষ্টা, ফোরাম
+  মডারেটর বা কমিউনিটি মডারেটর নন — ওই পথগুলো বাতিল,
+  টাকা বা প্রাপ্তবয়স্ক দাবি মুখের কথায় হয় না।
+- বাঁধা বনাম আটকানো সৎ: কুপনের audit chain বাঁধা
+  (বিক্রেতা কুপনের সারি আসল, fail-closed); অ্যাফিলিয়েটের
+  catalog/sale/refund/identity-risk বাঁধা নয় (লিংক
+  তৈরি সৎ ৫০৩, আয় গণনা-করা খালি), কুপনের catalog/
+  order/ledger বাঁধা নয় (quote/redemption সৎ ৫০৩),
+  বান্ডলের catalog/consent/payment/entitlement/refund/
+  notify বাঁধা নয় (তৈরি সৎ ৫০৩, তালিকা গণনা-করা
+  খালি, প্রবেশাধিকার কখনো নয়), কমিউনিটি গ্রুপ ও
+  ফোরামের প্রাপ্তবয়স্ক যাচাই বাঁধা নয়
+  (`adultVerified:false`, `ageBand:"unknown"` — গ্রুপ
+  সৎ `ADULT_ONLY`, ফোরামে লেখা সৎ `AGE_RESTRICTED`),
+  ফোরামের membership/reputation/search বাঁধা নয়।
+- pg-proof পুনঃগণনা: scope ১১৬ → ১২১ (১২০ মডিউল
+  scope + platform; নতুন earning-affiliate, shop-coupon,
+  shop-bundle, community-community-group,
+  community-forum), migration ১৯৮ → ২০৩, প্রতিটির down
+  আছে (আসল PostgreSQL প্রয়োগ প্রমাণিত নয়)।
+- গোনা ফল: merge regression আসল HTTP-তে ২/২, syntax
+  ১৪৪৭/১৪৪৭, OpenAPI ১৯৪০ operation (৬৬৯ আসল schema,
+  ১২৭১ envelope-only), ১৭০৪ path, ৪৯ মডিউল, drift
+  নেই; পুরো রিপো ৪৭০৮/৪৭০৮ পাস, ব্যর্থ ০, typecheck
+  ত্রুটি ০। বিস্তারিত
+  `docs/qa/steps-0466-0490-merge-qa.md`।
+- আটকানো: আসল PostgreSQL migration/RLS ও জীবন্ত
+  pg-proof, অ্যাফিলিয়েটের catalog ও যাচাইকৃত বিক্রি/
+  ফেরত উৎস, কুপনের catalog/অর্ডার/ledger, বান্ডলের
+  catalog/সম্মতি/পরিশোধ/entitlement/ফেরত, প্রাপ্তবয়স্ক
+  যাচাইয়ের উৎস, ফোরামের membership/reputation/search,
+  ops/moderator grant, ওয়েব/মোবাইল পর্দা, স্থায়ী
+  সংগ্রহ। কোনোটিই পাস বলে চালানো হয়নি। গ্রাহক ০, আয়
+  ০, পাইলট ০।
+
 ## পরের ধাপ
 
-ধাপ ৪৬৬ থেকে সমান্তরাল ৫ বিষয় (২৫ ধাপ): অ্যাফিলিয়েট
-(৪৬৬–৪৭০), কুপন (৪৭১–৪৭৫), বান্ডল (৪৭৬–৪৮০),
-কমিউনিটি গ্রুপ (৪৮১–৪৮৫), ফোরাম (৪৮৬–৪৯০) —
-পরস্পর-ছোঁয়াহীন ফাইল, যৌথ ফাইল Coordinator-এর, প্রতি
-বিষয়ে Architect → Developer → QA → Security, সংঘর্ষে থামা,
-মান আগে। বাকি ধাপ ৪৬৬–১০০০, বাকি ১০৭ বিষয়।
+ধাপ ৪৯১ থেকে সমান্তরাল ৫ বিষয় (২৫ ধাপ): চ্যাট
+(৪৯১–৪৯৫), মডারেশন (৪৯৬–৫০০), রিপোর্ট ব্যবস্থা
+(৫০১–৫০৫), অনুসন্ধান মান (৫০৬–৫১০), প্রতারণা
+প্রতিরোধ (৫১১–৫১৫) — পরস্পর-ছোঁয়াহীন ফাইল, যৌথ
+ফাইল Coordinator-এর, প্রতি বিষয়ে Architect →
+Developer → QA → Security, সংঘর্ষে থামা, মান আগে।
+বাকি ধাপ ৪৯১–১০০০, বাকি ১০২ বিষয়।

@@ -2478,6 +2478,257 @@
         }
       }
     },
+    "/api/v1/affiliate/clicks": {
+      "post": {
+        "operationId": "earning_post_api_v1_affiliate_clicks",
+        "summary": "POST /api/v1/affiliate/clicks",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "earning"
+        ],
+        "x-module": "earning",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/affiliate/conversions": {
+      "post": {
+        "operationId": "earning_post_api_v1_affiliate_conversions",
+        "summary": "POST /api/v1/affiliate/conversions",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "earning"
+        ],
+        "x-module": "earning",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/affiliate/conversions/{conversionId}/finalize": {
+      "post": {
+        "operationId": "earning_post_api_v1_affiliate_conversions_by_conversionId_finalize",
+        "summary": "POST /api/v1/affiliate/conversions/:conversionId/finalize",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "earning"
+        ],
+        "x-module": "earning",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "conversionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/affiliate/conversions/{conversionId}/refund": {
+      "post": {
+        "operationId": "earning_post_api_v1_affiliate_conversions_by_conversionId_refund",
+        "summary": "POST /api/v1/affiliate/conversions/:conversionId/refund",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "earning"
+        ],
+        "x-module": "earning",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "conversionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/affiliate/disclosure": {
+      "post": {
+        "operationId": "earning_post_api_v1_affiliate_disclosure",
+        "summary": "POST /api/v1/affiliate/disclosure",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "earning"
+        ],
+        "x-module": "earning",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
     "/api/v1/ai/admin/budgets/{userId}": {
       "post": {
         "operationId": "ai_post_api_v1_ai_admin_budgets_by_userId",
@@ -9564,234 +9815,3 @@
             "$ref": "#/components/parameters/CsrfToken"
           }
         ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "reason"
-                ],
-                "properties": {
-                  "reason": {
-                    "description": "Required truthy value (any JSON type; stored as sent). Absent/null/empty is 400 REASON_REQUIRED. The actor is the session account, never body-supplied."
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Hold set. Protective action: never kill-switch gated.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "tenantId",
-                        "legalHold"
-                      ],
-                      "properties": {
-                        "tenantId": {
-                          "type": "string"
-                        },
-                        "legalHold": {
-                          "oneOf": [
-                            {
-                              "type": "null"
-                            },
-                            {
-                              "type": "object",
-                              "required": [
-                                "by",
-                                "reason",
-                                "at"
-                              ],
-                              "properties": {
-                                "by": {
-                                  "type": "string",
-                                  "description": "Session account that set the hold."
-                                },
-                                "reason": {
-                                  "description": "Reason as sent (any truthy JSON value)."
-                                },
-                                "at": {
-                                  "type": "string",
-                                  "format": "date-time"
-                                }
-                              },
-                              "additionalProperties": false
-                            }
-                          ]
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "400 REASON_REQUIRED.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      }
-    },
-    "/api/v1/audit/legal-hold/release": {
-      "post": {
-        "operationId": "audit_post_api_v1_audit_legal_hold_release",
-        "summary": "Release the tenant chain's legal hold",
-        "description": "Verified session plus the RBAC grant `tenant.data.delete` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "audit"
-        ],
-        "x-module": "audit",
-        "x-permission": "tenant.data.delete",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "reason"
-                ],
-                "properties": {
-                  "reason": {
-                    "description": "Required truthy value (any JSON type; stored as sent). Absent/null/empty is 400 REASON_REQUIRED. The actor is the session account, never body-supplied."
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Hold released; released is the prior hold or null.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "tenantId",
-                        "released"
-                      ],
-                      "properties": {
-                        "tenantId": {
-                          "type": "string"
-                        },
-                        "released": {
-                          "oneOf": [
-                            {
-                              "type": "null"
-                            },
-                            {
-                              "type": "object",
-                              "required": [
-                                "by",
-                                "reason",
-                                "at"
-                              ],
-                              "properties": {
-                                "by": {
-                                  "type": "string",
-                                  "description": "Session account that set the hold."
-                                },
-                                "reason": {
-                                  "description": "Reason as sent (any truthy JSON value)."
-                                },
-                                "at": {
-                                  "type": "string",
-                                  "format": "date-time"
-                                }
-                              },
-                              "additionalProperties": false
-                            }
-                          ]
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "400 REASON_REQUIRED.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {

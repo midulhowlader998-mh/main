@@ -1,3 +1,1079 @@
+                              "additionalProperties": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "description": "Emoji to count; only emoji present appear."
+                            },
+                            "myReactions": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              },
+                              "description": "Emoji the caller reacted with."
+                            },
+                            "readBy": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "required": [
+                                  "userId",
+                                  "readAt"
+                                ],
+                                "properties": {
+                                  "userId": {
+                                    "type": "string"
+                                  },
+                                  "readAt": {
+                                    "type": "string",
+                                    "format": "date-time"
+                                  }
+                                },
+                                "additionalProperties": false
+                              },
+                              "description": "Only participants who actually marked read past this message."
+                            },
+                            "holdReason": {
+                              "type": "string",
+                              "description": "Present only while status is \"held\": \"under_review\" for the author, the real trigger for moderators."
+                            },
+                            "editHistory": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "required": [
+                                  "body",
+                                  "at"
+                                ],
+                                "properties": {
+                                  "body": {
+                                    "type": "string"
+                                  },
+                                  "at": {
+                                    "type": "string",
+                                    "format": "date-time"
+                                  }
+                                },
+                                "additionalProperties": false
+                              },
+                              "description": "Present only in moderator views, never for participants."
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "created": {
+                          "const": true
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400 INVALID_BODY (non-string/blank), BODY_TOO_LONG (over 4000 chars), INVALID_ID (clientMessageId shape), or INVALID_REPLY_TARGET.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED (tenant gate) or BLOCKED (direct chat blocked either way).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404 CONVERSATION_NOT_FOUND — unknown, other-tenant, or the caller is not an active participant.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409 CONVERSATION_ARCHIVED (read-only) or IDEMPOTENCY_CONFLICT (clientMessageId reused with a different body).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "description": "429 RATE_LIMITED — global limit or the send bucket (default 30/minute); an idempotent replay is not charged.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "description": "503 MODULE_DISABLED — chat sending/module kill-switch is off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/chat/conversations/{id}/mute": {
+      "post": {
+        "operationId": "chat_post_api_v1_chat_conversations_by_id_mute",
+        "summary": "POST /api/v1/chat/conversations/:id/mute",
+        "description": "Verified session plus the RBAC grant `tenant.resource.create` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "chat"
+        ],
+        "x-module": "chat",
+        "x-permission": "tenant.resource.create",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/chat/conversations/{id}/read": {
+      "post": {
+        "operationId": "chat_post_api_v1_chat_conversations_by_id_read",
+        "summary": "Mark messages read up to a seq (monotonic)",
+        "description": "Verified session plus the RBAC grant `tenant.resource.create` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "chat"
+        ],
+        "x-module": "chat",
+        "x-permission": "tenant.resource.create",
+        "x-schema-status": "documented",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Only upToSeq is read. Receipts are recorded per message actually crossed; nothing is inferred.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "upToSeq": {
+                    "type": "number",
+                    "description": "Optional; absent marks everything read. Read with Number(): floored, clamped to 0..lastSeq, and a non-numeric value becomes 0 (marks nothing). Marking an older seq never un-reads."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The caller's read position after the mark.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "conversationId",
+                        "lastReadSeq",
+                        "unreadCount"
+                      ],
+                      "properties": {
+                        "conversationId": {
+                          "type": "string"
+                        },
+                        "lastReadSeq": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "unreadCount": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404 CONVERSATION_NOT_FOUND — unknown, other-tenant, or not an active participant.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "description": "503 MODULE_DISABLED — chat module kill-switch is off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/chat/conversations/{id}/transfer-ownership": {
+      "post": {
+        "operationId": "chat_post_api_v1_chat_conversations_by_id_transfer_ownership",
+        "summary": "POST /api/v1/chat/conversations/:id/transfer-ownership",
+        "description": "Verified session plus the RBAC grant `tenant.resource.create` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "chat"
+        ],
+        "x-module": "chat",
+        "x-permission": "tenant.resource.create",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/chat/messages/{id}": {
+      "patch": {
+        "operationId": "chat_patch_api_v1_chat_messages_by_id",
+        "summary": "Edit the caller's message (default 15-minute window)",
+        "description": "Verified session plus the RBAC grant `tenant.resource.create` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "chat"
+        ],
+        "x-module": "chat",
+        "x-permission": "tenant.resource.create",
+        "x-schema-status": "documented",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Only body is read. An edit that trips screening moves a visible message to \"held\"; the response status says so.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "body"
+                ],
+                "properties": {
+                  "body": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000,
+                    "description": "Trimmed, 1-4000 chars after trimming (default maxBodyLength). A non-string value is 400 INVALID_BODY, never coerced."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated message view.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "conversationId",
+                        "tenantId",
+                        "seq",
+                        "authorId",
+                        "status",
+                        "body",
+                        "replyToId",
+                        "clientMessageId",
+                        "createdAt",
+                        "visibleAt",
+                        "editedAt",
+                        "editCount",
+                        "deletedAt",
+                        "deletedBy",
+                        "reactions",
+                        "myReactions",
+                        "readBy"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "conversationId": {
+                          "type": "string"
+                        },
+                        "tenantId": {
+                          "type": "string"
+                        },
+                        "seq": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "description": "Per-conversation sequence, from 1."
+                        },
+                        "authorId": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "visible",
+                            "held",
+                            "rejected",
+                            "deleted"
+                          ]
+                        },
+                        "body": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Null tombstone for deleted/rejected messages (moderators still see the retained body in moderation views)."
+                        },
+                        "replyToId": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "clientMessageId": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "visibleAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "editedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "editCount": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "deletedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "deletedBy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "reactions": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "description": "Emoji to count; only emoji present appear."
+                        },
+                        "myReactions": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          },
+                          "description": "Emoji the caller reacted with."
+                        },
+                        "readBy": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "userId",
+                              "readAt"
+                            ],
+                            "properties": {
+                              "userId": {
+                                "type": "string"
+                              },
+                              "readAt": {
+                                "type": "string",
+                                "format": "date-time"
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "description": "Only participants who actually marked read past this message."
+                        },
+                        "holdReason": {
+                          "type": "string",
+                          "description": "Present only while status is \"held\": \"under_review\" for the author, the real trigger for moderators."
+                        },
+                        "editHistory": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "body",
+                              "at"
+                            ],
+                            "properties": {
+                              "body": {
+                                "type": "string"
+                              },
+                              "at": {
+                                "type": "string",
+                                "format": "date-time"
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "description": "Present only in moderator views, never for participants."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400 INVALID_BODY or BODY_TOO_LONG.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED (tenant gate) or NOT_AUTHOR (only the author edits).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404 MESSAGE_NOT_FOUND (unknown id) or CONVERSATION_NOT_FOUND (caller no longer participates).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409 MESSAGE_NOT_EDITABLE (deleted/rejected), CONVERSATION_ARCHIVED, or EDIT_WINDOW_CLOSED (past the edit window).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "description": "429 RATE_LIMITED — global limit or the edit bucket (default 30/minute).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "description": "503 MODULE_DISABLED — chat sending/module kill-switch is off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "chat_delete_api_v1_chat_messages_by_id",
+        "summary": "Delete a message (author, or tenant moderator; tombstone stays)",
+        "description": "Verified session plus the RBAC grant `tenant.resource.create` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "chat"
+        ],
+        "x-module": "chat",
+        "x-permission": "tenant.resource.create",
+        "x-schema-status": "documented",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "No body fields are read.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The tombstoned message (body null for participants). Deleting an already-deleted message returns it again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "conversationId",
+                        "tenantId",
+                        "seq",
+                        "authorId",
+                        "status",
+                        "body",
+                        "replyToId",
+                        "clientMessageId",
+                        "createdAt",
+                        "visibleAt",
+                        "editedAt",
+                        "editCount",
+                        "deletedAt",
+                        "deletedBy",
+                        "reactions",
+                        "myReactions",
+                        "readBy"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "conversationId": {
+                          "type": "string"
+                        },
+                        "tenantId": {
+                          "type": "string"
+                        },
+                        "seq": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "description": "Per-conversation sequence, from 1."
+                        },
+                        "authorId": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "visible",
+                            "held",
+                            "rejected",
+                            "deleted"
+                          ]
+                        },
+                        "body": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Null tombstone for deleted/rejected messages (moderators still see the retained body in moderation views)."
+                        },
+                        "replyToId": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "clientMessageId": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "visibleAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "editedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "editCount": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "deletedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "deletedBy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "reactions": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "description": "Emoji to count; only emoji present appear."
+                        },
+                        "myReactions": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          },
+                          "description": "Emoji the caller reacted with."
+                        },
+                        "readBy": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "userId",
+                              "readAt"
+                            ],
+                            "properties": {
+                              "userId": {
+                                "type": "string"
+                              },
+                              "readAt": {
+                                "type": "string",
+                                "format": "date-time"
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "description": "Only participants who actually marked read past this message."
+                        },
+                        "holdReason": {
+                          "type": "string",
+                          "description": "Present only while status is \"held\": \"under_review\" for the author, the real trigger for moderators."
+                        },
+                        "editHistory": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "body",
+                              "at"
+                            ],
+                            "properties": {
+                              "body": {
+                                "type": "string"
+                              },
+                              "at": {
+                                "type": "string",
+                                "format": "date-time"
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "description": "Present only in moderator views, never for participants."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404 MESSAGE_NOT_FOUND — unknown id, or the caller is neither author nor moderator (indistinguishable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "description": "503 MODULE_DISABLED — chat sending/module kill-switch is off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/chat/messages/{id}/reactions": {
+      "post": {
+        "operationId": "chat_post_api_v1_chat_messages_by_id_reactions",
+        "summary": "Toggle the caller's emoji reaction on a visible message",
+        "description": "Verified session plus the RBAC grant `tenant.resource.create` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "chat"
+        ],
+        "x-module": "chat",
+        "x-permission": "tenant.resource.create",
+        "x-schema-status": "documented",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Only emoji is read. The same emoji again removes it; different emoji stack.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "emoji"
+                ],
+                "properties": {
+                  "emoji": {
+                    "type": "string",
+                    "enum": [
+                      "👍",
+                      "❤️",
+                      "😂",
+                      "😮",
+                      "😢",
+                      "🙏"
+                    ],
+                    "description": "Default allowed set; a host may configure a different list."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated message view with reaction counts and myReactions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "conversationId",
+                        "tenantId",
+                        "seq",
+                        "authorId",
+                        "status",
+                        "body",
+                        "replyToId",
+                        "clientMessageId",
+                        "createdAt",
+                        "visibleAt",
+                        "editedAt",
+                        "editCount",
+                        "deletedAt",
+                        "deletedBy",
+                        "reactions",
+                        "myReactions",
+                        "readBy"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "conversationId": {
+                          "type": "string"
+                        },
                         "tenantId": {
                           "type": "string"
                         },
@@ -633,6 +1709,53 @@
         }
       }
     },
+    "/api/v1/checkout/apply-coupon": {
+      "post": {
+        "operationId": "shop_post_api_v1_checkout_apply_coupon",
+        "summary": "POST /api/v1/checkout/apply-coupon",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "shop"
+        ],
+        "x-module": "shop",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
     "/api/v1/checkout/cart": {
       "get": {
         "operationId": "shop_get_api_v1_checkout_cart",
@@ -816,6 +1939,36 @@
       "get": {
         "operationId": "shop_get_api_v1_checkout_cart_screen",
         "summary": "GET /api/v1/checkout/cart/screen",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "shop"
+        ],
+        "x-module": "shop",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/checkout/coupon/screen": {
+      "get": {
+        "operationId": "shop_get_api_v1_checkout_coupon_screen",
+        "summary": "GET /api/v1/checkout/coupon/screen",
         "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
         "tags": [
           "shop"
@@ -5229,6 +6382,474 @@
         }
       }
     },
+    "/api/v1/community/member-groups": {
+      "get": {
+        "operationId": "community_get_api_v1_community_member_groups",
+        "summary": "GET /api/v1/community/member-groups",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "community"
+        ],
+        "x-module": "community",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      },
+      "post": {
+        "operationId": "community_post_api_v1_community_member_groups",
+        "summary": "POST /api/v1/community/member-groups",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "community"
+        ],
+        "x-module": "community",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/community/member-groups/{id}": {
+      "get": {
+        "operationId": "community_get_api_v1_community_member_groups_by_id",
+        "summary": "GET /api/v1/community/member-groups/:id",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "community"
+        ],
+        "x-module": "community",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/community/member-groups/{id}/join": {
+      "post": {
+        "operationId": "community_post_api_v1_community_member_groups_by_id_join",
+        "summary": "POST /api/v1/community/member-groups/:id/join",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "community"
+        ],
+        "x-module": "community",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/community/member-groups/{id}/leave": {
+      "post": {
+        "operationId": "community_post_api_v1_community_member_groups_by_id_leave",
+        "summary": "POST /api/v1/community/member-groups/:id/leave",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "community"
+        ],
+        "x-module": "community",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/community/member-groups/{id}/members": {
+      "get": {
+        "operationId": "community_get_api_v1_community_member_groups_by_id_members",
+        "summary": "GET /api/v1/community/member-groups/:id/members",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "community"
+        ],
+        "x-module": "community",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/community/member-groups/{id}/moderate": {
+      "post": {
+        "operationId": "community_post_api_v1_community_member_groups_by_id_moderate",
+        "summary": "POST /api/v1/community/member-groups/:id/moderate",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "community"
+        ],
+        "x-module": "community",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/community/member-groups/{id}/posts": {
+      "get": {
+        "operationId": "community_get_api_v1_community_member_groups_by_id_posts",
+        "summary": "GET /api/v1/community/member-groups/:id/posts",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "community"
+        ],
+        "x-module": "community",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      },
+      "post": {
+        "operationId": "community_post_api_v1_community_member_groups_by_id_posts",
+        "summary": "POST /api/v1/community/member-groups/:id/posts",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "community"
+        ],
+        "x-module": "community",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/community/member-groups/{id}/reports": {
+      "post": {
+        "operationId": "community_post_api_v1_community_member_groups_by_id_reports",
+        "summary": "POST /api/v1/community/member-groups/:id/reports",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "community"
+        ],
+        "x-module": "community",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
     "/api/v1/community/moderation/actions": {
       "post": {
         "operationId": "community_post_api_v1_community_moderation_actions",
@@ -6560,6 +8181,290 @@
         "x-permission": "authenticated",
         "x-schema-status": "envelope-only",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/coupons": {
+      "get": {
+        "operationId": "shop_get_api_v1_coupons",
+        "summary": "GET /api/v1/coupons",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "shop"
+        ],
+        "x-module": "shop",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      },
+      "post": {
+        "operationId": "shop_post_api_v1_coupons",
+        "summary": "POST /api/v1/coupons",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "shop"
+        ],
+        "x-module": "shop",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/coupons/audit": {
+      "get": {
+        "operationId": "shop_get_api_v1_coupons_audit",
+        "summary": "GET /api/v1/coupons/audit",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "shop"
+        ],
+        "x-module": "shop",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/coupons/redeem": {
+      "post": {
+        "operationId": "shop_post_api_v1_coupons_redeem",
+        "summary": "POST /api/v1/coupons/redeem",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "shop"
+        ],
+        "x-module": "shop",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/coupons/refund": {
+      "post": {
+        "operationId": "shop_post_api_v1_coupons_refund",
+        "summary": "POST /api/v1/coupons/refund",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "shop"
+        ],
+        "x-module": "shop",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/coupons/screen": {
+      "get": {
+        "operationId": "shop_get_api_v1_coupons_screen",
+        "summary": "GET /api/v1/coupons/screen",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "shop"
+        ],
+        "x-module": "shop",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/coupons/{id}/deactivate": {
+      "post": {
+        "operationId": "shop_post_api_v1_coupons_by_id_deactivate",
+        "summary": "POST /api/v1/coupons/:id/deactivate",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "shop"
+        ],
+        "x-module": "shop",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "$ref": "#/components/parameters/CsrfToken"
           }
@@ -9119,1807 +11024,3 @@
           }
         ],
         "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/courses/lessons/{lessonId}/content": {
-      "get": {
-        "operationId": "courses_get_api_v1_courses_lessons_by_lessonId_content",
-        "summary": "GET /api/v1/courses/lessons/:lessonId/content",
-        "description": "Any verified session.",
-        "tags": [
-          "courses"
-        ],
-        "x-module": "courses",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "lessonId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/courses/lessons/{lessonId}/publish": {
-      "post": {
-        "operationId": "courses_post_api_v1_courses_lessons_by_lessonId_publish",
-        "summary": "POST /api/v1/courses/lessons/:lessonId/publish",
-        "description": "Any verified session.",
-        "tags": [
-          "courses"
-        ],
-        "x-module": "courses",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "lessonId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/courses/lessons/{lessonId}/unpublish": {
-      "post": {
-        "operationId": "courses_post_api_v1_courses_lessons_by_lessonId_unpublish",
-        "summary": "POST /api/v1/courses/lessons/:lessonId/unpublish",
-        "description": "Any verified session.",
-        "tags": [
-          "courses"
-        ],
-        "x-module": "courses",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "lessonId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/courses/mine": {
-      "get": {
-        "operationId": "courses_get_api_v1_courses_mine",
-        "summary": "Courses the caller instructs (all statuses)",
-        "description": "Any verified session.",
-        "tags": [
-          "courses"
-        ],
-        "x-module": "courses",
-        "x-permission": "authenticated",
-        "x-schema-status": "documented",
-        "responses": {
-          "200": {
-            "description": "The caller's own courses; no query parameters are read.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "courses"
-                      ],
-                      "properties": {
-                        "courses": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "required": [
-                              "id",
-                              "slug",
-                              "title",
-                              "description",
-                              "instructorId",
-                              "status",
-                              "priceMinor",
-                              "currency",
-                              "level",
-                              "language",
-                              "maxEnrolments",
-                              "enrolmentOpensAt",
-                              "enrolmentClosesAt",
-                              "accessDurationDays",
-                              "certificateEnabled",
-                              "sequential",
-                              "prerequisiteCourseIds",
-                              "createdAt",
-                              "updatedAt",
-                              "publishedAt"
-                            ],
-                            "properties": {
-                              "id": {
-                                "type": "string"
-                              },
-                              "slug": {
-                                "type": "string"
-                              },
-                              "title": {
-                                "type": "string"
-                              },
-                              "description": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "instructorId": {
-                                "type": "string"
-                              },
-                              "status": {
-                                "type": "string",
-                                "enum": [
-                                  "draft",
-                                  "published",
-                                  "archived"
-                                ]
-                              },
-                              "priceMinor": {
-                                "type": "integer",
-                                "minimum": 0,
-                                "maximum": 9007199254740991
-                              },
-                              "currency": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "pattern": "^[A-Z]{3}$",
-                                "description": "Null exactly when the course is free."
-                              },
-                              "level": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "language": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "maxEnrolments": {
-                                "type": [
-                                  "integer",
-                                  "null"
-                                ],
-                                "minimum": 1
-                              },
-                              "enrolmentOpensAt": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "format": "date-time"
-                              },
-                              "enrolmentClosesAt": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "format": "date-time"
-                              },
-                              "accessDurationDays": {
-                                "type": [
-                                  "integer",
-                                  "null"
-                                ],
-                                "minimum": 1,
-                                "maximum": 36500
-                              },
-                              "certificateEnabled": {
-                                "type": "boolean"
-                              },
-                              "sequential": {
-                                "type": "boolean"
-                              },
-                              "prerequisiteCourseIds": {
-                                "type": "array",
-                                "items": {
-                                  "type": "string"
-                                }
-                              },
-                              "createdAt": {
-                                "type": "string",
-                                "format": "date-time"
-                              },
-                              "updatedAt": {
-                                "type": "string",
-                                "format": "date-time"
-                              },
-                              "publishedAt": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "format": "date-time"
-                              },
-                              "duplicateDelivery": {
-                                "type": "boolean",
-                                "const": true,
-                                "description": "Present only when publish/enrol replayed an already-done state instead of changing anything."
-                              }
-                            },
-                            "additionalProperties": false
-                          }
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      }
-    },
-    "/api/v1/courses/my-enrolments": {
-      "get": {
-        "operationId": "courses_get_api_v1_courses_my_enrolments",
-        "summary": "The caller's enrolments",
-        "description": "Any verified session.",
-        "tags": [
-          "courses"
-        ],
-        "x-module": "courses",
-        "x-permission": "authenticated",
-        "x-schema-status": "documented",
-        "responses": {
-          "200": {
-            "description": "The caller's enrolments in every status (expiry refreshed lazily); no query parameters are read.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "enrolments"
-                      ],
-                      "properties": {
-                        "enrolments": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "required": [
-                              "id",
-                              "courseId",
-                              "learnerId",
-                              "status",
-                              "priceMinorSnapshot",
-                              "currencySnapshot",
-                              "paymentId",
-                              "enrolledAt",
-                              "expiresAt",
-                              "completedAt",
-                              "suspendedReason",
-                              "createdAt",
-                              "updatedAt"
-                            ],
-                            "properties": {
-                              "id": {
-                                "type": "string"
-                              },
-                              "courseId": {
-                                "type": "string"
-                              },
-                              "learnerId": {
-                                "type": "string"
-                              },
-                              "status": {
-                                "type": "string",
-                                "enum": [
-                                  "pending_payment",
-                                  "active",
-                                  "suspended",
-                                  "completed",
-                                  "expired",
-                                  "cancelled"
-                                ]
-                              },
-                              "priceMinorSnapshot": {
-                                "type": "integer",
-                                "minimum": 0,
-                                "maximum": 9007199254740991
-                              },
-                              "currencySnapshot": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "pattern": "^[A-Z]{3}$"
-                              },
-                              "paymentId": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "enrolledAt": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "format": "date-time"
-                              },
-                              "expiresAt": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "format": "date-time"
-                              },
-                              "completedAt": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "format": "date-time"
-                              },
-                              "suspendedReason": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "createdAt": {
-                                "type": "string",
-                                "format": "date-time"
-                              },
-                              "updatedAt": {
-                                "type": "string",
-                                "format": "date-time"
-                              },
-                              "duplicateDelivery": {
-                                "type": "boolean",
-                                "const": true,
-                                "description": "Present only when an existing active/completed/pending enrolment was returned unchanged."
-                              }
-                            },
-                            "additionalProperties": false
-                          }
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      }
-    },
-    "/api/v1/courses/{id}": {
-      "get": {
-        "operationId": "courses_get_api_v1_courses_by_id",
-        "summary": "Get one course (unpublished: instructor/admin only)",
-        "description": "Any verified session.",
-        "tags": [
-          "courses"
-        ],
-        "x-module": "courses",
-        "x-permission": "authenticated",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The course.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "id",
-                        "slug",
-                        "title",
-                        "description",
-                        "instructorId",
-                        "status",
-                        "priceMinor",
-                        "currency",
-                        "level",
-                        "language",
-                        "maxEnrolments",
-                        "enrolmentOpensAt",
-                        "enrolmentClosesAt",
-                        "accessDurationDays",
-                        "certificateEnabled",
-                        "sequential",
-                        "prerequisiteCourseIds",
-                        "createdAt",
-                        "updatedAt",
-                        "publishedAt"
-                      ],
-                      "properties": {
-                        "id": {
-                          "type": "string"
-                        },
-                        "slug": {
-                          "type": "string"
-                        },
-                        "title": {
-                          "type": "string"
-                        },
-                        "description": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "instructorId": {
-                          "type": "string"
-                        },
-                        "status": {
-                          "type": "string",
-                          "enum": [
-                            "draft",
-                            "published",
-                            "archived"
-                          ]
-                        },
-                        "priceMinor": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "maximum": 9007199254740991
-                        },
-                        "currency": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "pattern": "^[A-Z]{3}$",
-                          "description": "Null exactly when the course is free."
-                        },
-                        "level": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "language": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "maxEnrolments": {
-                          "type": [
-                            "integer",
-                            "null"
-                          ],
-                          "minimum": 1
-                        },
-                        "enrolmentOpensAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "format": "date-time"
-                        },
-                        "enrolmentClosesAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "format": "date-time"
-                        },
-                        "accessDurationDays": {
-                          "type": [
-                            "integer",
-                            "null"
-                          ],
-                          "minimum": 1,
-                          "maximum": 36500
-                        },
-                        "certificateEnabled": {
-                          "type": "boolean"
-                        },
-                        "sequential": {
-                          "type": "boolean"
-                        },
-                        "prerequisiteCourseIds": {
-                          "type": "array",
-                          "items": {
-                            "type": "string"
-                          }
-                        },
-                        "createdAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "updatedAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "publishedAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "format": "date-time"
-                        },
-                        "duplicateDelivery": {
-                          "type": "boolean",
-                          "const": true,
-                          "description": "Present only when publish/enrol replayed an already-done state instead of changing anything."
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "description": "404 COURSE_NOT_FOUND — unknown id, or a draft/archived course the caller does not instruct (indistinguishable).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      },
-      "patch": {
-        "operationId": "courses_patch_api_v1_courses_by_id",
-        "summary": "Update a course (instructor or platform moderator)",
-        "description": "Any verified session.",
-        "tags": [
-          "courses"
-        ],
-        "x-module": "courses",
-        "x-permission": "authenticated",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "description": "Partial: only named fields change, an empty object is a no-op that still bumps updatedAt. slug and prerequisiteCourseIds are not picked by the handler and are silently ignored, as are unknown fields. Existing enrolments keep their price snapshot.",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "title": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 200,
-                    "description": "Trimmed, non-empty, <= 200 chars."
-                  },
-                  "description": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "maxLength": 5000,
-                    "description": "Absent or null becomes null; a string is stored as sent (not trimmed, empty allowed), <= 5000 chars."
-                  },
-                  "priceMinor": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 9007199254740991,
-                    "description": "Safe integer minor units, 0 = free; absent defaults to 0 on create. A float/negative/non-number is 400 INVALID_PRICE (unmapped code, so the route's default 400), never rounded."
-                  },
-                  "currency": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "pattern": "^[A-Z]{3}$",
-                    "description": "Required uppercase ISO code when priceMinor > 0; a free course must send null or omit it — carrying a currency at price 0 is 400 INVALID_CURRENCY. Lowercase is refused, never uppercased."
-                  },
-                  "level": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "maxLength": 50,
-                    "description": "Free text (no enum in this module); absent/null becomes null, <= 50 chars, stored untrimmed."
-                  },
-                  "language": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "maxLength": 20,
-                    "description": "Free text; absent/null becomes null, <= 20 chars, stored untrimmed."
-                  },
-                  "maxEnrolments": {
-                    "type": [
-                      "integer",
-                      "null"
-                    ],
-                    "minimum": 1,
-                    "maximum": 9007199254740991,
-                    "description": "Absent or null means unlimited; otherwise a positive safe integer."
-                  },
-                  "enrolmentOpensAt": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "format": "date-time",
-                    "description": "Absent/null means no opening bound; a parseable date-time is normalised to ISO, unparseable is 400."
-                  },
-                  "enrolmentClosesAt": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "format": "date-time",
-                    "description": "Absent/null means no closing bound; must be after enrolmentOpensAt when both are set."
-                  },
-                  "accessDurationDays": {
-                    "type": [
-                      "integer",
-                      "null"
-                    ],
-                    "minimum": 1,
-                    "maximum": 36500,
-                    "description": "Absent or null means access does not expire."
-                  },
-                  "certificateEnabled": {
-                    "description": "Coerced with Boolean(value): any truthy JSON value enables, absent defaults to true on create. Not type-checked."
-                  },
-                  "sequential": {
-                    "description": "Coerced with Boolean(value): any truthy JSON value enables, absent defaults to false on create. Not type-checked."
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "The updated course.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "id",
-                        "slug",
-                        "title",
-                        "description",
-                        "instructorId",
-                        "status",
-                        "priceMinor",
-                        "currency",
-                        "level",
-                        "language",
-                        "maxEnrolments",
-                        "enrolmentOpensAt",
-                        "enrolmentClosesAt",
-                        "accessDurationDays",
-                        "certificateEnabled",
-                        "sequential",
-                        "prerequisiteCourseIds",
-                        "createdAt",
-                        "updatedAt",
-                        "publishedAt"
-                      ],
-                      "properties": {
-                        "id": {
-                          "type": "string"
-                        },
-                        "slug": {
-                          "type": "string"
-                        },
-                        "title": {
-                          "type": "string"
-                        },
-                        "description": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "instructorId": {
-                          "type": "string"
-                        },
-                        "status": {
-                          "type": "string",
-                          "enum": [
-                            "draft",
-                            "published",
-                            "archived"
-                          ]
-                        },
-                        "priceMinor": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "maximum": 9007199254740991
-                        },
-                        "currency": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "pattern": "^[A-Z]{3}$",
-                          "description": "Null exactly when the course is free."
-                        },
-                        "level": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "language": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "maxEnrolments": {
-                          "type": [
-                            "integer",
-                            "null"
-                          ],
-                          "minimum": 1
-                        },
-                        "enrolmentOpensAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "format": "date-time"
-                        },
-                        "enrolmentClosesAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "format": "date-time"
-                        },
-                        "accessDurationDays": {
-                          "type": [
-                            "integer",
-                            "null"
-                          ],
-                          "minimum": 1,
-                          "maximum": 36500
-                        },
-                        "certificateEnabled": {
-                          "type": "boolean"
-                        },
-                        "sequential": {
-                          "type": "boolean"
-                        },
-                        "prerequisiteCourseIds": {
-                          "type": "array",
-                          "items": {
-                            "type": "string"
-                          }
-                        },
-                        "createdAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "updatedAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "publishedAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "format": "date-time"
-                        },
-                        "duplicateDelivery": {
-                          "type": "boolean",
-                          "const": true,
-                          "description": "Present only when publish/enrol replayed an already-done state instead of changing anything."
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "400 VALIDATION_FAILED / INVALID_PRICE / INVALID_CURRENCY — a sent field violates its bound (incl. price set to 0 without currency: null).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "description": "403 FORBIDDEN — not the instructor and not a platform moderator.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "404 COURSE_NOT_FOUND — unknown id.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "409 COURSE_ARCHIVED — an archived course cannot be edited.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "503": {
-            "description": "503 MODULE_DISABLED — courses kill switch is off.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/courses/{id}/archive": {
-      "post": {
-        "operationId": "courses_post_api_v1_courses_by_id_archive",
-        "summary": "POST /api/v1/courses/:id/archive",
-        "description": "Any verified session.",
-        "tags": [
-          "courses"
-        ],
-        "x-module": "courses",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/courses/{id}/enrol": {
-      "post": {
-        "operationId": "courses_post_api_v1_courses_by_id_enrol",
-        "summary": "Enrol the caller (free: active, paid: pending_payment)",
-        "description": "Any verified session.",
-        "tags": [
-          "courses"
-        ],
-        "x-module": "courses",
-        "x-permission": "authenticated",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "description": "No body fields are read — the learner is the session account. A paid course enrols as pending_payment and grants nothing until payment is verified elsewhere; this route never marks anything paid. Re-enrolling while active/completed/pending_payment returns the existing enrolment with duplicateDelivery: true (still 201).",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {}
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "The enrolment with its price snapshot.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "id",
-                        "courseId",
-                        "learnerId",
-                        "status",
-                        "priceMinorSnapshot",
-                        "currencySnapshot",
-                        "paymentId",
-                        "enrolledAt",
-                        "expiresAt",
-                        "completedAt",
-                        "suspendedReason",
-                        "createdAt",
-                        "updatedAt"
-                      ],
-                      "properties": {
-                        "id": {
-                          "type": "string"
-                        },
-                        "courseId": {
-                          "type": "string"
-                        },
-                        "learnerId": {
-                          "type": "string"
-                        },
-                        "status": {
-                          "type": "string",
-                          "enum": [
-                            "pending_payment",
-                            "active",
-                            "suspended",
-                            "completed",
-                            "expired",
-                            "cancelled"
-                          ]
-                        },
-                        "priceMinorSnapshot": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "maximum": 9007199254740991
-                        },
-                        "currencySnapshot": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "pattern": "^[A-Z]{3}$"
-                        },
-                        "paymentId": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "enrolledAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "format": "date-time"
-                        },
-                        "expiresAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "format": "date-time"
-                        },
-                        "completedAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "format": "date-time"
-                        },
-                        "suspendedReason": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "createdAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "updatedAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "duplicateDelivery": {
-                          "type": "boolean",
-                          "const": true,
-                          "description": "Present only when an existing active/completed/pending enrolment was returned unchanged."
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "400 VALIDATION_FAILED — the instructor cannot enrol in their own course.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "description": "404 COURSE_NOT_FOUND — unknown course id.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "409 ENROLMENT_BLOCKED — an existing enrolment is suspended/expired and must be resolved first.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "422": {
-            "description": "422 COURSE_NOT_PUBLISHED / ENROLMENT_NOT_OPEN / ENROLMENT_CLOSED / COURSE_FULL / PREREQUISITE_NOT_MET.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "503": {
-            "description": "503 MODULE_DISABLED — enrolment kill switch is off.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/courses/{id}/lessons": {
-      "get": {
-        "operationId": "courses_get_api_v1_courses_by_id_lessons",
-        "summary": "List a course's lessons with the paid gate applied",
-        "description": "Any verified session.",
-        "tags": [
-          "courses"
-        ],
-        "x-module": "courses",
-        "x-permission": "authenticated",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "includeDrafts",
-            "in": "query",
-            "required": false,
-            "description": "Only the exact string \"true\" includes draft lessons (instructor/moderator only, else 403); every other value is treated as false, never an error.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "true",
-                "false"
-              ]
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Lessons in position order; contentRef is null and locked true without access or preview.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "lessons"
-                      ],
-                      "properties": {
-                        "lessons": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "required": [
-                              "id",
-                              "courseId",
-                              "title",
-                              "position",
-                              "type",
-                              "required",
-                              "preview",
-                              "status",
-                              "durationSeconds",
-                              "contentRef",
-                              "passScorePercent",
-                              "createdAt",
-                              "updatedAt",
-                              "locked"
-                            ],
-                            "properties": {
-                              "id": {
-                                "type": "string"
-                              },
-                              "courseId": {
-                                "type": "string"
-                              },
-                              "title": {
-                                "type": "string"
-                              },
-                              "position": {
-                                "type": "integer",
-                                "minimum": 1,
-                                "maximum": 9007199254740991
-                              },
-                              "type": {
-                                "type": "string",
-                                "enum": [
-                                  "video",
-                                  "text",
-                                  "quiz",
-                                  "file",
-                                  "live"
-                                ]
-                              },
-                              "required": {
-                                "type": "boolean"
-                              },
-                              "preview": {
-                                "type": "boolean"
-                              },
-                              "status": {
-                                "type": "string",
-                                "enum": [
-                                  "draft",
-                                  "published"
-                                ]
-                              },
-                              "durationSeconds": {
-                                "type": [
-                                  "integer",
-                                  "null"
-                                ],
-                                "minimum": 1,
-                                "maximum": 604800
-                              },
-                              "contentRef": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "description": "Null while locked (no active/completed enrolment and not a preview lesson)."
-                              },
-                              "passScorePercent": {
-                                "type": [
-                                  "number",
-                                  "null"
-                                ],
-                                "minimum": 0,
-                                "maximum": 100
-                              },
-                              "createdAt": {
-                                "type": "string",
-                                "format": "date-time"
-                              },
-                              "updatedAt": {
-                                "type": "string",
-                                "format": "date-time"
-                              },
-                              "locked": {
-                                "type": "boolean"
-                              }
-                            },
-                            "additionalProperties": false
-                          }
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "description": "403 FORBIDDEN — includeDrafts=true from a non-instructor.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "404 COURSE_NOT_FOUND — unknown id, or an unpublished course the caller does not instruct.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      },
-      "post": {
-        "operationId": "courses_post_api_v1_courses_by_id_lessons",
-        "summary": "Add a draft lesson to a course (instructor or moderator)",
-        "description": "Any verified session.",
-        "tags": [
-          "courses"
-        ],
-        "x-module": "courses",
-        "x-permission": "authenticated",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "description": "Only the named fields are read; unknown fields are ignored.",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "title",
-                  "position"
-                ],
-                "properties": {
-                  "title": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 200,
-                    "description": "Trimmed, non-empty, <= 200 chars."
-                  },
-                  "position": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 9007199254740991,
-                    "description": "Positive safe integer; a position already used in the course is 409 POSITION_TAKEN."
-                  },
-                  "type": {
-                    "type": "string",
-                    "enum": [
-                      "video",
-                      "text",
-                      "quiz",
-                      "file",
-                      "live"
-                    ],
-                    "description": "Absent defaults to \"video\"; null is refused."
-                  },
-                  "required": {
-                    "description": "Coerced with Boolean(value); absent defaults to true. Not type-checked."
-                  },
-                  "preview": {
-                    "description": "Coerced with Boolean(value); absent defaults to false. Not type-checked."
-                  },
-                  "durationSeconds": {
-                    "type": [
-                      "integer",
-                      "null"
-                    ],
-                    "minimum": 1,
-                    "maximum": 604800,
-                    "description": "Absent or null means unknown; otherwise a positive integer <= 7 days."
-                  },
-                  "contentRef": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "maxLength": 2000,
-                    "description": "Absent or null becomes null; a string is stored as sent (not trimmed, empty allowed), <= 2000 chars."
-                  },
-                  "passScorePercent": {
-                    "type": [
-                      "number",
-                      "null"
-                    ],
-                    "minimum": 0,
-                    "maximum": 100,
-                    "description": "Absent or null means none; a quiz lesson needs one before it can publish."
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "The created draft lesson.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "id",
-                        "courseId",
-                        "title",
-                        "position",
-                        "type",
-                        "required",
-                        "preview",
-                        "status",
-                        "durationSeconds",
-                        "contentRef",
-                        "passScorePercent",
-                        "createdAt",
-                        "updatedAt"
-                      ],
-                      "properties": {
-                        "id": {
-                          "type": "string"
-                        },
-                        "courseId": {
-                          "type": "string"
-                        },
-                        "title": {
-                          "type": "string"
-                        },
-                        "position": {
-                          "type": "integer",
-                          "minimum": 1,
-                          "maximum": 9007199254740991
-                        },
-                        "type": {
-                          "type": "string",
-                          "enum": [
-                            "video",
-                            "text",
-                            "quiz",
-                            "file",
-                            "live"
-                          ]
-                        },
-                        "required": {
-                          "type": "boolean"
-                        },
-                        "preview": {
-                          "type": "boolean"
-                        },
-                        "status": {
-                          "type": "string",
-                          "enum": [
-                            "draft",
-                            "published"
-                          ]
-                        },
-                        "durationSeconds": {
-                          "type": [
-                            "integer",
-                            "null"
-                          ],
-                          "minimum": 1,
-                          "maximum": 604800
-                        },
-                        "contentRef": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "passScorePercent": {
-                          "type": [
-                            "number",
-                            "null"
-                          ],
-                          "minimum": 0,
-                          "maximum": 100
-                        },
-                        "createdAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "updatedAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "400 VALIDATION_FAILED — title/position/type/duration/contentRef/passScore bound violated.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "description": "403 FORBIDDEN — not the instructor and not a platform moderator.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "404 COURSE_NOT_FOUND — unknown course id.",
-            "content": {
-              "application/json": {
-                "schema": {

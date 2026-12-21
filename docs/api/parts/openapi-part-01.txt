@@ -83,7 +83,7 @@
     },
     {
       "name": "community",
-      "description": "46 operation(s) registered by the \"community\" module."
+      "description": "85 operation(s) registered by the \"community\" module."
     },
     {
       "name": "courses",
@@ -107,7 +107,7 @@
     },
     {
       "name": "earning",
-      "description": "53 operation(s) registered by the \"earning\" module."
+      "description": "70 operation(s) registered by the \"earning\" module."
     },
     {
       "name": "exam",
@@ -191,7 +191,7 @@
     },
     {
       "name": "shop",
-      "description": "122 operation(s) registered by the \"shop\" module."
+      "description": "153 operation(s) registered by the \"shop\" module."
     },
     {
       "name": "site-builder",

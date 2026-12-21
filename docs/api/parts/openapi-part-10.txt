@@ -1,3 +1,1780 @@
+                    "description": "Optional own listing (currency must match); absent/null/falsy applies to all the seller's listings."
+                  },
+                  "minSpendMinor": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Default 0."
+                  },
+                  "maxRedemptions": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 1,
+                    "description": "Absent/null means unlimited; slots are reserved by unpaid orders."
+                  },
+                  "startsAt": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Optional; absent/null means now. Not otherwise validated."
+                  },
+                  "endsAt": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Required; must be after startsAt."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Active coupon.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "sellerId",
+                        "listingId",
+                        "code",
+                        "kind",
+                        "value",
+                        "currency",
+                        "minSpendMinor",
+                        "maxRedemptions",
+                        "reservedCount",
+                        "redeemedCount",
+                        "startsAt",
+                        "endsAt",
+                        "active",
+                        "createdAt"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "sellerId": {
+                          "type": "string"
+                        },
+                        "listingId": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Null = applies to every listing of this seller."
+                        },
+                        "code": {
+                          "type": "string",
+                          "description": "Stored uppercase."
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "percent",
+                            "fixed"
+                          ]
+                        },
+                        "value": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "description": "percent: basis points (1000 = 10%); fixed: minor units."
+                        },
+                        "currency": {
+                          "type": "string",
+                          "pattern": "^[A-Z]{3}$",
+                          "description": "Uppercase ISO code (e.g. BDT); lowercase is refused, never uppercased."
+                        },
+                        "minSpendMinor": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Integer minor units (poisha/cents); fractions are refused, never rounded."
+                        },
+                        "maxRedemptions": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "minimum": 1
+                        },
+                        "reservedCount": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Slots held by unpaid orders."
+                        },
+                        "redeemedCount": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "startsAt": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Epoch milliseconds."
+                        },
+                        "endsAt": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Epoch milliseconds."
+                        },
+                        "active": {
+                          "type": "boolean"
+                        },
+                        "createdAt": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Epoch milliseconds."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400 VALIDATION — code/kind/value/currency/window, or coupon currency != listing currency.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "403 FORBIDDEN — listingId belongs to another seller.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404 NOT_FOUND — no such listing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409 CONFLICT — seller already has a coupon with this code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "description": "503 MODULE_DISABLED — earning listings (or module) kill-switch off; reads stay available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/earning/coupons/{id}/active": {
+      "post": {
+        "operationId": "earning_post_api_v1_earning_coupons_by_id_active",
+        "summary": "Activate/deactivate own coupon",
+        "description": "Any verified session.",
+        "tags": [
+          "earning"
+        ],
+        "x-module": "earning",
+        "x-permission": "authenticated",
+        "x-schema-status": "documented",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "active": {
+                    "description": "Only the JSON boolean true activates; anything else deactivates."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated coupon.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "sellerId",
+                        "listingId",
+                        "code",
+                        "kind",
+                        "value",
+                        "currency",
+                        "minSpendMinor",
+                        "maxRedemptions",
+                        "reservedCount",
+                        "redeemedCount",
+                        "startsAt",
+                        "endsAt",
+                        "active",
+                        "createdAt"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "sellerId": {
+                          "type": "string"
+                        },
+                        "listingId": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Null = applies to every listing of this seller."
+                        },
+                        "code": {
+                          "type": "string",
+                          "description": "Stored uppercase."
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "percent",
+                            "fixed"
+                          ]
+                        },
+                        "value": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "description": "percent: basis points (1000 = 10%); fixed: minor units."
+                        },
+                        "currency": {
+                          "type": "string",
+                          "pattern": "^[A-Z]{3}$",
+                          "description": "Uppercase ISO code (e.g. BDT); lowercase is refused, never uppercased."
+                        },
+                        "minSpendMinor": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Integer minor units (poisha/cents); fractions are refused, never rounded."
+                        },
+                        "maxRedemptions": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "minimum": 1
+                        },
+                        "reservedCount": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Slots held by unpaid orders."
+                        },
+                        "redeemedCount": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "startsAt": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Epoch milliseconds."
+                        },
+                        "endsAt": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Epoch milliseconds."
+                        },
+                        "active": {
+                          "type": "boolean"
+                        },
+                        "createdAt": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Epoch milliseconds."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "403 FORBIDDEN — only the coupon owner can change it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404 NOT_FOUND — no such coupon.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "description": "503 MODULE_DISABLED — earning listings (or module) kill-switch off; reads stay available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/earning/kill-switch": {
+      "get": {
+        "operationId": "earning_get_api_v1_earning_kill_switch",
+        "summary": "Earning kill-switch snapshot (ops)",
+        "description": "Verified session plus the RBAC grant `platform.audit.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "earning"
+        ],
+        "x-module": "earning",
+        "x-permission": "platform.audit.read",
+        "x-schema-status": "documented",
+        "responses": {
+          "200": {
+            "description": "Flags and history; reads stay available while off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "flags",
+                        "history"
+                      ],
+                      "properties": {
+                        "flags": {
+                          "type": "object",
+                          "required": [
+                            "module",
+                            "listings",
+                            "orders",
+                            "payouts",
+                            "reviews"
+                          ],
+                          "properties": {
+                            "module": {
+                              "type": "boolean"
+                            },
+                            "listings": {
+                              "type": "boolean"
+                            },
+                            "orders": {
+                              "type": "boolean"
+                            },
+                            "payouts": {
+                              "type": "boolean"
+                            },
+                            "reviews": {
+                              "type": "boolean"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "history": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "flag",
+                              "value",
+                              "by",
+                              "reason",
+                              "at"
+                            ],
+                            "properties": {
+                              "flag": {
+                                "type": "string",
+                                "enum": [
+                                  "module",
+                                  "listings",
+                                  "orders",
+                                  "payouts",
+                                  "reviews"
+                                ]
+                              },
+                              "value": {
+                                "type": "boolean"
+                              },
+                              "by": {
+                                "type": "string",
+                                "description": "Session account that made the change."
+                              },
+                              "reason": {
+                                "description": "Reason as sent (any truthy JSON value is stored verbatim); null when enabling without one."
+                              },
+                              "at": {
+                                "type": "string",
+                                "format": "date-time"
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      },
+      "post": {
+        "operationId": "earning_post_api_v1_earning_kill_switch",
+        "summary": "Toggle an earning kill-switch flag (ops)",
+        "description": "Verified session plus the RBAC grant `platform.kill_switch.toggle` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "earning"
+        ],
+        "x-module": "earning",
+        "x-permission": "platform.kill_switch.toggle",
+        "x-schema-status": "documented",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "flag",
+                  "enabled"
+                ],
+                "properties": {
+                  "flag": {
+                    "type": "string",
+                    "enum": [
+                      "module",
+                      "listings",
+                      "orders",
+                      "payouts",
+                      "reviews"
+                    ]
+                  },
+                  "enabled": {
+                    "type": "boolean",
+                    "description": "Must be a JSON boolean; anything else is 400 VALIDATION."
+                  },
+                  "reason": {
+                    "type": "string",
+                    "description": "Required (non-empty string) when disabling; a non-string reason is coerced to null by the wiring and then refused as missing."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The recorded change. Money-unwinding paths ride module only, so a sub-flag cannot strand funds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "flag",
+                        "value",
+                        "by",
+                        "reason",
+                        "at"
+                      ],
+                      "properties": {
+                        "flag": {
+                          "type": "string",
+                          "enum": [
+                            "module",
+                            "listings",
+                            "orders",
+                            "payouts",
+                            "reviews"
+                          ]
+                        },
+                        "value": {
+                          "type": "boolean"
+                        },
+                        "by": {
+                          "type": "string",
+                          "description": "The session account; never body-supplied."
+                        },
+                        "reason": {
+                          "description": "Reason as sent; null when absent."
+                        },
+                        "at": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400 VALIDATION — enabled not boolean, unknown flag, or disabling without a non-empty string reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/v1/earning/listings": {
+      "get": {
+        "operationId": "earning_get_api_v1_earning_listings",
+        "summary": "Public catalog of published digital listings",
+        "description": "Public: no session required.",
+        "tags": [
+          "earning"
+        ],
+        "x-module": "earning",
+        "x-permission": "public",
+        "x-schema-status": "documented",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Published listings, newest first; sellerId/reviewNote stripped. A sellerId query is not read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "items",
+                        "total",
+                        "page",
+                        "pageSize"
+                      ],
+                      "properties": {
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "id",
+                              "slug",
+                              "title",
+                              "description",
+                              "category",
+                              "priceMinor",
+                              "currency",
+                              "affiliateBps",
+                              "status",
+                              "ratingCount",
+                              "ratingAverage",
+                              "createdAt",
+                              "updatedAt",
+                              "publishedAt"
+                            ],
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "slug": {
+                                "type": "string",
+                                "description": "Derived from the title at creation; immutable."
+                              },
+                              "title": {
+                                "type": "string",
+                                "maxLength": 160
+                              },
+                              "description": {
+                                "type": "string",
+                                "maxLength": 10000
+                              },
+                              "category": {
+                                "type": "string",
+                                "enum": [
+                                  "course",
+                                  "ebook",
+                                  "software",
+                                  "template",
+                                  "theme",
+                                  "plugin",
+                                  "audio",
+                                  "video",
+                                  "design_asset",
+                                  "consulting",
+                                  "other_digital"
+                                ],
+                                "description": "Digital only — there is no physical-goods category."
+                              },
+                              "priceMinor": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description": "Integer minor units; 0 means free."
+                              },
+                              "currency": {
+                                "type": "string",
+                                "pattern": "^[A-Z]{3}$",
+                                "description": "Uppercase ISO code (e.g. BDT); lowercase is refused, never uppercased."
+                              },
+                              "affiliateBps": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 10000,
+                                "description": "Affiliate commission in basis points of the paid amount."
+                              },
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "draft",
+                                  "in_review",
+                                  "published",
+                                  "rejected",
+                                  "suspended",
+                                  "archived"
+                                ]
+                              },
+                              "ratingCount": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description": "Visible reviews only."
+                              },
+                              "ratingAverage": {
+                                "type": "number",
+                                "minimum": 0,
+                                "maximum": 5,
+                                "description": "0 when unrated; otherwise 1-5, 2dp."
+                              },
+                              "createdAt": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description": "Epoch milliseconds."
+                              },
+                              "updatedAt": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description": "Epoch milliseconds."
+                              },
+                              "publishedAt": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ],
+                                "minimum": 0,
+                                "description": "Epoch milliseconds or null."
+                              },
+                              "sellerId": {
+                                "type": "string",
+                                "description": "Present only when the caller is the seller reading their own listing by slug; stripped for everyone else."
+                              },
+                              "reviewNote": {
+                                "type": "string",
+                                "description": "Present only for the seller's own slug read; stripped otherwise."
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "total": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "page": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "pageSize": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 100
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "parameters": [
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "description": "Exact category filter; not validated.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "currency",
+            "in": "query",
+            "required": false,
+            "description": "Exact currency filter; not validated.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "maxPriceMinor",
+            "in": "query",
+            "required": false,
+            "description": "Read with Number(); a non-numeric value becomes NaN and matches nothing.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "description": "Case-insensitive title/description substring.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "Read with Number(); a non-integer or < 1 value is coerced to page 1, never an error.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "description": "Read with Number(); default 20, integers clamped to 1-100, non-integers fall back to 20.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "operationId": "earning_post_api_v1_earning_listings",
+        "summary": "Create a draft digital listing",
+        "description": "Any verified session.",
+        "tags": [
+          "earning"
+        ],
+        "x-module": "earning",
+        "x-permission": "authenticated",
+        "x-schema-status": "documented",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Seller is the session account; body sellerId/status/slug are never read.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "title",
+                  "category",
+                  "priceMinor",
+                  "currency"
+                ],
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "maxLength": 160,
+                    "description": "Trimmed, 1-160 chars."
+                  },
+                  "description": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 10000,
+                    "description": "Optional; absent/null becomes \"\". At least 20 chars are required before review submission."
+                  },
+                  "category": {
+                    "type": "string",
+                    "enum": [
+                      "course",
+                      "ebook",
+                      "software",
+                      "template",
+                      "theme",
+                      "plugin",
+                      "audio",
+                      "video",
+                      "design_asset",
+                      "consulting",
+                      "other_digital"
+                    ],
+                    "description": "Digital only — there is no physical-goods category."
+                  },
+                  "priceMinor": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Integer minor units, >= 0; 0 means free."
+                  },
+                  "currency": {
+                    "type": "string",
+                    "pattern": "^[A-Z]{3}$",
+                    "description": "Uppercase ISO code (e.g. BDT); lowercase is refused, never uppercased."
+                  },
+                  "affiliateBps": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10000,
+                    "description": "Default 0; platform fee (default 1000bps) + affiliateBps must not exceed 10000."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Draft listing; submit it for platform review to publish.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "slug",
+                        "title",
+                        "description",
+                        "category",
+                        "priceMinor",
+                        "currency",
+                        "affiliateBps",
+                        "status",
+                        "ratingCount",
+                        "ratingAverage",
+                        "createdAt",
+                        "updatedAt",
+                        "publishedAt",
+                        "sellerId",
+                        "reviewNote"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "slug": {
+                          "type": "string",
+                          "description": "Derived from the title at creation; immutable."
+                        },
+                        "title": {
+                          "type": "string",
+                          "maxLength": 160
+                        },
+                        "description": {
+                          "type": "string",
+                          "maxLength": 10000
+                        },
+                        "category": {
+                          "type": "string",
+                          "enum": [
+                            "course",
+                            "ebook",
+                            "software",
+                            "template",
+                            "theme",
+                            "plugin",
+                            "audio",
+                            "video",
+                            "design_asset",
+                            "consulting",
+                            "other_digital"
+                          ],
+                          "description": "Digital only — there is no physical-goods category."
+                        },
+                        "priceMinor": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Integer minor units; 0 means free."
+                        },
+                        "currency": {
+                          "type": "string",
+                          "pattern": "^[A-Z]{3}$",
+                          "description": "Uppercase ISO code (e.g. BDT); lowercase is refused, never uppercased."
+                        },
+                        "affiliateBps": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 10000,
+                          "description": "Affiliate commission in basis points of the paid amount."
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "draft",
+                            "in_review",
+                            "published",
+                            "rejected",
+                            "suspended",
+                            "archived"
+                          ]
+                        },
+                        "ratingCount": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Visible reviews only."
+                        },
+                        "ratingAverage": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 5,
+                          "description": "0 when unrated; otherwise 1-5, 2dp."
+                        },
+                        "createdAt": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Epoch milliseconds."
+                        },
+                        "updatedAt": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Epoch milliseconds."
+                        },
+                        "publishedAt": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "minimum": 0,
+                          "description": "Epoch milliseconds or null."
+                        },
+                        "sellerId": {
+                          "type": "string"
+                        },
+                        "reviewNote": {
+                          "type": "string",
+                          "description": "Review/suspension note; cleared on submit/reinstate."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400 VALIDATION — title/category/price/currency/affiliateBps, or fee + commission over 100%.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "description": "503 MODULE_DISABLED — earning listings (or module) kill-switch off; reads stay available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/earning/listings/{id}": {
+      "patch": {
+        "operationId": "earning_patch_api_v1_earning_listings_by_id",
+        "summary": "Edit own listing (slug and currency immutable)",
+        "description": "Any verified session.",
+        "tags": [
+          "earning"
+        ],
+        "x-module": "earning",
+        "x-permission": "authenticated",
+        "x-schema-status": "documented",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "maxLength": 160
+                  },
+                  "description": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 10000,
+                    "description": "Null clears to \"\"."
+                  },
+                  "priceMinor": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Affects future orders only; orders snapshot."
+                  },
+                  "affiliateBps": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10000
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated listing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "slug",
+                        "title",
+                        "description",
+                        "category",
+                        "priceMinor",
+                        "currency",
+                        "affiliateBps",
+                        "status",
+                        "ratingCount",
+                        "ratingAverage",
+                        "createdAt",
+                        "updatedAt",
+                        "publishedAt",
+                        "sellerId",
+                        "reviewNote"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "slug": {
+                          "type": "string",
+                          "description": "Derived from the title at creation; immutable."
+                        },
+                        "title": {
+                          "type": "string",
+                          "maxLength": 160
+                        },
+                        "description": {
+                          "type": "string",
+                          "maxLength": 10000
+                        },
+                        "category": {
+                          "type": "string",
+                          "enum": [
+                            "course",
+                            "ebook",
+                            "software",
+                            "template",
+                            "theme",
+                            "plugin",
+                            "audio",
+                            "video",
+                            "design_asset",
+                            "consulting",
+                            "other_digital"
+                          ],
+                          "description": "Digital only — there is no physical-goods category."
+                        },
+                        "priceMinor": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Integer minor units; 0 means free."
+                        },
+                        "currency": {
+                          "type": "string",
+                          "pattern": "^[A-Z]{3}$",
+                          "description": "Uppercase ISO code (e.g. BDT); lowercase is refused, never uppercased."
+                        },
+                        "affiliateBps": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 10000,
+                          "description": "Affiliate commission in basis points of the paid amount."
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "draft",
+                            "in_review",
+                            "published",
+                            "rejected",
+                            "suspended",
+                            "archived"
+                          ]
+                        },
+                        "ratingCount": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Visible reviews only."
+                        },
+                        "ratingAverage": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 5,
+                          "description": "0 when unrated; otherwise 1-5, 2dp."
+                        },
+                        "createdAt": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Epoch milliseconds."
+                        },
+                        "updatedAt": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Epoch milliseconds."
+                        },
+                        "publishedAt": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "minimum": 0,
+                          "description": "Epoch milliseconds or null."
+                        },
+                        "sellerId": {
+                          "type": "string"
+                        },
+                        "reviewNote": {
+                          "type": "string",
+                          "description": "Review/suspension note; cleared on submit/reinstate."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400 VALIDATION — field bounds or fee + commission over 100%.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "403 FORBIDDEN — only the seller can do this to their listing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404 NOT_FOUND — no such listing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409 INVALID_STATE — an archived or suspended listing cannot be edited.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "description": "503 MODULE_DISABLED — earning listings (or module) kill-switch off; reads stay available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/earning/listings/{id}/archive": {
+      "post": {
+        "operationId": "earning_post_api_v1_earning_listings_by_id_archive",
+        "summary": "Archive own listing (buyer entitlements survive)",
+        "description": "Any verified session.",
+        "tags": [
+          "earning"
+        ],
+        "x-module": "earning",
+        "x-permission": "authenticated",
+        "x-schema-status": "documented",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "No body fields are read; an empty JSON object (or empty body) is the whole request and unknown fields are ignored.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Archived; archiving again returns the same listing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "slug",
+                        "title",
+                        "description",
+                        "category",
+                        "priceMinor",
+                        "currency",
+                        "affiliateBps",
+                        "status",
+                        "ratingCount",
+                        "ratingAverage",
+                        "createdAt",
+                        "updatedAt",
+                        "publishedAt",
+                        "sellerId",
+                        "reviewNote"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "slug": {
+                          "type": "string",
+                          "description": "Derived from the title at creation; immutable."
+                        },
+                        "title": {
+                          "type": "string",
+                          "maxLength": 160
+                        },
+                        "description": {
+                          "type": "string",
+                          "maxLength": 10000
+                        },
+                        "category": {
+                          "type": "string",
+                          "enum": [
+                            "course",
+                            "ebook",
+                            "software",
+                            "template",
+                            "theme",
+                            "plugin",
+                            "audio",
+                            "video",
+                            "design_asset",
+                            "consulting",
+                            "other_digital"
+                          ],
+                          "description": "Digital only — there is no physical-goods category."
+                        },
+                        "priceMinor": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Integer minor units; 0 means free."
+                        },
+                        "currency": {
+                          "type": "string",
+                          "pattern": "^[A-Z]{3}$",
+                          "description": "Uppercase ISO code (e.g. BDT); lowercase is refused, never uppercased."
+                        },
+                        "affiliateBps": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 10000,
+                          "description": "Affiliate commission in basis points of the paid amount."
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "draft",
+                            "in_review",
+                            "published",
+                            "rejected",
+                            "suspended",
+                            "archived"
+                          ]
+                        },
+                        "ratingCount": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Visible reviews only."
+                        },
+                        "ratingAverage": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 5,
+                          "description": "0 when unrated; otherwise 1-5, 2dp."
+                        },
+                        "createdAt": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Epoch milliseconds."
+                        },
+                        "updatedAt": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Epoch milliseconds."
+                        },
+                        "publishedAt": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "minimum": 0,
+                          "description": "Epoch milliseconds or null."
+                        },
+                        "sellerId": {
+                          "type": "string"
+                        },
+                        "reviewNote": {
+                          "type": "string",
+                          "description": "Review/suspension note; cleared on submit/reinstate."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "403 FORBIDDEN — only the seller can do this to their listing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404 NOT_FOUND — no such listing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "description": "503 MODULE_DISABLED — earning listings (or module) kill-switch off; reads stay available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/earning/listings/{id}/reviews": {
+      "get": {
+        "operationId": "earning_get_api_v1_earning_listings_by_id_reviews",
+        "summary": "Visible reviews for a listing (public)",
+        "description": "Public: no session required.",
+        "tags": [
+          "earning"
+        ],
+        "x-module": "earning",
+        "x-permission": "public",
+        "x-schema-status": "documented",
+        "security": [],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "Read with Number(); a non-integer or < 1 value is coerced to page 1, never an error.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "description": "Read with Number(); default 20, integers clamped to 1-100, non-integers fall back to 20.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Visible reviews, newest first, buyer/seller/order ids stripped. An unknown listing id is an empty page, not a 404.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "items",
+                        "total",
+                        "page",
+                        "pageSize"
+                      ],
+                      "properties": {
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "id",
+                              "listingId",
+                              "rating",
+                              "text",
+                              "sellerReply",
+                              "visible",
+                              "createdAt",
+                              "updatedAt"
+                            ],
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "listingId": {
+                                "type": "string"
+                              },
+                              "rating": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 5
+                              },
+                              "text": {
                                 "type": "string",
                                 "maxLength": 2000
                               },
@@ -8024,1602 +9801,3 @@
                                 "minimum": 0
                               },
                               "pendingMinor": {
-                                "type": "integer",
-                                "minimum": 0,
-                                "description": "Pending-verification + quarantined collections; not collected money."
-                              },
-                              "payableMinor": {
-                                "type": "integer",
-                                "minimum": 0
-                              },
-                              "outstandingMinor": {
-                                "type": "integer",
-                                "minimum": 0
-                              },
-                              "effectiveStatus": {
-                                "type": "string",
-                                "enum": [
-                                  "draft",
-                                  "issued",
-                                  "partially_paid",
-                                  "paid",
-                                  "overdue",
-                                  "void",
-                                  "waived"
-                                ]
-                              },
-                              "isOverdue": {
-                                "type": "boolean"
-                              },
-                              "settlementBasis": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "enum": [
-                                  "payment",
-                                  "payment_and_waiver",
-                                  "waiver",
-                                  null
-                                ]
-                              },
-                              "duplicate": {
-                                "const": true,
-                                "description": "Present only on an idempotent replay (the current invoice view)."
-                              }
-                            },
-                            "additionalProperties": false
-                          }
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "400 INVALID_INPUT — unknown effectiveStatus.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        },
-        "parameters": [
-          {
-            "name": "payerAccountId",
-            "in": "query",
-            "required": false,
-            "description": "Optional payer filter (exact match).",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "effectiveStatus",
-            "in": "query",
-            "required": false,
-            "description": "Optional effective-status filter; any other value is 400 INVALID_INPUT.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "draft",
-                "issued",
-                "partially_paid",
-                "paid",
-                "overdue",
-                "void",
-                "waived"
-              ]
-            }
-          }
-        ]
-      },
-      "post": {
-        "operationId": "fees_post_api_v1_fees_invoices",
-        "summary": "Create a draft fee invoice (from a plan, or explicit items)",
-        "description": "Verified session plus the RBAC grant `tenant.fees.collect` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "fees"
-        ],
-        "x-module": "fees",
-        "x-permission": "tenant.fees.collect",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": false,
-            "description": "Alternative to the body's idempotencyKey (header wins). One of the two is required; non-blank, <= 128 chars.",
-            "schema": {
-              "type": "string",
-              "maxLength": 128
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "description": "Status-like body fields (status, paid, settledMinor, …) are not forwarded by the handler and have no effect: status is always server-derived.",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "payerAccountId",
-                  "periodLabel",
-                  "dueDate"
-                ],
-                "properties": {
-                  "payerAccountId": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 128,
-                    "description": "The payer the invoice is for (a target, never the caller). Trimmed, <= 128 chars."
-                  },
-                  "feePlanId": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "description": "When a non-empty string, items and currency come from this active fee plan and body items/currency are ignored. Absent, null or \"\" means explicit items + currency are required."
-                  },
-                  "items": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": 50,
-                    "items": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "label",
-                        "amountMinor"
-                      ],
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "minLength": 1,
-                          "maxLength": 64,
-                          "description": "Trimmed, <= 64 chars; unique within the invoice/plan."
-                        },
-                        "label": {
-                          "type": "string",
-                          "minLength": 1,
-                          "maxLength": 200,
-                          "description": "Trimmed, <= 200 chars."
-                        },
-                        "amountMinor": {
-                          "type": "integer",
-                          "minimum": 1,
-                          "maximum": 9007199254740991,
-                          "description": "Positive safe integer in minor units (poisha/cents). Zero, negatives, fractions and non-numbers are refused, never rounded."
-                        }
-                      },
-                      "description": "A client-sent kind is ignored; created items are always kind \"fee\"."
-                    },
-                    "description": "Fee heads, required without a feePlanId; codes unique within the invoice."
-                  },
-                  "currency": {
-                    "type": "string",
-                    "pattern": "^[A-Z]{3}$",
-                    "description": "Uppercase ISO-4217 alphabetic code (shape only; e.g. \"BDT\"). Lowercase is refused, never uppercased."
-                  },
-                  "periodLabel": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 64,
-                    "description": "Trimmed, <= 64 chars, e.g. a month/term label."
-                  },
-                  "dueDate": {
-                    "type": "string",
-                    "format": "date",
-                    "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
-                    "description": "A real YYYY-MM-DD date."
-                  },
-                  "idempotencyKey": {
-                    "type": "string",
-                    "maxLength": 128,
-                    "description": "Idempotency key: non-blank after trimming, <= 128 chars (no minimum length in this module). Send it in the Idempotency-Key header or this body field (header wins); one of the two is required. Same key + same payload replays with duplicate: true; same key + different payload is 409 IDEMPOTENCY_CONFLICT."
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Draft invoice (no invoice number until issued). An idempotent replay returns the current view with duplicate: true.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "id",
-                        "tenantId",
-                        "payerAccountId",
-                        "feePlanId",
-                        "periodLabel",
-                        "currency",
-                        "items",
-                        "totalMinor",
-                        "waiverMinor",
-                        "status",
-                        "invoiceNumber",
-                        "dueDate",
-                        "issuedAt",
-                        "voidReason",
-                        "createdBy",
-                        "createdAt",
-                        "updatedAt",
-                        "settledMinor",
-                        "pendingMinor",
-                        "payableMinor",
-                        "outstandingMinor",
-                        "effectiveStatus",
-                        "isOverdue",
-                        "settlementBasis"
-                      ],
-                      "properties": {
-                        "id": {
-                          "type": "string"
-                        },
-                        "tenantId": {
-                          "type": "string"
-                        },
-                        "payerAccountId": {
-                          "type": "string"
-                        },
-                        "feePlanId": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "periodLabel": {
-                          "type": "string",
-                          "maxLength": 64
-                        },
-                        "currency": {
-                          "type": "string",
-                          "pattern": "^[A-Z]{3}$",
-                          "description": "Uppercase ISO-4217 alphabetic code (shape only; e.g. \"BDT\"). Lowercase is refused, never uppercased."
-                        },
-                        "items": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "required": [
-                              "code",
-                              "label",
-                              "amountMinor",
-                              "kind"
-                            ],
-                            "properties": {
-                              "code": {
-                                "type": "string",
-                                "maxLength": 64
-                              },
-                              "label": {
-                                "type": "string",
-                                "maxLength": 200
-                              },
-                              "amountMinor": {
-                                "type": "integer",
-                                "minimum": 1,
-                                "maximum": 9007199254740991,
-                                "description": "Positive safe integer in minor units (poisha/cents). Zero, negatives, fractions and non-numbers are refused, never rounded."
-                              },
-                              "kind": {
-                                "type": "string",
-                                "enum": [
-                                  "fee",
-                                  "late_fee"
-                                ]
-                              }
-                            },
-                            "additionalProperties": false
-                          }
-                        },
-                        "totalMinor": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "waiverMinor": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "status": {
-                          "type": "string",
-                          "enum": [
-                            "draft",
-                            "issued",
-                            "partially_paid",
-                            "paid",
-                            "void",
-                            "waived"
-                          ],
-                          "description": "Derived from settled collections only: pending money never pays an invoice, and a fully waived invoice is \"waived\", never \"paid\". (\"overdue\" appears only in effectiveStatus.)"
-                        },
-                        "invoiceNumber": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "pattern": "^FEE-[0-9]{6}$",
-                          "description": "Assigned at issue; null while draft."
-                        },
-                        "dueDate": {
-                          "type": "string",
-                          "format": "date"
-                        },
-                        "issuedAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "format": "date-time"
-                        },
-                        "voidReason": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "createdBy": {
-                          "type": "string"
-                        },
-                        "createdAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "updatedAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "settledMinor": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "pendingMinor": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "description": "Pending-verification + quarantined collections; not collected money."
-                        },
-                        "payableMinor": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "outstandingMinor": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "effectiveStatus": {
-                          "type": "string",
-                          "enum": [
-                            "draft",
-                            "issued",
-                            "partially_paid",
-                            "paid",
-                            "overdue",
-                            "void",
-                            "waived"
-                          ]
-                        },
-                        "isOverdue": {
-                          "type": "boolean"
-                        },
-                        "settlementBasis": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "enum": [
-                            "payment",
-                            "payment_and_waiver",
-                            "waiver",
-                            null
-                          ]
-                        },
-                        "duplicate": {
-                          "const": true,
-                          "description": "Present only on an idempotent replay (the current invoice view)."
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "400 INVALID_INPUT (payer/period/dueDate/items/idempotency key), INVALID_AMOUNT, INVALID_CURRENCY or AMOUNT_OVERFLOW (item total beyond the safe-integer range).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "description": "403 FORBIDDEN — staff role required (owner/admin/accountant).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "404 NOT_FOUND — fee plan not found in this tenant.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "409 IDEMPOTENCY_CONFLICT — key already used with a different invoice payload.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "422": {
-            "description": "422 PLAN_INACTIVE — the fee plan is deactivated.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "503": {
-            "description": "503 MODULE_DISABLED — fees invoicing kill-switch is off.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/fees/invoices/generate": {
-      "post": {
-        "operationId": "fees_post_api_v1_fees_invoices_generate",
-        "summary": "Bulk-generate issued invoices for a plan + period (skips existing)",
-        "description": "Verified session plus the RBAC grant `tenant.fees.collect` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "fees"
-        ],
-        "x-module": "fees",
-        "x-permission": "tenant.fees.collect",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "description": "No idempotency key is read: re-running skips payers who already have a live invoice for this plan+period.",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "feePlanId",
-                  "periodLabel",
-                  "dueDate",
-                  "payerAccountIds"
-                ],
-                "properties": {
-                  "feePlanId": {
-                    "type": "string",
-                    "description": "Active fee plan in this tenant."
-                  },
-                  "periodLabel": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 64,
-                    "description": "Trimmed, <= 64 chars."
-                  },
-                  "dueDate": {
-                    "type": "string",
-                    "format": "date",
-                    "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
-                    "description": "A real YYYY-MM-DD date."
-                  },
-                  "payerAccountIds": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": 1000,
-                    "items": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 128,
-                      "description": "Trimmed, <= 128 chars."
-                    },
-                    "description": "1-1000 payers; duplicates are deduplicated after trimming."
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Created invoices are issued immediately (invoice numbers assigned); skipped payers already had one.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "created",
-                        "skipped"
-                      ],
-                      "properties": {
-                        "created": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "required": [
-                              "id",
-                              "tenantId",
-                              "payerAccountId",
-                              "feePlanId",
-                              "periodLabel",
-                              "currency",
-                              "items",
-                              "totalMinor",
-                              "waiverMinor",
-                              "status",
-                              "invoiceNumber",
-                              "dueDate",
-                              "issuedAt",
-                              "voidReason",
-                              "createdBy",
-                              "createdAt",
-                              "updatedAt",
-                              "settledMinor",
-                              "pendingMinor",
-                              "payableMinor",
-                              "outstandingMinor",
-                              "effectiveStatus",
-                              "isOverdue",
-                              "settlementBasis"
-                            ],
-                            "properties": {
-                              "id": {
-                                "type": "string"
-                              },
-                              "tenantId": {
-                                "type": "string"
-                              },
-                              "payerAccountId": {
-                                "type": "string"
-                              },
-                              "feePlanId": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "periodLabel": {
-                                "type": "string",
-                                "maxLength": 64
-                              },
-                              "currency": {
-                                "type": "string",
-                                "pattern": "^[A-Z]{3}$",
-                                "description": "Uppercase ISO-4217 alphabetic code (shape only; e.g. \"BDT\"). Lowercase is refused, never uppercased."
-                              },
-                              "items": {
-                                "type": "array",
-                                "items": {
-                                  "type": "object",
-                                  "required": [
-                                    "code",
-                                    "label",
-                                    "amountMinor",
-                                    "kind"
-                                  ],
-                                  "properties": {
-                                    "code": {
-                                      "type": "string",
-                                      "maxLength": 64
-                                    },
-                                    "label": {
-                                      "type": "string",
-                                      "maxLength": 200
-                                    },
-                                    "amountMinor": {
-                                      "type": "integer",
-                                      "minimum": 1,
-                                      "maximum": 9007199254740991,
-                                      "description": "Positive safe integer in minor units (poisha/cents). Zero, negatives, fractions and non-numbers are refused, never rounded."
-                                    },
-                                    "kind": {
-                                      "type": "string",
-                                      "enum": [
-                                        "fee",
-                                        "late_fee"
-                                      ]
-                                    }
-                                  },
-                                  "additionalProperties": false
-                                }
-                              },
-                              "totalMinor": {
-                                "type": "integer",
-                                "minimum": 0
-                              },
-                              "waiverMinor": {
-                                "type": "integer",
-                                "minimum": 0
-                              },
-                              "status": {
-                                "type": "string",
-                                "enum": [
-                                  "draft",
-                                  "issued",
-                                  "partially_paid",
-                                  "paid",
-                                  "void",
-                                  "waived"
-                                ],
-                                "description": "Derived from settled collections only: pending money never pays an invoice, and a fully waived invoice is \"waived\", never \"paid\". (\"overdue\" appears only in effectiveStatus.)"
-                              },
-                              "invoiceNumber": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "pattern": "^FEE-[0-9]{6}$",
-                                "description": "Assigned at issue; null while draft."
-                              },
-                              "dueDate": {
-                                "type": "string",
-                                "format": "date"
-                              },
-                              "issuedAt": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "format": "date-time"
-                              },
-                              "voidReason": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "createdBy": {
-                                "type": "string"
-                              },
-                              "createdAt": {
-                                "type": "string",
-                                "format": "date-time"
-                              },
-                              "updatedAt": {
-                                "type": "string",
-                                "format": "date-time"
-                              },
-                              "settledMinor": {
-                                "type": "integer",
-                                "minimum": 0
-                              },
-                              "pendingMinor": {
-                                "type": "integer",
-                                "minimum": 0,
-                                "description": "Pending-verification + quarantined collections; not collected money."
-                              },
-                              "payableMinor": {
-                                "type": "integer",
-                                "minimum": 0
-                              },
-                              "outstandingMinor": {
-                                "type": "integer",
-                                "minimum": 0
-                              },
-                              "effectiveStatus": {
-                                "type": "string",
-                                "enum": [
-                                  "draft",
-                                  "issued",
-                                  "partially_paid",
-                                  "paid",
-                                  "overdue",
-                                  "void",
-                                  "waived"
-                                ]
-                              },
-                              "isOverdue": {
-                                "type": "boolean"
-                              },
-                              "settlementBasis": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "enum": [
-                                  "payment",
-                                  "payment_and_waiver",
-                                  "waiver",
-                                  null
-                                ]
-                              },
-                              "duplicate": {
-                                "const": true,
-                                "description": "Present only on an idempotent replay (the current invoice view)."
-                              }
-                            },
-                            "additionalProperties": false
-                          }
-                        },
-                        "skipped": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "required": [
-                              "payerAccountId",
-                              "invoiceId",
-                              "reason"
-                            ],
-                            "properties": {
-                              "payerAccountId": {
-                                "type": "string"
-                              },
-                              "invoiceId": {
-                                "type": "string"
-                              },
-                              "reason": {
-                                "const": "already_exists"
-                              }
-                            },
-                            "additionalProperties": false
-                          }
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "400 INVALID_INPUT — period/dueDate/payer list bounds.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "description": "403 FORBIDDEN — staff role required (owner/admin/accountant).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "404 NOT_FOUND — fee plan not found in this tenant.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "422": {
-            "description": "422 PLAN_INACTIVE — the fee plan is deactivated.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "503": {
-            "description": "503 MODULE_DISABLED — fees invoicing kill-switch is off.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/fees/invoices/{id}": {
-      "get": {
-        "operationId": "fees_get_api_v1_fees_invoices_by_id",
-        "summary": "Get one fee invoice (staff, or the payer themselves)",
-        "description": "Verified session plus the RBAC grant `tenant.fees.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "fees"
-        ],
-        "x-module": "fees",
-        "x-permission": "tenant.fees.read",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The invoice view with derived amounts/status.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "id",
-                        "tenantId",
-                        "payerAccountId",
-                        "feePlanId",
-                        "periodLabel",
-                        "currency",
-                        "items",
-                        "totalMinor",
-                        "waiverMinor",
-                        "status",
-                        "invoiceNumber",
-                        "dueDate",
-                        "issuedAt",
-                        "voidReason",
-                        "createdBy",
-                        "createdAt",
-                        "updatedAt",
-                        "settledMinor",
-                        "pendingMinor",
-                        "payableMinor",
-                        "outstandingMinor",
-                        "effectiveStatus",
-                        "isOverdue",
-                        "settlementBasis"
-                      ],
-                      "properties": {
-                        "id": {
-                          "type": "string"
-                        },
-                        "tenantId": {
-                          "type": "string"
-                        },
-                        "payerAccountId": {
-                          "type": "string"
-                        },
-                        "feePlanId": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "periodLabel": {
-                          "type": "string",
-                          "maxLength": 64
-                        },
-                        "currency": {
-                          "type": "string",
-                          "pattern": "^[A-Z]{3}$",
-                          "description": "Uppercase ISO-4217 alphabetic code (shape only; e.g. \"BDT\"). Lowercase is refused, never uppercased."
-                        },
-                        "items": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "required": [
-                              "code",
-                              "label",
-                              "amountMinor",
-                              "kind"
-                            ],
-                            "properties": {
-                              "code": {
-                                "type": "string",
-                                "maxLength": 64
-                              },
-                              "label": {
-                                "type": "string",
-                                "maxLength": 200
-                              },
-                              "amountMinor": {
-                                "type": "integer",
-                                "minimum": 1,
-                                "maximum": 9007199254740991,
-                                "description": "Positive safe integer in minor units (poisha/cents). Zero, negatives, fractions and non-numbers are refused, never rounded."
-                              },
-                              "kind": {
-                                "type": "string",
-                                "enum": [
-                                  "fee",
-                                  "late_fee"
-                                ]
-                              }
-                            },
-                            "additionalProperties": false
-                          }
-                        },
-                        "totalMinor": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "waiverMinor": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "status": {
-                          "type": "string",
-                          "enum": [
-                            "draft",
-                            "issued",
-                            "partially_paid",
-                            "paid",
-                            "void",
-                            "waived"
-                          ],
-                          "description": "Derived from settled collections only: pending money never pays an invoice, and a fully waived invoice is \"waived\", never \"paid\". (\"overdue\" appears only in effectiveStatus.)"
-                        },
-                        "invoiceNumber": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "pattern": "^FEE-[0-9]{6}$",
-                          "description": "Assigned at issue; null while draft."
-                        },
-                        "dueDate": {
-                          "type": "string",
-                          "format": "date"
-                        },
-                        "issuedAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "format": "date-time"
-                        },
-                        "voidReason": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "createdBy": {
-                          "type": "string"
-                        },
-                        "createdAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "updatedAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "settledMinor": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "pendingMinor": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "description": "Pending-verification + quarantined collections; not collected money."
-                        },
-                        "payableMinor": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "outstandingMinor": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "effectiveStatus": {
-                          "type": "string",
-                          "enum": [
-                            "draft",
-                            "issued",
-                            "partially_paid",
-                            "paid",
-                            "overdue",
-                            "void",
-                            "waived"
-                          ]
-                        },
-                        "isOverdue": {
-                          "type": "boolean"
-                        },
-                        "settlementBasis": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "enum": [
-                            "payment",
-                            "payment_and_waiver",
-                            "waiver",
-                            null
-                          ]
-                        },
-                        "duplicate": {
-                          "const": true,
-                          "description": "Present only on an idempotent replay (the current invoice view)."
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "description": "404 NOT_FOUND — unknown, other-tenant, or another payer's invoice (indistinguishable).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      }
-    },
-    "/api/v1/fees/invoices/{id}/collections": {
-      "post": {
-        "operationId": "fees_post_api_v1_fees_invoices_by_id_collections",
-        "summary": "Record a collection against an invoice (settles only on proof)",
-        "description": "Verified session plus the RBAC grant `tenant.fees.collect` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "fees"
-        ],
-        "x-module": "fees",
-        "x-permission": "tenant.fees.collect",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": false,
-            "description": "Alternative to the body's idempotencyKey (header wins). One of the two is required; non-blank, <= 128 chars.",
-            "schema": {
-              "type": "string",
-              "maxLength": 128
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "description": "Currency comes from the invoice. Status-like body fields are not forwarded and have no effect. Retrying an unsettled gateway collection with the same key re-checks proof on the same record instead of creating a second one.",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "method",
-                  "amountMinor",
-                  "reference"
-                ],
-                "properties": {
-                  "method": {
-                    "type": "string",
-                    "enum": [
-                      "cash",
-                      "bank_transfer",
-                      "mobile_banking_manual",
-                      "gateway"
-                    ],
-                    "description": "Manual methods record as pending_verification until a different staff member verifies them; \"gateway\" settles only through the configured payment verifier's exact amount+currency echo."
-                  },
-                  "amountMinor": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 9007199254740991,
-                    "description": "Positive safe integer in minor units; must not exceed outstanding minus pending collections (no overpayment/credit)."
-                  },
-                  "reference": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 128,
-                    "description": "Receipt/transaction reference. Trimmed, <= 128 chars."
-                  },
-                  "idempotencyKey": {
-                    "type": "string",
-                    "maxLength": 128,
-                    "description": "Idempotency key: non-blank after trimming, <= 128 chars (no minimum length in this module). Send it in the Idempotency-Key header or this body field (header wins); one of the two is required. Same key + same payload replays with duplicate: true; same key + different payload is 409 IDEMPOTENCY_CONFLICT."
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Collection with the invoice view. A manual collection is pending_verification and the invoice is not paid by it; a gateway collection is settled/quarantined/failed/pending exactly as the proof stands.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "id",
-                        "tenantId",
-                        "invoiceId",
-                        "amountMinor",
-                        "currency",
-                        "method",
-                        "reference",
-                        "status",
-                        "recordedBy",
-                        "verifiedBy",
-                        "verifiedAt",
-                        "receiptNumber",
-                        "gatewayRef",
-                        "mismatch",
-                        "lastError",
-                        "rejectReason",
-                        "reversal",
-                        "createdAt",
-                        "updatedAt",
-                        "invoice"
-                      ],
-                      "properties": {
-                        "id": {
-                          "type": "string"
-                        },
-                        "tenantId": {
-                          "type": "string"
-                        },
-                        "invoiceId": {
-                          "type": "string"
-                        },
-                        "amountMinor": {
-                          "type": "integer",
-                          "minimum": 1,
-                          "maximum": 9007199254740991,
-                          "description": "Positive safe integer in minor units (poisha/cents). Zero, negatives, fractions and non-numbers are refused, never rounded."
-                        },
-                        "currency": {
-                          "type": "string",
-                          "pattern": "^[A-Z]{3}$",
-                          "description": "Uppercase ISO-4217 alphabetic code (shape only; e.g. \"BDT\"). Lowercase is refused, never uppercased."
-                        },
-                        "method": {
-                          "type": "string",
-                          "enum": [
-                            "cash",
-                            "bank_transfer",
-                            "mobile_banking_manual",
-                            "gateway"
-                          ]
-                        },
-                        "reference": {
-                          "type": "string",
-                          "maxLength": 128
-                        },
-                        "status": {
-                          "type": "string",
-                          "enum": [
-                            "pending_verification",
-                            "settled",
-                            "rejected",
-                            "failed",
-                            "quarantined",
-                            "reversed"
-                          ],
-                          "description": "Manual collections settle only when a different staff member verifies them (four-eyes); gateway collections only on an exact amount+currency proof echo."
-                        },
-                        "recordedBy": {
-                          "type": "string"
-                        },
-                        "verifiedBy": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "verifiedAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "format": "date-time"
-                        },
-                        "receiptNumber": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "pattern": "^RCPT-[0-9]{6}$",
-                          "description": "Assigned on settlement; null until settled."
-                        },
-                        "gatewayRef": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "mismatch": {
-                          "anyOf": [
-                            {
-                              "type": "object",
-                              "required": [
-                                "expectedAmountMinor",
-                                "expectedCurrency",
-                                "gotAmountMinor",
-                                "gotCurrency"
-                              ],
-                              "properties": {
-                                "expectedAmountMinor": {
-                                  "type": "integer",
-                                  "minimum": 0
-                                },
-                                "expectedCurrency": {
-                                  "type": "string"
-                                },
-                                "gotAmountMinor": {
-                                  "type": [
-                                    "integer",
-                                    "null"
-                                  ]
-                                },
-                                "gotCurrency": {
-                                  "type": [
-                                    "string",
-                                    "null"
-                                  ]
-                                }
-                              },
-                              "additionalProperties": false
-                            },
-                            {
-                              "type": "null"
-                            }
-                          ]
-                        },
-                        "lastError": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "rejectReason": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "reversal": {
-                          "anyOf": [
-                            {
-                              "type": "object",
-                              "required": [
-                                "reason",
-                                "proofRef",
-                                "by",
-                                "at"
-                              ],
-                              "properties": {
-                                "reason": {
-                                  "type": "string"
-                                },
-                                "proofRef": {
-                                  "type": "string"
-                                },
-                                "by": {
-                                  "type": "string"
-                                },
-                                "at": {
-                                  "type": "string",
-                                  "format": "date-time"
-                                }
-                              },
-                              "additionalProperties": false
-                            },
-                            {
-                              "type": "null"
-                            }
-                          ]
-                        },
-                        "createdAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "updatedAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "invoice": {
-                          "type": "object",
-                          "required": [
-                            "id",
-                            "tenantId",
-                            "payerAccountId",
-                            "feePlanId",
-                            "periodLabel",
-                            "currency",
-                            "items",
-                            "totalMinor",
-                            "waiverMinor",
-                            "status",
-                            "invoiceNumber",
-                            "dueDate",
-                            "issuedAt",
-                            "voidReason",
-                            "createdBy",
-                            "createdAt",
-                            "updatedAt",
-                            "settledMinor",
-                            "pendingMinor",
-                            "payableMinor",
-                            "outstandingMinor",
-                            "effectiveStatus",
-                            "isOverdue",
-                            "settlementBasis"
-                          ],
-                          "properties": {
-                            "id": {
-                              "type": "string"
-                            },
-                            "tenantId": {
-                              "type": "string"
-                            },
-                            "payerAccountId": {
-                              "type": "string"
-                            },
-                            "feePlanId": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "periodLabel": {
-                              "type": "string",
-                              "maxLength": 64
-                            },
-                            "currency": {
-                              "type": "string",
-                              "pattern": "^[A-Z]{3}$",
-                              "description": "Uppercase ISO-4217 alphabetic code (shape only; e.g. \"BDT\"). Lowercase is refused, never uppercased."
-                            },
-                            "items": {
-                              "type": "array",
-                              "items": {
-                                "type": "object",
-                                "required": [
-                                  "code",
-                                  "label",
-                                  "amountMinor",
-                                  "kind"
-                                ],
-                                "properties": {
-                                  "code": {
-                                    "type": "string",
-                                    "maxLength": 64
-                                  },
-                                  "label": {
-                                    "type": "string",
-                                    "maxLength": 200
-                                  },
-                                  "amountMinor": {
-                                    "type": "integer",
-                                    "minimum": 1,
-                                    "maximum": 9007199254740991,
-                                    "description": "Positive safe integer in minor units (poisha/cents). Zero, negatives, fractions and non-numbers are refused, never rounded."
-                                  },
-                                  "kind": {
-                                    "type": "string",
-                                    "enum": [
-                                      "fee",
-                                      "late_fee"
-                                    ]
-                                  }
-                                },
-                                "additionalProperties": false
-                              }
-                            },
-                            "totalMinor": {
-                              "type": "integer",
-                              "minimum": 0
-                            },
-                            "waiverMinor": {
-                              "type": "integer",
-                              "minimum": 0
-                            },
-                            "status": {
-                              "type": "string",
-                              "enum": [
-                                "draft",
-                                "issued",
-                                "partially_paid",
-                                "paid",
-                                "void",
-                                "waived"
-                              ],
-                              "description": "Derived from settled collections only: pending money never pays an invoice, and a fully waived invoice is \"waived\", never \"paid\". (\"overdue\" appears only in effectiveStatus.)"
-                            },
-                            "invoiceNumber": {
-                              "type": [
-                                "string",
-                                "null"
-                              ],
-                              "pattern": "^FEE-[0-9]{6}$",
-                              "description": "Assigned at issue; null while draft."
-                            },
-                            "dueDate": {
-                              "type": "string",
-                              "format": "date"
-                            },
-                            "issuedAt": {
-                              "type": [
-                                "string",
-                                "null"
-                              ],
-                              "format": "date-time"
-                            },
-                            "voidReason": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "createdBy": {
-                              "type": "string"
-                            },
-                            "createdAt": {
-                              "type": "string",
-                              "format": "date-time"
-                            },
-                            "updatedAt": {
-                              "type": "string",
-                              "format": "date-time"
-                            },
-                            "settledMinor": {
-                              "type": "integer",

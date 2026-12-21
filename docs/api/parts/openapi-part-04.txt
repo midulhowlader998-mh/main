@@ -1,3 +1,234 @@
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "reason"
+                ],
+                "properties": {
+                  "reason": {
+                    "description": "Required truthy value (any JSON type; stored as sent). Absent/null/empty is 400 REASON_REQUIRED. The actor is the session account, never body-supplied."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Hold set. Protective action: never kill-switch gated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "tenantId",
+                        "legalHold"
+                      ],
+                      "properties": {
+                        "tenantId": {
+                          "type": "string"
+                        },
+                        "legalHold": {
+                          "oneOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "type": "object",
+                              "required": [
+                                "by",
+                                "reason",
+                                "at"
+                              ],
+                              "properties": {
+                                "by": {
+                                  "type": "string",
+                                  "description": "Session account that set the hold."
+                                },
+                                "reason": {
+                                  "description": "Reason as sent (any truthy JSON value)."
+                                },
+                                "at": {
+                                  "type": "string",
+                                  "format": "date-time"
+                                }
+                              },
+                              "additionalProperties": false
+                            }
+                          ]
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400 REASON_REQUIRED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/v1/audit/legal-hold/release": {
+      "post": {
+        "operationId": "audit_post_api_v1_audit_legal_hold_release",
+        "summary": "Release the tenant chain's legal hold",
+        "description": "Verified session plus the RBAC grant `tenant.data.delete` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "audit"
+        ],
+        "x-module": "audit",
+        "x-permission": "tenant.data.delete",
+        "x-schema-status": "documented",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "reason"
+                ],
+                "properties": {
+                  "reason": {
+                    "description": "Required truthy value (any JSON type; stored as sent). Absent/null/empty is 400 REASON_REQUIRED. The actor is the session account, never body-supplied."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Hold released; released is the prior hold or null.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "tenantId",
+                        "released"
+                      ],
+                      "properties": {
+                        "tenantId": {
+                          "type": "string"
+                        },
+                        "released": {
+                          "oneOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "type": "object",
+                              "required": [
+                                "by",
+                                "reason",
+                                "at"
+                              ],
+                              "properties": {
+                                "by": {
+                                  "type": "string",
+                                  "description": "Session account that set the hold."
+                                },
+                                "reason": {
+                                  "description": "Reason as sent (any truthy JSON value)."
+                                },
+                                "at": {
+                                  "type": "string",
+                                  "format": "date-time"
+                                }
+                              },
+                              "additionalProperties": false
+                            }
+                          ]
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400 REASON_REQUIRED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "429": {
@@ -8847,179 +9078,3 @@
                       "trigger",
                       "steps"
                     ],
-                    "description": "Workflow builder definition (max 256KB JSON, nesting depth 8, forbidden code keys anywhere are refused). The stored value is normalised: entryStepId/limits defaults filled, schedule timezone defaults to Asia/Dhaka, step config/retry/onError/next defaults filled. Extra top-level keys are preserved as sent.",
-                    "properties": {
-                      "name": {
-                        "type": "string",
-                        "minLength": 3,
-                        "maxLength": 120
-                      },
-                      "trigger": {
-                        "type": "object",
-                        "required": [
-                          "type"
-                        ],
-                        "properties": {
-                          "type": {
-                            "type": "string",
-                            "description": "Catalogue trigger id: manual | schedule (config.cron 5-field, config.timezone IANA) | webhook (config.secretRef required) | event (config.event dotted name, optional config.filter equality match)."
-                          },
-                          "config": {
-                            "type": "object",
-                            "additionalProperties": true
-                          }
-                        },
-                        "additionalProperties": false
-                      },
-                      "steps": {
-                        "type": "array",
-                        "items": {
-                          "type": "object",
-                          "required": [
-                            "id",
-                            "action"
-                          ],
-                          "description": "One DAG step. Extra keys are preserved as sent. Templates in config may reference {{trigger.*}}, {{vars.*}} and {{steps.<id>.output.*}} only.",
-                          "properties": {
-                            "id": {
-                              "type": "string",
-                              "pattern": "^[a-z][a-z0-9_-]{0,63}$"
-                            },
-                            "action": {
-                              "type": "string",
-                              "description": "Catalogue action id (condition, transform, set_variable, log, delay, http_request, send_webhook, send_notification, send_email, create_record, update_record, ai_generate, or a registered definition). code/script/eval/shell/sql/... are forbidden."
-                            },
-                            "config": {
-                              "type": "object",
-                              "additionalProperties": true,
-                              "description": "Validated strictly against the action's field defs (unknown keys fail); url fields must be public https, secret_ref is a reference id, never a secret value."
-                            },
-                            "retry": {
-                              "type": "object",
-                              "required": [],
-                              "properties": {
-                                "maxAttempts": {
-                                  "type": "integer",
-                                  "minimum": 1,
-                                  "maximum": 3,
-                                  "description": "Default 1."
-                                },
-                                "backoffMs": {
-                                  "type": "integer",
-                                  "minimum": 0,
-                                  "maximum": 60000
-                                }
-                              },
-                              "additionalProperties": false
-                            },
-                            "onError": {
-                              "description": "\"fail\" (default) | \"continue\" | { goto: stepId }.",
-                              "oneOf": [
-                                {
-                                  "type": "string",
-                                  "enum": [
-                                    "fail",
-                                    "continue"
-                                  ]
-                                },
-                                {
-                                  "type": "object",
-                                  "required": [
-                                    "goto"
-                                  ],
-                                  "properties": {
-                                    "goto": {
-                                      "type": "string"
-                                    }
-                                  },
-                                  "additionalProperties": false
-                                }
-                              ]
-                            },
-                            "next": {
-                              "type": [
-                                "string",
-                                "null"
-                              ],
-                              "description": "Next step id; not allowed on condition steps."
-                            },
-                            "onTrue": {
-                              "type": "string",
-                              "description": "Condition steps only, required there."
-                            },
-                            "onFalse": {
-                              "type": [
-                                "string",
-                                "null"
-                              ],
-                              "description": "Condition steps only."
-                            }
-                          },
-                          "additionalProperties": true
-                        },
-                        "minItems": 1,
-                        "maxItems": 50,
-                        "description": "1-50 steps forming a DAG: no cycles, no unreachable steps."
-                      },
-                      "entryStepId": {
-                        "type": "string",
-                        "description": "Defaults to steps[0].id."
-                      },
-                      "limits": {
-                        "type": "object",
-                        "required": [],
-                        "properties": {
-                          "maxStepsPerRun": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "maximum": 50,
-                            "description": "Default 50."
-                          },
-                          "maxCostUnitsPerRun": {
-                            "type": "integer",
-                            "minimum": 0,
-                            "maximum": 100000,
-                            "description": "Default 500; the worst-path estimate must fit inside it."
-                          }
-                        },
-                        "additionalProperties": false
-                      }
-                    },
-                    "additionalProperties": true
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "The draft workflow (enable it via status before it can run).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "id",
-                        "tenantId",
-                        "ownerId",
-                        "name",
-                        "status",
-                        "version",
-                        "definition",
-                        "estimatedMaxCostUnits",
-                        "createdAt",
-                        "updatedAt"
-                      ],
-                      "properties": {
-                        "id": {
-                          "type": "string"
-                        },
-                        "tenantId": {

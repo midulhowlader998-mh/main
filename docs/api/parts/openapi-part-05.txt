@@ -1,3 +1,179 @@
+                    "description": "Workflow builder definition (max 256KB JSON, nesting depth 8, forbidden code keys anywhere are refused). The stored value is normalised: entryStepId/limits defaults filled, schedule timezone defaults to Asia/Dhaka, step config/retry/onError/next defaults filled. Extra top-level keys are preserved as sent.",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 3,
+                        "maxLength": 120
+                      },
+                      "trigger": {
+                        "type": "object",
+                        "required": [
+                          "type"
+                        ],
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "description": "Catalogue trigger id: manual | schedule (config.cron 5-field, config.timezone IANA) | webhook (config.secretRef required) | event (config.event dotted name, optional config.filter equality match)."
+                          },
+                          "config": {
+                            "type": "object",
+                            "additionalProperties": true
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      "steps": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "id",
+                            "action"
+                          ],
+                          "description": "One DAG step. Extra keys are preserved as sent. Templates in config may reference {{trigger.*}}, {{vars.*}} and {{steps.<id>.output.*}} only.",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+                            },
+                            "action": {
+                              "type": "string",
+                              "description": "Catalogue action id (condition, transform, set_variable, log, delay, http_request, send_webhook, send_notification, send_email, create_record, update_record, ai_generate, or a registered definition). code/script/eval/shell/sql/... are forbidden."
+                            },
+                            "config": {
+                              "type": "object",
+                              "additionalProperties": true,
+                              "description": "Validated strictly against the action's field defs (unknown keys fail); url fields must be public https, secret_ref is a reference id, never a secret value."
+                            },
+                            "retry": {
+                              "type": "object",
+                              "required": [],
+                              "properties": {
+                                "maxAttempts": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 3,
+                                  "description": "Default 1."
+                                },
+                                "backoffMs": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 60000
+                                }
+                              },
+                              "additionalProperties": false
+                            },
+                            "onError": {
+                              "description": "\"fail\" (default) | \"continue\" | { goto: stepId }.",
+                              "oneOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "fail",
+                                    "continue"
+                                  ]
+                                },
+                                {
+                                  "type": "object",
+                                  "required": [
+                                    "goto"
+                                  ],
+                                  "properties": {
+                                    "goto": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                }
+                              ]
+                            },
+                            "next": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "description": "Next step id; not allowed on condition steps."
+                            },
+                            "onTrue": {
+                              "type": "string",
+                              "description": "Condition steps only, required there."
+                            },
+                            "onFalse": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "description": "Condition steps only."
+                            }
+                          },
+                          "additionalProperties": true
+                        },
+                        "minItems": 1,
+                        "maxItems": 50,
+                        "description": "1-50 steps forming a DAG: no cycles, no unreachable steps."
+                      },
+                      "entryStepId": {
+                        "type": "string",
+                        "description": "Defaults to steps[0].id."
+                      },
+                      "limits": {
+                        "type": "object",
+                        "required": [],
+                        "properties": {
+                          "maxStepsPerRun": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 50,
+                            "description": "Default 50."
+                          },
+                          "maxCostUnitsPerRun": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 100000,
+                            "description": "Default 500; the worst-path estimate must fit inside it."
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "additionalProperties": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The draft workflow (enable it via status before it can run).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "tenantId",
+                        "ownerId",
+                        "name",
+                        "status",
+                        "version",
+                        "definition",
+                        "estimatedMaxCostUnits",
+                        "createdAt",
+                        "updatedAt"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "tenantId": {
                           "type": "string",
                           "description": "The session-bound tenant."
                         },
@@ -9265,204 +9441,3 @@
                               "bufferMinutes",
                               "minNoticeMinutes",
                               "maxAdvanceDays",
-                              "fullRefundBeforeHours",
-                              "partialRefundBeforeHours",
-                              "partialRefundPercent",
-                              "meetingRef",
-                              "status",
-                              "publishedAt",
-                              "createdAt",
-                              "updatedAt"
-                            ],
-                            "properties": {
-                              "id": {
-                                "type": "string"
-                              },
-                              "slug": {
-                                "type": "string"
-                              },
-                              "hostId": {
-                                "type": "string"
-                              },
-                              "title": {
-                                "type": "string"
-                              },
-                              "description": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "durationMinutes": {
-                                "type": "integer",
-                                "minimum": 5,
-                                "maximum": 1440
-                              },
-                              "priceMinor": {
-                                "type": "integer",
-                                "minimum": 0,
-                                "maximum": 9007199254740991
-                              },
-                              "currency": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "pattern": "^[A-Z]{3}$"
-                              },
-                              "capacity": {
-                                "type": "integer",
-                                "minimum": 1,
-                                "maximum": 10000
-                              },
-                              "bufferMinutes": {
-                                "type": "integer",
-                                "minimum": 0,
-                                "maximum": 1440
-                              },
-                              "minNoticeMinutes": {
-                                "type": "integer",
-                                "minimum": 0,
-                                "maximum": 525600
-                              },
-                              "maxAdvanceDays": {
-                                "type": [
-                                  "integer",
-                                  "null"
-                                ],
-                                "minimum": 1,
-                                "maximum": 3650
-                              },
-                              "fullRefundBeforeHours": {
-                                "type": "integer",
-                                "minimum": 0,
-                                "maximum": 8760
-                              },
-                              "partialRefundBeforeHours": {
-                                "type": [
-                                  "integer",
-                                  "null"
-                                ],
-                                "minimum": 0,
-                                "maximum": 8760
-                              },
-                              "partialRefundPercent": {
-                                "type": [
-                                  "integer",
-                                  "null"
-                                ],
-                                "minimum": 1,
-                                "maximum": 99
-                              },
-                              "meetingRef": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "description": "Null in every public view; only the host/admin view carries the host-supplied meeting reference."
-                              },
-                              "status": {
-                                "type": "string",
-                                "enum": [
-                                  "draft",
-                                  "published",
-                                  "archived"
-                                ]
-                              },
-                              "publishedAt": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "format": "date-time"
-                              },
-                              "createdAt": {
-                                "type": "string",
-                                "format": "date-time"
-                              },
-                              "updatedAt": {
-                                "type": "string",
-                                "format": "date-time"
-                              }
-                            },
-                            "additionalProperties": false
-                          }
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        },
-        "parameters": [
-          {
-            "name": "hostId",
-            "in": "query",
-            "required": false,
-            "description": "Exact host filter; there is no limit/offset on this list.",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ]
-      },
-      "post": {
-        "operationId": "booking_post_api_v1_booking_offerings",
-        "summary": "Create a session offering (draft; host forced from session)",
-        "description": "Any verified session.",
-        "tags": [
-          "booking"
-        ],
-        "x-module": "booking",
-        "x-permission": "authenticated",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "description": "Only the named fields are read; host-naming fields are ignored. Defaults apply to absent fields only — an explicit null for priceMinor/capacity/bufferMinutes/minNoticeMinutes/fullRefundBeforeHours is refused, not defaulted.",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "slug",
-                  "title",
-                  "durationMinutes"
-                ],
-                "properties": {
-                  "slug": {
-                    "type": "string",
-                    "maxLength": 120,
-                    "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
-                    "description": "Exact lowercase kebab-case, <= 120 chars — NOT lowercased server-side, uppercase is 400 VALIDATION_FAILED. A taken slug is 409 SLUG_TAKEN."
-                  },
-                  "title": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 200,
-                    "description": "Trimmed, non-empty, <= 200 chars."
-                  },
-                  "description": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "maxLength": 5000,

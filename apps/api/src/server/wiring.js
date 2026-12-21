@@ -504,6 +504,35 @@
  * scanning stay unbound by default (honest 503, score null,
  * badge null, attachment unverified_no_port — never fake
  * success, held/paid money or an invented rating).
+ *
+ * Steps 466-490 (wiring-steps-0466-0490.js): affiliate,
+ * coupon, bundle, community group and forum mount 87
+ * operations under earning/shop/community (catalog stays
+ * 49), router 1853 -> 1940; all five teams finished with
+ * no collision (module tests 131/131). The community-group
+ * spec paths collide with the live community module's
+ * /api/v1/community/groups... routes, so that surface
+ * mounts under /api/v1/community/member-groups and the
+ * live routes stay intact. Membership roles re-read per
+ * request; no tenant user is affiliate ops, a platform
+ * coupon creator, a forum moderator or a community
+ * moderator by claim. The bundle module's proposed
+ * internal codes ride existing catalog gates only
+ * (shop.audit.read -> tenant.audit.read,
+ * shop.bundle.dispute.resolve and
+ * shop.bundle.entitlement.moderate ->
+ * tenant.content.moderate, re-read per request); no new
+ * RBAC code was created. Coupon audit binds to the tenant
+ * audit chain. Affiliate catalog/sale/refund/identity-
+ * risk, coupon catalog/order/ledger, bundle catalog/
+ * consent/payment/entitlement/refund/notify and verified-
+ * adult sources for community group/forum stay unbound by
+ * default (honest 503 CATALOG_UNAVAILABLE /
+ * SALE_UNVERIFIED / ORDER_UNAVAILABLE /
+ * CATALOG_PORT_UNBOUND, honest 403 ADULT_ONLY /
+ * AGE_RESTRICTED, counted-empty lists — never fake
+ * success, commission, discount redemption, entitlement
+ * or adult verification).
  */
 import { createApp } from "./app.js";
 import { sessionTokenFromHeaders } from "./session.js";
@@ -692,6 +721,14 @@ import {
   createPortfolioItemWiring, PORTFOLIO_ITEM_ROUTE_PERMISSIONS,
   createPersonalProjectWiring, PERSONAL_PROJECT_ROUTE_PERMISSIONS,
 } from "./wiring-steps-0441-0465.js";
+import {
+  createAffiliateWiring, AFFILIATE_ROUTE_PERMISSIONS,
+  createCouponWiring, COUPON_ROUTE_PERMISSIONS,
+  createBundleWiring, BUNDLE_ROUTE_PERMISSIONS,
+  createCommunityGroupWiring,
+  COMMUNITY_GROUP_ROUTE_PERMISSIONS,
+  createForumWiring, FORUM_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0466-0490.js";
 
 export { PASSKEY_RATE_LIMITS } from "./passkey-wiring.js";
 
@@ -1176,6 +1213,25 @@ export async function createWiredApp({
   reputationLinkDeps = {},
   portfolioItemDeps = {},
   personalProjectDeps = {},
+  // Steps 466-490 host seams: affiliateDeps { service,
+  // catalog, saleVerifier, refundVerifier, identityRisk },
+  // couponDeps { service, catalogPort, orderPort,
+  // ledgerPort, auditSink }, bundleDeps { service,
+  // catalogPort, consentPort, paymentPort,
+  // entitlementPort, refundPort, notifyPort, canCheck },
+  // communityGroupDeps { service }, forumDeps { service,
+  // membershipChecker, reputationLedger, searchIndex,
+  // authorActivityChecker }. Coupon audit defaults bind to
+  // the real tenant audit chain and bundle canCheck to
+  // existing catalog gates re-read per request; sale,
+  // catalog, entitlement and verified-adult ports stay
+  // unbound by default (honest blocked states, never
+  // commission, redemption, entitlement or adult claims).
+  affiliateDeps = {},
+  couponDeps = {},
+  bundleDeps = {},
+  communityGroupDeps = {},
+  forumDeps = {},
   persistent = false,
   // Wave 17: { env } | { pool } | { adapter } — see postgres-wiring.js.
   // null (default) keeps the in-memory path exactly as before;
@@ -3995,6 +4051,76 @@ export async function createWiredApp({
       } }),
     resolveActor: memberActor441,
   });
+  // ---- steps 466-490 construction ----
+  // Seller surfaces: owner/admin/staff/teacher act as
+  // seller inside their tenant (seller-borne coupons,
+  // seller summary); everyone else is promoter/buyer. No
+  // tenant user is affiliate ops, a platform coupon
+  // creator, a forum moderator or a community moderator.
+  // Verified-adult sources stay unbound: adultVerified is
+  // false and ageBand is "unknown" for every tenant user
+  // (a recorded birth year is not adult verification), so
+  // community-group answers ADULT_ONLY and forum writing
+  // answers AGE_RESTRICTED until a real source is bound.
+  const sellerActor466 = steps341Actor((r) =>
+    r === "owner" || r === "admin" || r === "staff" ||
+    r === "teacher" ? "seller" : "promoter");
+  const buyerActor466 = steps341Actor((r) =>
+    r === "owner" || r === "admin" || r === "staff" ||
+    r === "teacher" ? "seller" : "buyer");
+  const memberActor466 = async (ctx) => {
+    const actor = await steps341Actor(() => "member")(ctx);
+    return { ...actor, adultVerified: false,
+      ageBand: "unknown", isModerator: false,
+      isPlatformModerator: false };
+  };
+  // Affiliate catalog/sale/refund/identity-risk: host-only,
+  // unbound by default (link creation honest 503
+  // CATALOG_UNAVAILABLE, earnings counted-empty, no
+  // commission is ever invented).
+  const affiliate466 = createAffiliateWiring({
+    ...affiliateDeps,
+    ...(affiliateDeps.now ? {} : { now: () => nowMs() }),
+    resolveActor: sellerActor466,
+  });
+  // Coupon catalog/order/ledger: host-only, unbound by
+  // default (quote honest 503 CATALOG_UNAVAILABLE,
+  // redemption honest 503 ORDER_UNAVAILABLE). Audit binds
+  // to the tenant chain, fail-closed inside the module.
+  const coupon471 = createCouponWiring({
+    ...couponDeps,
+    ...(couponDeps.now ? {} : { now: () => nowMs() }),
+    ...(couponDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("coupon", "couponId",
+        "coupon") }),
+    resolveActor: buyerActor466,
+  });
+  // Bundle catalog/consent/payment/entitlement/refund/
+  // notify: host-only, unbound by default (creation honest
+  // 503 CATALOG_PORT_UNBOUND, lists counted-empty, nothing
+  // is ever entitled or paid). Proposed bundle codes ride
+  // existing catalog gates only, re-read per request.
+  const bundle476 = createBundleWiring({
+    ...bundleDeps,
+    ...(bundleDeps.canCheck ? {} : {
+      canCheck: (accountId, existingGate, tenantId) =>
+        rbac.can(accountId, existingGate, { tenantId }) }),
+    resolveActor: memberActor466,
+  });
+  const communityGroup481 = createCommunityGroupWiring({
+    ...communityGroupDeps,
+    ...(communityGroupDeps.now ? {}
+      : { now: () => nowMs() }),
+    resolveActor: memberActor466,
+  });
+  // Forum membership/reputation/search/author-activity:
+  // host-only, unbound by default (private-group
+  // categories fail closed, reputation/search
+  // not_connected, public reads counted-empty).
+  const forum486 = createForumWiring({
+    ...forumDeps,
+    resolveActor: memberActor466,
+  });
   const app = await createApp({
     hostGuard: (ctx) => hostGuardRef ? hostGuardRef(ctx) : undefined,
     modulesDir,
@@ -5200,6 +5326,18 @@ export async function createWiredApp({
     { name: "portfolio", routes: portfolioItems456.routes });
   app.registry.registerModule(
     { name: "portfolio", routes: personalProject461.routes });
+  // ---- steps 466-490: affiliate, coupon, bundle,
+  // community group, forum ----
+  app.registry.registerModule(
+    { name: "earning", routes: affiliate466.routes });
+  app.registry.registerModule(
+    { name: "shop", routes: coupon471.routes });
+  app.registry.registerModule(
+    { name: "shop", routes: bundle476.routes });
+  app.registry.registerModule(
+    { name: "community", routes: communityGroup481.routes });
+  app.registry.registerModule(
+    { name: "community", routes: forum486.routes });
   const aiEarning = registerAiEarningModules(app, {
     identity, rbac, now, aiDeps, earningDeps,
   });
@@ -5427,6 +5565,16 @@ export async function createWiredApp({
       portfolioItemWiring: portfolioItems456,
       personalProject461: personalProject461.service,
       personalProjectWiring: personalProject461,
+      affiliate466: affiliate466.service,
+      affiliateWiring: affiliate466,
+      coupon471: coupon471.service,
+      couponWiring: coupon471,
+      bundle476: bundle476.service,
+      bundleWiring: bundle476,
+      communityGroup481: communityGroup481.service,
+      communityGroupWiring: communityGroup481,
+      forum486: forum486.service,
+      forumWiring: forum486,
       ...education, ...marketplace, ...aiEarning, ...infra, ...growth,
     },
     persistence: persistent ? "injected" : pg ? "postgres-partial" : "in-memory",
