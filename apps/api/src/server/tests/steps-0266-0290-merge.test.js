@@ -127,7 +127,7 @@ test("266-290 routes mounted once with exact gates; anonymous refused except pub
       assert.ok(!summary.wired.includes(phantom), phantom);
     assert.deepEqual(summary.noEntry, []);
     assert.equal(summary.discovered, 49); // +certificate, +safety
-    assert.equal(app.router.size, 1498); // +34 steps 316-340 // +87 steps 291-315 // 1293 + 84
+    assert.equal(app.router.size, 1520); // +22 steps 341-365, +34 steps 316-340 // +87 steps 291-315 // 1293 + 84
     const deletes = ALL.filter(([m]) => m === "DELETE")
       .map(([, p]) => p).sort();
     assert.deepEqual(deletes, [

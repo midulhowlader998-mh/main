@@ -377,6 +377,24 @@
  * evidence stay unbound by default (honest 503 / pending /
  * declared default, never fake success or canned AI answers);
  * safety_officer is not bound to self-registered accounts.
+ *
+ * Steps 341-365 (wiring-steps-0341-0365.js): teacher dashboard,
+ * student dashboard, institution dashboard, mobile learning and
+ * empty states mount 22 operations under dashboard/learning/ui/
+ * admin (catalog stays 49), router 1498 -> 1520; all five teams
+ * finished with no collision (module tests 131/131). Membership
+ * roles + teacher proof as in steps 241-265; guardian child
+ * links are verified-only (child-safety verified plus active
+ * guardian-link links); ops read-all is not bound over tenant
+ * routes. Dashboard ports bind to the real class/subject/
+ * course-catalog/streak/mistake/language/result/admission
+ * stores — every number counted from recorded rows, small-group
+ * suppression (k=5) kept inside the modules, blocked sections
+ * carry null, never a fabricated zero. Teacher upcoming/widgets,
+ * mobile progress recorder / device registry / push and
+ * empty-state list facts stay unbound by default (honest
+ * blocked/pending/503 or declared default, never fake success;
+ * a client completion claim is never recorded as completion).
  */
 import { createApp } from "./app.js";
 import { sessionTokenFromHeaders } from "./session.js";
@@ -527,6 +545,16 @@ import {
   createAiTeacherWiring, AI_TEACHER_ROUTE_PERMISSIONS,
   createGuardianLinkWiring, GUARDIAN_LINK_ROUTE_PERMISSIONS,
 } from "./wiring-steps-0316-0340.js";
+import {
+  createTeacherDashboardWiring,
+  TEACHER_DASHBOARD_ROUTE_PERMISSIONS,
+  createStudentDashboardWiring,
+  STUDENT_DASHBOARD_ROUTE_PERMISSIONS,
+  createInstitutionDashboardWiring,
+  INSTITUTION_DASHBOARD_ROUTE_PERMISSIONS,
+  createMobileLearningWiring, MOBILE_LEARNING_ROUTE_PERMISSIONS,
+  createEmptyStateWiring, EMPTY_STATE_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0341-0365.js";
 
 export { PASSKEY_RATE_LIMITS } from "./passkey-wiring.js";
 
@@ -568,6 +596,11 @@ export {
   PRACTICE_ROUTE_PERMISSIONS, MISTAKE_NOTEBOOK_ROUTE_PERMISSIONS,
   STREAK_ROUTE_PERMISSIONS, AI_TEACHER_ROUTE_PERMISSIONS,
   GUARDIAN_LINK_ROUTE_PERMISSIONS,
+  TEACHER_DASHBOARD_ROUTE_PERMISSIONS,
+  STUDENT_DASHBOARD_ROUTE_PERMISSIONS,
+  INSTITUTION_DASHBOARD_ROUTE_PERMISSIONS,
+  MOBILE_LEARNING_ROUTE_PERMISSIONS,
+  EMPTY_STATE_ROUTE_PERMISSIONS,
 };
 export {
   COMMUNITY_ROUTE_PERMISSIONS, CHAT_ROUTE_PERMISSIONS,
@@ -895,6 +928,25 @@ export async function createWiredApp({
   streakDeps = {},
   aiTeacherDeps = {},
   guardianLinkDeps = {},
+  // Steps 341-365 host seams: teacherDashboardDeps { service,
+  // auditSink, assignments, roster, marking, weakTopics, results,
+  // upcoming, widgets }, studentDashboardDeps { service,
+  // auditSink, enrollments, progress, streak, mistakes,
+  // languagePath, guardianLinks }, institutionDashboardDeps
+  // { service, auditSink, sources }, mobileLearningDeps
+  // { service, auditSink, lessonCatalog, progressRecorder,
+  // deviceRegistry, pushPort, guardianLinks }, emptyStateDeps
+  // { service, extraTemplates, legacyTemplates, factsFor }.
+  // Audit + dashboard sources default to the real tenant audit
+  // chain and class/subject/course/streak/mistake/language/
+  // result/admission stores; teacher upcoming/widgets, mobile
+  // recorder/device-registry/push and empty-state list facts
+  // stay unbound by default (honest blocked states).
+  teacherDashboardDeps = {},
+  studentDashboardDeps = {},
+  institutionDashboardDeps = {},
+  mobileLearningDeps = {},
+  emptyStateDeps = {},
   persistent = false,
   // Wave 17: { env } | { pool } | { adapter } — see postgres-wiring.js.
   // null (default) keeps the in-memory path exactly as before;
@@ -2748,6 +2800,446 @@ export async function createWiredApp({
         : r === "teacher" ? "teacher"
         : r === "guardian" ? "parent" : "learner"),
   });
+  // ---- steps 341-365 construction ----
+  // Dashboard ports read the real stores above; nothing is
+  // counted from a caller claim. Admission registers with the
+  // education modules below, so its source late-binds through
+  // this ref (set before the app is returned; a read before
+  // then would throw and the section answers unavailable).
+  let admission341Ref = null;
+  const activeClasses341 = (tenantId) =>
+    [...classes211.service.classes.values()]
+      .filter((c) => c.tenantId === tenantId && c.status === "active");
+  const classStudentIds341 = (tenantId, classId) =>
+    [...new Set(classMembersOf(tenantId)
+      .filter((m) => m.classId === classId && m.role === "student")
+      .map((m) => m.accountId))];
+  const classTeacherIds341 = (tenantId, classId) =>
+    [...new Set([
+      ...classMembersOf(tenantId)
+        .filter((m) => m.classId === classId && m.role === "teacher")
+        .map((m) => m.accountId),
+      ...[...subjects221.service.teacherAssignments.values()]
+        .filter((a) => a.tenantId === tenantId &&
+          a.classId === classId && a.status === "active")
+        .map((a) => a.teacherId),
+    ])];
+  const catalogLessons341 = (tenantId, courseId) => {
+    const modules = courseCatalog286.service.state.modules
+      .filter((m) => m.tenantId === tenantId &&
+        m.courseId === courseId)
+      .sort((x, y) => x.position - y.position);
+    const order = new Map(modules.map((m, i) => [m.id, i]));
+    return courseCatalog286.service.state.lessons
+      .filter((l) => l.tenantId === tenantId &&
+        l.courseId === courseId)
+      .sort((x, y) =>
+        (order.get(x.moduleId) ?? 0) - (order.get(y.moduleId) ?? 0) ||
+        x.position - y.position);
+  };
+  const activeEnrollments341 = (tenantId, learnerId) =>
+    courseCatalog286.service.state.enrollments.filter((e) =>
+      e.tenantId === tenantId && e.learnerId === learnerId &&
+      e.status === "active");
+  const enrollmentRows341 = (tenantId, learnerId) =>
+    activeEnrollments341(tenantId, learnerId).flatMap((e) => {
+      const course = courseCatalog286.service.state.courses
+        .find((c) => c.tenantId === tenantId && c.id === e.courseId);
+      if (!course) return [];
+      const lessons = catalogLessons341(tenantId, course.id);
+      const done = new Set(e.completedLessonIds);
+      const completed = lessons.filter((l) => done.has(l.id)).length;
+      const next = lessons.find((l) => !done.has(l.id)) ?? null;
+      return [{
+        courseId: course.id, learnerId,
+        title: { bn: course.titleBn, en: course.titleEn },
+        status: "active",
+        totalLessons: lessons.length, completedLessons: completed,
+        nextLesson: next ? {
+          lessonId: next.id,
+          title: { bn: next.titleBn, en: next.titleEn },
+          position: lessons.indexOf(next) + 1, completed: false,
+        } : null,
+      }];
+    });
+  const publishedSheets341 = (tenantId, institutionId, classId) =>
+    institutionResult266.service.state.sheets.filter((s) =>
+      s.tenantId === tenantId && s.status === "published" &&
+      (institutionId === undefined ||
+        s.institutionId === institutionId) &&
+      (classId === undefined || s.classId === classId));
+  const sheetAggregate341 = (sheets) => {
+    let assessed = 0, passed = 0, pctSum = 0;
+    for (const sheet of sheets) {
+      const rev = sheet.revisions[sheet.revisions.length - 1];
+      for (const entry of rev?.entries ?? []) {
+        if (entry.status !== "passed" && entry.status !== "failed")
+          continue;
+        assessed += 1;
+        if (entry.status === "passed") passed += 1;
+        if (typeof entry.percentage === "number")
+          pctSum += entry.percentage;
+      }
+    }
+    return { assessedCount: assessed, passedCount: passed,
+      averageScore: assessed === 0 ? null
+        : Math.round((pctSum / assessed) * 100) / 100 };
+  };
+  const steps341Actor = (mapRole) => async (ctx) => {
+    const actor = await steps316Actor(mapRole)(ctx);
+    return { ...actor, id: ctx.accountId,
+      accountId: ctx.accountId, isOps: false };
+  };
+  const teacherDashboard341 = createTeacherDashboardWiring({
+    ...teacherDashboardDeps,
+    ...(teacherDashboardDeps.now ? {} : { now: () => nowMs() }),
+    ...(teacherDashboardDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("teacher_dashboard", "classId") }),
+    ...(teacherDashboardDeps.assignments ? {} : {
+      assignments: {
+        listForTeacher: (tenantId, teacherId) => {
+          const rows = [];
+          const subjectClasses = new Set();
+          for (const a of subjects221.service.teacherAssignments
+              .values()) {
+            if (a.tenantId !== tenantId ||
+                a.teacherId !== teacherId || a.status !== "active")
+              continue;
+            const cls = classRecord(a.classId);
+            const subject = subjects221.service.subjects
+              .get(a.subjectId);
+            if (!cls || cls.tenantId !== tenantId ||
+                cls.status !== "active" || !subject ||
+                subject.status !== "active") continue;
+            subjectClasses.add(cls.id);
+            rows.push({ classId: cls.id, subjectId: subject.id,
+              classTitleBn: cls.nameBn, classTitleEn: cls.nameEn,
+              subjectTitleBn: subject.nameBn,
+              subjectTitleEn: subject.nameEn, status: "active" });
+          }
+          for (const m of classMembersOf(tenantId)) {
+            if (m.accountId !== teacherId || m.role !== "teacher" ||
+                subjectClasses.has(m.classId)) continue;
+            const cls = classRecord(m.classId);
+            if (!cls || cls.status !== "active") continue;
+            rows.push({ classId: cls.id, subjectId: null,
+              classTitleBn: cls.nameBn, classTitleEn: cls.nameEn,
+              status: "active" });
+          }
+          return rows;
+        },
+        listForTenant: (tenantId) =>
+          activeClasses341(tenantId).map((cls) => ({
+            classId: cls.id, subjectId: null,
+            classTitleBn: cls.nameBn, classTitleEn: cls.nameEn,
+            status: "active" })),
+      } }),
+    ...(teacherDashboardDeps.roster ? {} : {
+      roster: { countForClass: (tenantId, classId) => ({
+        learnerCount: classStudentIds341(tenantId, classId).length,
+      }) } }),
+    ...(teacherDashboardDeps.marking ? {} : {
+      marking: {
+        // Attempts carry no class link: a pending row is
+        // attributed only when its learner sits in exactly one
+        // of the scoped classes. Ambiguous rows get no guessed
+        // class and are not counted here.
+        listPending: (tenantId, { classIds }) => {
+          const scoped = new Set(classIds);
+          const classOfLearner = (learnerId) => {
+            const mine = [...new Set(classMembersOf(tenantId)
+              .filter((m) => m.accountId === learnerId &&
+                m.role === "student" && scoped.has(m.classId))
+              .map((m) => m.classId))];
+            return mine.length === 1 ? mine[0] : null;
+          };
+          const rows = [];
+          const assessment = assessment306.service.state;
+          for (const attempt of assessment.attempts) {
+            if (attempt.tenantId !== tenantId ||
+                attempt.status === "in_progress") continue;
+            const asm = assessment.assessments.find(
+              (x) => x.id === attempt.assessmentId);
+            if (!asm) continue;
+            const pendingWritten = assessment.questions.some((q) =>
+              q.assessmentId === asm.id && q.type === "written" &&
+              !q.voided &&
+              assessment.answers.some((x) =>
+                x.tenantId === tenantId &&
+                x.attemptId === attempt.id &&
+                x.questionId === q.id && x.text) &&
+              !assessment.marks.some((x) =>
+                x.tenantId === tenantId &&
+                x.attemptId === attempt.id &&
+                x.questionId === q.id));
+            if (!pendingWritten) continue;
+            const classId = classOfLearner(attempt.learnerId);
+            if (!classId) continue;
+            rows.push({ id: attempt.id, classId, subjectId: null,
+              kind: asm.kind, submittedAt: attempt.submittedAt });
+          }
+          for (const ans of practice316.service.state.answers) {
+            if (ans.tenantId !== tenantId ||
+                ans.outcome !== "pending_review") continue;
+            const classId = classOfLearner(ans.learnerId);
+            if (!classId) continue;
+            rows.push({ id: ans.id, classId, subjectId: null,
+              kind: "other", submittedAt: ans.answeredAt ?? null });
+          }
+          return rows;
+        },
+      } }),
+    ...(teacherDashboardDeps.weakTopics ? {} : {
+      weakTopics: {
+        listForClass: (tenantId, classId) => {
+          const learners = new Set(
+            classStudentIds341(tenantId, classId));
+          const byTopic = new Map();
+          for (const e of mistakeNotebook321.service.state.entries) {
+            if (e.tenantId !== tenantId || !e.topicId ||
+                e.status === "learned" ||
+                !learners.has(e.learnerId)) continue;
+            const row = byTopic.get(e.topicId) ?? {
+              topicId: e.topicId, titleBn: e.topicTitleBn,
+              titleEn: e.topicTitleEn, learners: new Set(),
+              mistakeCount: 0 };
+            row.learners.add(e.learnerId);
+            row.mistakeCount += e.occurrenceCount ?? 1;
+            byTopic.set(e.topicId, row);
+          }
+          return [...byTopic.values()].map((r) => ({
+            topicId: r.topicId, titleBn: r.titleBn,
+            titleEn: r.titleEn,
+            affectedLearners: r.learners.size,
+            mistakeCount: r.mistakeCount }));
+        },
+      } }),
+    ...(teacherDashboardDeps.results ? {} : {
+      results: {
+        summaryForClass: (tenantId, classId) => {
+          const agg = sheetAggregate341(
+            publishedSheets341(tenantId, undefined, classId));
+          return { assessedLearners: agg.assessedCount,
+            averagePercent: agg.averageScore ?? 0 };
+        },
+      } }),
+    // upcoming/widgets: host-only, unbound by default (weekly
+    // routine pattern is not dated upcoming; no widget store).
+    resolveActor: steps341Actor((r) => adminOr(r, r)),
+  });
+  const studentDashboard346 = createStudentDashboardWiring({
+    ...studentDashboardDeps,
+    ...(studentDashboardDeps.now ? {} : { now: () => nowMs() }),
+    ...(studentDashboardDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("student_dashboard", "learnerId") }),
+    ...(studentDashboardDeps.enrollments ? {} : {
+      enrollments: { listForLearner: enrollmentRows341 } }),
+    ...(studentDashboardDeps.progress ? {} : {
+      progress: {
+        getSummary: (tenantId, learnerId) => {
+          const rows = enrollmentRows341(tenantId, learnerId);
+          return {
+            completedLessons: rows.reduce(
+              (n, r) => n + r.completedLessons, 0),
+            totalLessons: rows.reduce(
+              (n, r) => n + r.totalLessons, 0) };
+        },
+      } }),
+    ...(studentDashboardDeps.streak ? {} : {
+      streak: {
+        getSummary: async (tenantId, learnerId) => {
+          const view = await streak326.service.getMyStreak(
+            { tenantId, userId: learnerId, role: "student" });
+          return { currentStreak: view.currentStreak,
+            bestStreak: view.bestStreak };
+        },
+      } }),
+    ...(studentDashboardDeps.mistakes ? {} : {
+      mistakes: {
+        getSummary: (tenantId, learnerId) => {
+          const entries = mistakeNotebook321.service.state.entries
+            .filter((e) => e.tenantId === tenantId &&
+              e.learnerId === learnerId && e.status !== "learned");
+          return { openCount: entries.length,
+            dueReviewCount: entries.filter((e) =>
+              e.nextReviewAt &&
+              Date.parse(e.nextReviewAt) <= nowMs()).length };
+        },
+      } }),
+    ...(studentDashboardDeps.languagePath ? {} : {
+      languagePath: {
+        getSummary: (tenantId, learnerId) => {
+          const state = languageLearning311.service.state;
+          const enrollment = state.enrollments
+            .filter((e) => e.tenantId === tenantId &&
+              e.learnerId === learnerId && e.status === "active")
+            .sort((x, y) => String(y.enrolledAt)
+              .localeCompare(String(x.enrolledAt)))[0];
+          if (!enrollment) return null;
+          const path = state.paths.find((p) =>
+            p.tenantId === tenantId && p.id === enrollment.pathId);
+          if (!path) return null;
+          const units = state.units.filter((u) =>
+            u.tenantId === tenantId && u.pathId === path.id);
+          const doneLessons = new Set(state.progress
+            .filter((r) => r.tenantId === tenantId &&
+              r.learnerId === learnerId && r.pathId === path.id)
+            .map((r) => r.lessonId));
+          const completedUnits = units.filter((u) => {
+            const lessons = state.lessons.filter((l) =>
+              l.tenantId === tenantId && l.unitId === u.id);
+            return lessons.length > 0 &&
+              lessons.every((l) => doneLessons.has(l.id));
+          }).length;
+          return { languageCode: path.targetLanguage,
+            level: path.cefrLevel, completedUnits,
+            totalUnits: units.length };
+        },
+      } }),
+    ...(studentDashboardDeps.guardianLinks ? {} : {
+      guardianLinks: guardianLinks316 }),
+    resolveActor: steps341Actor((r) => r),
+  });
+  const institutionDashboard351 = createInstitutionDashboardWiring({
+    ...institutionDashboardDeps,
+    ...(institutionDashboardDeps.now
+      ? {} : { now: () => new Date(nowMs()) }),
+    ...(institutionDashboardDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("institution_dashboard",
+        "institutionId") }),
+    ...(institutionDashboardDeps.sources ? {} : {
+      sources: {
+        enrollment: ({ tenantId, institutionId }) => ({
+          studentCount: new Set(activeClasses341(tenantId)
+            .filter((c) => c.institutionId === institutionId)
+            .flatMap((c) => classStudentIds341(tenantId, c.id)))
+            .size,
+          byBranch: null }),
+        teachers: ({ tenantId, institutionId }) => {
+          const ids = new Set(activeClasses341(tenantId)
+            .filter((c) => c.institutionId === institutionId)
+            .flatMap((c) => classTeacherIds341(tenantId, c.id)));
+          return { teacherCount: ids.size,
+            activeTeacherCount: ids.size };
+        },
+        classes: ({ tenantId, institutionId }) => ({
+          classes: activeClasses341(tenantId)
+            .filter((c) => c.institutionId === institutionId)
+            .map((c) => ({ classId: c.id, label: c.nameEn,
+              branchId: null,
+              studentCount:
+                classStudentIds341(tenantId, c.id).length,
+              teacherCount:
+                classTeacherIds341(tenantId, c.id).length,
+              courseCount: null })) }),
+        courses: ({ tenantId }) => {
+          const courses = courseCatalog286.service.state.courses
+            .filter((c) => c.tenantId === tenantId &&
+              c.status !== "archived");
+          return { courseCount: courses.length,
+            activeCourseCount: courses.filter(
+              (c) => c.status === "published").length };
+        },
+        results: ({ tenantId, institutionId }) => {
+          const sheets = publishedSheets341(tenantId, institutionId);
+          const byClass = [...new Set(sheets.map((s) => s.classId))]
+            .map((classId) => ({ classId,
+              ...sheetAggregate341(
+                sheets.filter((s) => s.classId === classId)) }));
+          return { ...sheetAggregate341(sheets), byClass };
+        },
+        admissions: ({ institutionId }) => {
+          if (!admission341Ref)
+            throw new Error("admission service not registered yet");
+          const cycleIds = new Set(
+            [...admission341Ref.cycles.values()]
+              .filter((c) => c.institutionId === institutionId)
+              .map((c) => c.id));
+          const apps = [...admission341Ref.applications.values()]
+            .filter((a) => cycleIds.has(a.cycleId));
+          const count = (statuses) =>
+            apps.filter((a) => statuses.includes(a.status)).length;
+          return {
+            pendingCount: count(["submitted", "under_review",
+              "documents_required", "waitlisted"]),
+            approvedCount: count(["offered", "accepted", "enrolled"]),
+            rejectedCount: count(["rejected"]) };
+        },
+      } }),
+    resolveActor: async (ctx) => {
+      const actor = await steps341Actor((r) =>
+        r === "owner" ? "institution_owner"
+          : r === "admin" ? "institution_admin" : r)(ctx);
+      return { ...actor, institutionId: ctx.tenantId ?? null };
+    },
+  });
+  const mobileLessonRows341 = (tenantId, userId, role) => {
+    const rows = [];
+    const lessonState = (courseId, lesson, done) => {
+      if (done.has(lesson.id)) return "completed";
+      const evidence = lesson291.service.state.progress.some((r) =>
+        r.tenantId === tenantId && r.learnerId === userId &&
+        r.courseId === courseId && r.lessonId === lesson.id);
+      return evidence ? "in_progress" : "not_started";
+    };
+    if (role === "teacher") {
+      for (const course of courseCatalog286.service.state.courses
+          .filter((c) => c.tenantId === tenantId &&
+            c.ownerId === userId && c.status !== "archived"))
+        for (const lesson of catalogLessons341(tenantId, course.id))
+          rows.push({ lessonId: lesson.id, courseId: course.id,
+            titleBn: lesson.titleBn, titleEn: lesson.titleEn,
+            state: "not_started", positionSeconds: 0 });
+      return rows;
+    }
+    for (const e of activeEnrollments341(tenantId, userId)) {
+      const done = new Set(e.completedLessonIds);
+      for (const lesson of catalogLessons341(tenantId, e.courseId))
+        rows.push({ lessonId: lesson.id, courseId: e.courseId,
+          titleBn: lesson.titleBn, titleEn: lesson.titleEn,
+          state: lessonState(e.courseId, lesson, done),
+          // No recorded position-seconds store exists; 0 is the
+          // start, never an invented resume point.
+          positionSeconds: 0 });
+    }
+    return rows;
+  };
+  const mobileLearning356 = createMobileLearningWiring({
+    ...mobileLearningDeps,
+    ...(mobileLearningDeps.now ? {} : { now: () => nowMs() }),
+    ...(mobileLearningDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("mobile_learning", "learnerId") }),
+    ...(mobileLearningDeps.lessonCatalog ? {} : {
+      lessonCatalog: {
+        getMobileHome: ({ tenantId, userId, role }) => ({
+          lessons: mobileLessonRows341(tenantId, userId, role) }),
+        getLesson: ({ tenantId, userId, role, lessonId }) => {
+          const row = mobileLessonRows341(tenantId, userId, role)
+            .find((l) => l.lessonId === lessonId);
+          if (!row) return null;
+          // No media-variant/duration store is bound (lesson
+          // media port stays unbound): empty variants and null
+          // duration, never an invented URL or length.
+          return { ...row, durationSeconds: null,
+            mediaVariants: [] };
+        },
+      } }),
+    // progressRecorder/deviceRegistry/pushPort: host-only,
+    // unbound by default (completion is evidence-derived;
+    // no device registry or push provider exists).
+    ...(mobileLearningDeps.guardianLinks ? {} : {
+      guardianLinks: guardianLinks316 }),
+    resolveActor: steps341Actor((r) => r),
+  });
+  const emptyStates361 = createEmptyStateWiring({
+    ...emptyStateDeps,
+    resolveActor: async (ctx) => ({
+      accountId: ctx.accountId, id: ctx.accountId,
+      userId: ctx.accountId, tenantId: ctx.tenantId ?? null,
+      role: staffClass166(ctx) === "admin"
+        ? "platform_admin" : "member",
+      classIds: [], isOps: false }),
+  });
   const app = await createApp({
     hostGuard: (ctx) => hostGuardRef ? hostGuardRef(ctx) : undefined,
     modulesDir,
@@ -3845,6 +4337,18 @@ export async function createWiredApp({
     { name: "ai", routes: aiTeacher331.routes });
   app.registry.registerModule(
     { name: "safety", routes: guardianLink336.routes });
+  // ---- steps 341-365: teacher/student/institution dashboards,
+  // mobile learning, empty states ----
+  app.registry.registerModule(
+    { name: "learning", routes: teacherDashboard341.routes });
+  app.registry.registerModule(
+    { name: "learning", routes: studentDashboard346.routes });
+  app.registry.registerModule(
+    { name: "institution", routes: institutionDashboard351.routes });
+  app.registry.registerModule(
+    { name: "learning", routes: mobileLearning356.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: emptyStates361.routes });
   const comms = registerCommsModules(app, {
     tenant, rbac, now, communityDeps, chatDeps, supportDeps, notificationsDeps,
   });
@@ -3884,6 +4388,7 @@ export async function createWiredApp({
     institutionDeps, examDeps, attendanceDeps, feesDeps, admissionDeps,
     childAccountIdsFor,
   });
+  admission341Ref = education.admission;
   const marketplace = registerMarketplaceModules(app, {
     rbac, now,
     shopDeps, freelanceDeps, creatorDeps, portfolioDeps, jobsDeps, bookingDeps,
@@ -4065,6 +4570,16 @@ export async function createWiredApp({
       aiTeacherWiring: aiTeacher331,
       guardianLink336: guardianLink336.service,
       guardianLinkWiring: guardianLink336,
+      teacherDashboard341: teacherDashboard341.service,
+      teacherDashboardWiring: teacherDashboard341,
+      studentDashboard346: studentDashboard346.service,
+      studentDashboardWiring: studentDashboard346,
+      institutionDashboard351: institutionDashboard351.service,
+      institutionDashboardWiring: institutionDashboard351,
+      mobileLearning356: mobileLearning356.service,
+      mobileLearningWiring: mobileLearning356,
+      emptyStates361: emptyStates361.service,
+      emptyStateWiring: emptyStates361,
       ...education, ...marketplace, ...aiEarning, ...infra, ...growth,
     },
     persistence: persistent ? "injected" : pg ? "postgres-partial" : "in-memory",
