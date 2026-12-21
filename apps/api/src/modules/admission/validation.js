@@ -93,3 +93,78 @@ export function optChecksum(v) {
     fail("VALIDATION_FAILED", "checksumSha256 must be 64 lowercase hex chars", { field: "checksumSha256" });
   return v;
 }
+
+/** Institution types (steps 246-250): each cycle carries its own rules;
+ *  the type is recorded, never used to impose another type's template. */
+export const INSTITUTION_TYPES = Object.freeze([
+  "school", "college", "madrasa", "university", "polytechnic", "coaching",
+]);
+export function optInstitutionType(v) {
+  if (v === undefined || v === null) return null;
+  return assertEnum(v, INSTITUTION_TYPES, "institutionType");
+}
+/** Sections of a cycle: [{sectionId, label, capacity}]. Ids unique,
+ *  capacities positive; the service checks the sum against capacity. */
+export function normalizeSections(v) {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v) || v.length > 100)
+    fail("VALIDATION_FAILED", "sections must be an array of at most 100 items", { field: "sections" });
+  const seen = new Set();
+  return v.map((item) => {
+    if (!item || typeof item !== "object")
+      fail("VALIDATION_FAILED", "each section must be {sectionId,label,capacity}", { field: "sections" });
+    const sectionId = assertId(item.sectionId, "sectionId");
+    if (seen.has(sectionId))
+      fail("VALIDATION_FAILED", `duplicate sectionId: ${sectionId}`, { field: "sections" });
+    seen.add(sectionId);
+    return {
+      sectionId,
+      label: item.label === undefined ? sectionId : assertText(item.label, "label", 120),
+      capacity: assertCapacity(item.capacity),
+    };
+  });
+}
+/** Eligibility age bounds: {minAgeYears, maxAgeYears}, either optional. */
+export function normalizeEligibility(v) {
+  if (v === undefined || v === null) return { minAgeYears: null, maxAgeYears: null };
+  if (typeof v !== "object" || Array.isArray(v))
+    fail("VALIDATION_FAILED", "eligibility must be an object", { field: "eligibility" });
+  const minAgeYears = optPositiveInt(v.minAgeYears, "minAgeYears", 100);
+  const maxAgeYears = optPositiveInt(v.maxAgeYears, "maxAgeYears", 100);
+  if (minAgeYears !== null && maxAgeYears !== null && maxAgeYears < minAgeYears)
+    fail("VALIDATION_FAILED", "maxAgeYears must be >= minAgeYears", { field: "eligibility" });
+  return { minAgeYears, maxAgeYears };
+}
+/** Date of birth: ISO date, not in the future, age 3-100 at `nowIso`. */
+export function optDateOfBirth(v, nowIso) {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v) ||
+      Number.isNaN(Date.parse(`${v}T00:00:00.000Z`)))
+    fail("VALIDATION_FAILED", "dateOfBirth must be YYYY-MM-DD", { field: "dateOfBirth" });
+  const age = ageYears(v, nowIso);
+  if (age < 3 || age > 100)
+    fail("VALIDATION_FAILED", "dateOfBirth gives an implausible age (3-100)", { field: "dateOfBirth" });
+  return v;
+}
+export function ageYears(dateOfBirth, nowIso) {
+  const dob = new Date(`${dateOfBirth}T00:00:00.000Z`);
+  const now = new Date(nowIso);
+  let age = now.getUTCFullYear() - dob.getUTCFullYear();
+  const m = now.getUTCMonth() - dob.getUTCMonth();
+  if (m < 0 || (m === 0 && now.getUTCDate() < dob.getUTCDate())) age -= 1;
+  return age;
+}
+/** Guardian declaration. Consent is NOT part of this shape: it is recorded
+ *  only by the guardian's own authenticated call, never declared here. */
+export function normalizeGuardian(v) {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "object" || Array.isArray(v))
+    fail("VALIDATION_FAILED", "guardian must be an object", { field: "guardian" });
+  return {
+    guardianId: assertId(v.guardianId, "guardianId"),
+    name: assertText(v.name, "guardian.name", 200),
+    relation: assertText(v.relation, "guardian.relation", 100),
+    phone: optText(v.phone, "guardian.phone", 50),
+    email: optEmail(v.email, "guardian.email"),
+  };
+}

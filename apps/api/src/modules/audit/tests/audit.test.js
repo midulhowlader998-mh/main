@@ -124,7 +124,7 @@ test("redaction: PII-shaped values under innocent keys replaced in place", () =>
   });
   assert.equal(value.note, "paid by [REDACTED:email] via [REDACTED:phone]");
   assert.equal(value.ref, "[REDACTED:card]");
-  assert.equal(value.auth, "[REDACTED:bearer_token]");
+  assert.equal(value.auth, "[REDACTED]"); // steps 66-70: auth key itself is PII
   assert.equal(value.jwt, "[REDACTED:jwt]");
   assert.equal(value.innocent, "order 12345 for course-9");
   assert.equal(redactions.length, 5);

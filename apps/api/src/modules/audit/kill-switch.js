@@ -1,4 +1,9 @@
 import { fail } from "./errors.js";
+import { assertActorId, assertReason } from "./validation.js";
+
+export const KILL_SWITCH_ROLES = Object.freeze(
+  ["platform_ops", "super_admin", "system"]);
+export const MAX_KILL_SWITCH_HISTORY = 1000;
 
 /**
  * Kill-switch / feature flags: module (writes), append, export.
@@ -22,6 +27,7 @@ export class KillSwitch {
       this.flags[k] = Boolean(v);
     }
     this.history = [];
+    this.droppedHistory = 0;
   }
   isEnabled(flag = "module") {
     if (!KILL_SWITCH_FLAGS.includes(flag)) fail("UNKNOWN_FLAG", `unknown kill-switch flag: ${flag}`);
@@ -30,14 +36,31 @@ export class KillSwitch {
   assertEnabled(flag = "module") {
     if (!this.isEnabled(flag)) fail("MODULE_DISABLED", `audit disabled (${flag})`);
   }
-  set(flag, value, { by, reason = null } = {}) {
+  set(flag, value, { by, reason = null, actorRole = null } = {}) {
     if (!KILL_SWITCH_FLAGS.includes(flag)) fail("UNKNOWN_FLAG", `unknown kill-switch flag: ${flag}`);
-    if (!by) fail("ACTOR_REQUIRED", "kill-switch change requires an actor (by)");
-    if (!value && !reason) fail("REASON_REQUIRED", "disabling requires a reason");
+    // Steps 66-70: when the caller supplies a role it is enforced here
+    // too (defense in depth); absent role = legacy wiring, whose HTTP
+    // permission gate is then the boundary (documented limit).
+    if (actorRole !== null && actorRole !== undefined &&
+        !KILL_SWITCH_ROLES.includes(actorRole))
+      fail("FORBIDDEN", `role ${actorRole} may not change the audit kill-switch`);
+    assertActorId(by);
+    const cleanReason = !value
+      ? assertReason(reason, "reason (disabling requires a reason)")
+      : (reason ? assertReason(reason) : null);
     this.flags[flag] = Boolean(value);
-    const rec = { flag, value: Boolean(value), by, reason, at: this.now() };
+    const rec = { flag, value: Boolean(value), by, reason: cleanReason, at: this.now() };
     this.history.push(rec);
+    if (this.history.length > MAX_KILL_SWITCH_HISTORY) {
+      const dropped = this.history.length - MAX_KILL_SWITCH_HISTORY;
+      this.history.splice(0, dropped);
+      this.droppedHistory += dropped;
+    }
     return { ...rec };
   }
-  snapshot() { return { flags: { ...this.flags }, history: structuredClone(this.history) }; }
+  snapshot() {
+    return { flags: { ...this.flags },
+      history: structuredClone(this.history),
+      droppedHistory: this.droppedHistory };
+  }
 }

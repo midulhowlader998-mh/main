@@ -22,6 +22,36 @@ const deepFreeze = (v) => {
 };
 export const frozenClone = (v) => deepFreeze(structuredClone(v));
 
+/**
+ * Shape check for loaded/restored entries (steps 66-70): tenant match,
+ * strictly increasing seq, hash-shaped links. Hashes themselves are
+ * NOT trusted here — verify() after loading is still the proof — but
+ * a foreign tenant's entry or a duplicate seq is refused at the door
+ * instead of being served by query() until someone verifies.
+ */
+export function assertLoadableEntries(tenantId, entries, anchor = null) {
+  if (!Array.isArray(entries)) fail("VALIDATION", "entries must be an array");
+  let prevSeq = anchor?.throughSeq ?? 0;
+  for (const e of entries) {
+    if (!e || typeof e !== "object" || Array.isArray(e))
+      fail("VALIDATION", "loaded entry must be an object");
+    if (e.tenantId !== tenantId)
+      fail("TENANT_MISMATCH", `loaded entry tenant ${e.tenantId} != ${tenantId}`);
+    if (!Number.isInteger(e.seq) || e.seq <= prevSeq)
+      fail("VALIDATION", `loaded entries must have strictly increasing seq (found ${e.seq} after ${prevSeq})`);
+    if (typeof e.hash !== "string" || !/^[0-9a-f]{64}$/.test(e.hash) ||
+        typeof e.prevHash !== "string" || !/^[0-9a-f]{64}$/.test(e.prevHash))
+      fail("VALIDATION", `loaded entry seq ${e.seq} has malformed hash links`);
+    prevSeq = e.seq;
+  }
+  if (anchor !== null && anchor !== undefined) {
+    if (!Number.isInteger(anchor.throughSeq) || anchor.throughSeq < 1 ||
+        typeof anchor.throughHash !== "string" ||
+        !/^[0-9a-f]{64}$/.test(anchor.throughHash))
+      fail("VALIDATION", "anchor must carry throughSeq and a sha256 throughHash");
+  }
+}
+
 export class AuditStore {
   #tenants = new Map(); // tenantId -> { entries: [], anchor, idempotency: Map, legalHold }
 
@@ -119,6 +149,7 @@ export class AuditStore {
   restoreSnapshot(snapshot) {
     this.#tenants = new Map();
     for (const [tenantId, b] of Object.entries(snapshot ?? {})) {
+      assertLoadableEntries(tenantId, b.entries ?? [], b.anchor ?? null);
       const bucket = {
         entries: (b.entries ?? []).map((e) => frozenClone(e)),
         anchor: b.anchor ? { ...b.anchor } : null,
@@ -135,6 +166,7 @@ export class AuditStore {
   load(tenantId, entries, anchor = null) {
     const b = this.#bucket(tenantId, true);
     if (b.entries.length || b.anchor) fail("VALIDATION", `tenant ${tenantId} already has audit entries; load requires an empty tenant`);
+    assertLoadableEntries(tenantId, entries, anchor);
     b.entries = entries.map((e) => frozenClone(e));
     b.anchor = anchor ? { ...anchor } : null;
     for (const e of b.entries) if (e.idempotencyKey) b.idempotency.set(e.idempotencyKey, e);

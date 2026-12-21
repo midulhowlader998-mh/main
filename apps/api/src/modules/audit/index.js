@@ -6,5 +6,8 @@ export * from "./kill-switch.js";
 export * from "./store.js";
 export * from "./verify.js";
 export * from "./export.js";
+export * from "./catalog.js";
+export * from "./presentation.js";
+export * from "./routes.js";
 export * from "./service.js";
 export * from "./postgres-store.js";

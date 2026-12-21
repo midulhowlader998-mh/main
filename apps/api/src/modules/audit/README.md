@@ -7,7 +7,7 @@ oldest prefix, and the kill-switch stops writes while **reads stay**.
 Plain JS ESM, no dependencies, in-memory reference store; PostgreSQL schema
 in `migrations/` enforces the same rules.
 
-Run: `node --test tests/*.test.js` (23 tests)
+Run: `node --test tests/*.test.js` (53 tests)
 
 ## Append
 
@@ -126,3 +126,35 @@ load. It is the durable layer beside the synchronous service, not yet
 wired into the live path (host/coordinator work), and is tested
 against a recording fake pool (`tests/postgres-store.test.js`,
 8 tests), NOT a live PostgreSQL.
+
+## Steps 66-70 additions
+
+- **Mandatory catalog** (`catalog.js`): 26 actions that must be
+  recorded, with bn/en labels. `svc.mandatoryCoverage(tenantId,
+  {viewer})` counts which are present in the retained chain and lists
+  the missing — presence only, not proof every module emits (wiring
+  work). `append` returns `mandatory: boolean` beside the entry.
+- **Viewer / actor roles**: reads/export accept
+  `viewer: {accountId, role, tenantId}` (tenant roles own-tenant only,
+  platform roles cross-tenant; export narrower than read);
+  hold/retention/kill-switch accept `actorRole`. Absent viewer/role
+  keeps legacy behaviour (the HTTP permission gate is then the
+  boundary); `routes.js` (audit-owned, not yet mounted) always sends
+  them, takes tenant/actor only from the session, and has **no append
+  route** — evidence cannot be forged over HTTP.
+- **Flood guard**: sliding-window append limits per (tenant, actor)
+  (default 1200/min) and per tenant (10000/min), configurable or
+  `null` to disable. First breach per window is recorded once as a
+  system `audit.rate_limited` denied entry; later breaches throw
+  `RATE_LIMITED` with `retryAfterMs` and no entry. In-memory only.
+- **Integrity**: idempotent retry without `occurredAt` duplicates
+  (context still compares); legal hold cannot be overwritten and
+  releasing a non-existent hold fails; reasons are 4-1000 chars;
+  `changes` is field -> {before?, after?} only; secret-shaped
+  actor/resource/context ids and PII in metadata key names never
+  persist; store `load` refuses foreign-tenant/duplicate-seq entries.
+- **Presentation** (`presentation.js`): bn/en mobile rows, detail and
+  coverage view models over the API result verbatim; empty is honest.
+- **Migration 0003**: deep (recursive, compound-key) redaction
+  backstop, context key allowlist, size/reason/secret-id checks,
+  outcome index. Not yet run on a live PostgreSQL.

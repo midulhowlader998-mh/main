@@ -48,8 +48,15 @@ const PII_STEMS = [
   "cardnumber", "creditcard", "debitcard", "bankaccount",
   "accountnumber", "iban", "ipaddress", "fingerprint", "biometric",
   "credential", "otp", "cvv", "cvc", "nid", "ssn",
+  // Steps 66-70 probe: one-time-code / magic-link / passphrase keys and
+  // a bare session key slipped past exact+stem matching.
+  "verificationcode", "resetcode", "recoverycode", "backupcode",
+  "magiclink", "passphrase", "session",
 ];
-const PII_SEGMENTS = new Set(["pin", "dob", "tin", "lat", "lng", "lon", "ip", "address", "name"]);
+// "key" as a whole segment catches signingKey/sshKey/masterKey without
+// touching "monkey"; "auth"/"bearer" catch authToken/bearerValue
+// without touching "author".
+const PII_SEGMENTS = new Set(["pin", "dob", "tin", "lat", "lng", "lon", "ip", "address", "name", "key", "auth", "bearer"]);
 const AGGREGATE_SUFFIX = /(count|total|limit|used|remaining|quota|sent|verified|enabled|status)$/;
 export function isPiiKey(k) {
   const norm = normKey(k);
@@ -76,6 +83,12 @@ const API_KEY_RE = /\b(?:sk|rk|whsec|ghp|gho|github_pat|xox[baprs]|AKIA|AIza)[-_
 const SECRET_ASSIGN_RE =
   /\b(api[_-]?key|secret|password|passwd|token|authorization)\s*[:=]\s*[^\s,;\"']{4,}/gi;
 const NID_RE = /\b(?:\d{17}|\d{13}|\d{10})\b/g;
+// Steps 66-70 probe value gaps: PEM blocks, credentials embedded in a
+// URL, IBAN-shaped values, and a spoken/written one-time code.
+const PEM_RE = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
+const URL_CREDENTIAL_RE = /([a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:)[^\s/@]+(@)/gi;
+const IBAN_RE = /\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){3,7}(?:[ ]?[A-Z0-9]{1,3})?\b/g;
+const CODE_PHRASE_RE = /\b(verification code|reset code|recovery code|one[- ]time code|otp)\b([^0-9]{0,24})\d{4,8}\b/gi;
 
 function luhnOk(digits) {
   let sum = 0, dbl = false;
@@ -96,6 +109,9 @@ function redactString(text, path, out) {
       return `${REDACTED.slice(0, -1)}:${reason}]`;
     });
   };
+  s = s.replace(PEM_RE, () => { out.push({ path, reason: "private_key" }); return `${REDACTED.slice(0, -1)}:private_key]`; });
+  s = s.replace(URL_CREDENTIAL_RE, (m, pre, at) => { out.push({ path, reason: "url_credential" }); return `${pre}${REDACTED.slice(0, -1)}:url_credential]${at}`; });
+  s = s.replace(CODE_PHRASE_RE, (m, phrase, between) => { out.push({ path, reason: "verification_code" }); return `${phrase}${between}${REDACTED.slice(0, -1)}:verification_code]`; });
   sub(JWT_RE, "jwt");
   sub(BEARER_RE, "bearer_token");
   sub(API_KEY_RE, "api_key");
@@ -106,6 +122,7 @@ function redactString(text, path, out) {
     const d = m.replace(/[ -]/g, "");
     return d.length >= 13 && d.length <= 19 && luhnOk(d);
   });
+  sub(IBAN_RE, "iban");
   sub(PHONE_RE, "phone");
   return s;
 }
@@ -139,6 +156,19 @@ export function redact(value, path = "", out = [], depth = 0) {
   if (value && typeof value === "object") {
     const result = {};
     for (const [k, v] of Object.entries(value)) {
+      // Steps 66-70: the KEY itself can be the PII/secret
+      // ({"victim@example.com": "x"}). Replace the key name too, and
+      // keep the original out of the stored redactedPaths.
+      if (looksLikePiiId(k) || looksLikeSecretId(k) ||
+          /[^\s@]+@[^\s@]+\.[^\s@]+/.test(k)) {
+        let safe = "[REDACTED:key]";
+        let n = 2;
+        while (safe in result) safe = `[REDACTED:key:${n++}]`;
+        const p = path ? `${path}.${safe}` : safe;
+        out.push({ path: p, reason: "pii_key_name" });
+        result[safe] = redact(v, p, out, depth + 1).value;
+        continue;
+      }
       const p = path ? `${path}.${k}` : k;
       if (isPiiKey(k)) { out.push({ path: p, reason: "pii_key" }); result[k] = REDACTED; }
       else result[k] = redact(v, p, out, depth + 1).value;
@@ -151,4 +181,17 @@ export function redact(value, path = "", out = [], depth = 0) {
 /** True if a bare identifier is itself email/phone shaped (must not be stored as an id). */
 export function looksLikePiiId(id) {
   return typeof id === "string" && (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(id) || /^\+?\d[\d\s-]{7,}\d$/.test(id));
+}
+
+/**
+ * True if a bare identifier is itself a credential (JWT, provider API
+ * key, bearer token, PEM marker) and must never be stored as an
+ * actor/resource/request id (steps 66-70 probe: both were accepted).
+ */
+export function looksLikeSecretId(id) {
+  return typeof id === "string" && (
+    /^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}$/.test(id) ||
+    /^(?:sk|rk|whsec|ghp|gho|github_pat|xox[baprs]|AKIA|AIza)[-_A-Za-z0-9]{8,}$/.test(id) ||
+    /^Bearer\s/i.test(id) ||
+    id.includes("PRIVATE KEY-----"));
 }
