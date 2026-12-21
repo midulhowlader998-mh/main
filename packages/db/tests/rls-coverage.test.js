@@ -58,6 +58,15 @@ const DENY_ALL = new Set([
   "payments/payments_webhook_events",
   "support/support_kill_switch_history",
   "tenant/tenant_kill_switch_history", // Wave 22
+  // Steps 36-40 (tenant 0006): tenant creation is pre-context -- no
+  // tenant exists yet, so no app.tenant_id can authorise these
+  // account-scoped rows. Service role (BYPASSRLS) only, like the
+  // webhook/audit deny-all tables above; a tenant policy on
+  // tenant_creation_requests would leak the creator's account_id,
+  // fingerprint, slug and failure record (see the tenant-column
+  // test), and app-readable attempts would be a rate-limit oracle.
+  "tenant/tenant_creation_attempts",
+  "tenant/tenant_creation_requests",
 ]);
 
 const TENANT_COLUMNS = ["tenant_id", "institution_id", "scope_id",
@@ -206,15 +215,30 @@ test("RLS: every kill-switch history table is classified (Wave 19)", async () =>
 
 test("RLS: every table carrying a tenant column has a policy", async () => {
   const { tables } = await inventory();
-  // identity_sessions.tenant_id (identity 0003) is the session's bound
-  // tenant CONTEXT, not row ownership: sessions are account-scoped and
-  // must resolve before any tenant context exists (login/authenticate),
-  // so an app.tenant_id policy would break auth itself. Classified
-  // here consciously; account-scoped policy is separate work.
-  const contextOnly = new Set(["identity/identity_sessions"]);
+  // Exact conscious-exemption set: a tenant column that is NOT row
+  // ownership. Never a pattern/wildcard -- a new exemption is added
+  // here by name, with its reason.
+  // - identity_sessions.tenant_id (identity 0003) is the session's
+  //   bound tenant CONTEXT, not row ownership: sessions are
+  //   account-scoped and must resolve before any tenant context
+  //   exists (login/authenticate), so an app.tenant_id policy would
+  //   break auth itself.
+  // - tenant_creation_requests.tenant_id (tenant 0006, steps 36-40)
+  //   is a nullable OUTCOME reference, not row ownership: set only
+  //   on status = 'completed', it names the tenant the creation
+  //   produced; ownership is account_id (PK (account_id,
+  //   idempotency_key)). A tenant_isolation policy would never match
+  //   failed/orphaned rows and would let any tenant-context
+  //   connection read the creator's account_id, fingerprint, slug
+  //   and failure record -- a leak, not a protection. The table is
+  //   deny-all (in DENY_ALL); account-scoped policy is separate work.
+  const notRowOwnership = new Set([
+    "identity/identity_sessions",
+    "tenant/tenant_creation_requests",
+  ]);
   const bad = [];
   for (const [key, r] of tables)
-    if (!contextOnly.has(key) &&
+    if (!notRowOwnership.has(key) &&
         r.cols.some((c) => TENANT_COLUMNS.includes(c)) && r.policies.size === 0)
       bad.push(key);
   assert.deepEqual(bad, [], `tenant-column tables with no policy: ${bad.join(", ")}`);
@@ -287,6 +311,41 @@ test("RLS: payments is a tenant module with every table classified (Wave 16)", a
     /FROM payments_payments p WHERE p\.id = payment_id AND p\.tenant_id = NULLIF/);
   assert.match(payments.up,
     /CREATE POLICY payments_providers_tenant_read ON payments_providers FOR SELECT/);
+});
+
+test("RLS: tenant creation (0006, steps 36-40) tables classified exactly", async () => {
+  const { tables } = await inventory();
+  // Creation is pre-context: tenant_settings and the audit outbox are
+  // genuinely tenant-scoped and carry policies; the requests and
+  // attempts tables are account-scoped, service-role only, and stay
+  // deny-all (also in DENY_ALL). No policy may be added to them to
+  // satisfy the tenant-column gate -- see that test for why.
+  const expected = {
+    // Split select/update: read broader than write is not the case
+    // here, but writes must not reassign a row to another tenant.
+    "tenant/tenant_settings":
+      ["tenant_isolation_select", "tenant_isolation_update"],
+    // Append-only for the app role: select only, no write policy.
+    "tenant/tenant_creation_audit_outbox": ["tenant_isolation_select"],
+    // Pre-context account-scoped: deny-all, service role only.
+    "tenant/tenant_creation_requests": [],
+    "tenant/tenant_creation_attempts": [],
+  };
+  for (const [key, policies] of Object.entries(expected)) {
+    const r = tables.get(key);
+    assert.ok(r, `${key} missing`);
+    assert.ok(r.enable && r.force, `${key} must be ENABLE+FORCE`);
+    assert.deepEqual([...r.policies].sort(), policies, key);
+  }
+  for (const key of ["tenant/tenant_creation_requests",
+                     "tenant/tenant_creation_attempts"])
+    assert.ok(DENY_ALL.has(key), `${key} missing from DENY_ALL`);
+  // No further tenant_creation_* table may appear unclassified.
+  assert.deepEqual(
+    [...tables.keys()].filter((k) => k.startsWith("tenant/tenant_creation_")).sort(),
+    ["tenant/tenant_creation_attempts",
+     "tenant/tenant_creation_audit_outbox",
+     "tenant/tenant_creation_requests"]);
 });
 
 test("RLS: every RLS migration down drops the policies its up created", async () => {

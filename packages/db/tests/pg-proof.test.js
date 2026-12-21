@@ -3,7 +3,8 @@
  *
  * This proves orchestration only: scope order (platform last),
  * counted apply/idempotent/rollback/reapply, step sequencing
- * (incl. the Wave 28 app-path-snapshot-modules denial step) and
+ * (incl. the Wave 28/29/30 app-path-snapshot-modules denial step
+ * and the Wave 29 store-split-tenant-tables step) and
  * the non-empty-database refusal. It does NOT prove live
  * PostgreSQL semantics — no server exists in this workspace, and
  * the report under test carries live:false for exactly that
@@ -34,6 +35,7 @@ function fakeServer({ preexisting = [] } = {}) {
     members: [], // { tenant_id }
     pilotRows: [], // { table, tenant_id } app-path pilot seeds
     slugs: new Map(), // slug -> { tenant_id, status } (Wave 28 race)
+    splitRows: [], // { table, tenant_id } Wave 29 payments/rbac seeds
     execSqlCount: 0,
     statements: [],
   };
@@ -177,7 +179,74 @@ function fakeServer({ preexisting = [] } = {}) {
               return { rows: row ? [row] : [],
                 rowCount: row ? 1 : 0 };
             }
-            const pilotInsert = /^INSERT INTO (exam_exams|notifications|chat_conversations|audit_entries|support_tickets|files_files|institution_institutions|language_enrollments|learning_courses|admission_cycles|attendance_routines|automation_workflows|analytics_events)\b/
+            // Wave 29 store-split tables: payments/rbac tenant
+            // rows seeded per tenant; main_app tenant writes for
+            // A succeed, foreign/platform writes denied 42501.
+            const splitInsert = /^INSERT INTO (payments_payments|payments_refunds|payments_settlements|payments_providers|payments_webhook_events|payments_audit_log|rbac_role_assignments|rbac_roles|rbac_role_permissions|rbac_audit_log)\b/
+              .exec(sql);
+            if (splitInsert) {
+              state.statements.push(text);
+              const flat = params.map((v) => String(v ?? ""));
+              const foreignOrPlatform = flat.some((v) =>
+                v.includes("-b-") || v.includes("platform") ||
+                v.includes("denied")) ||
+                (params.includes(null) || sql.includes("NULL")) &&
+                  /payments_payments|rbac_role_assignments|rbac_audit_log/
+                    .test(splitInsert[1]);
+              const platformTable = /payments_providers|payments_webhook_events|payments_audit_log/
+                .test(splitInsert[1]);
+              if (role === "main_app" &&
+                  (foreignOrPlatform || platformTable)) {
+                throw Object.assign(new Error("new row violates RLS policy"),
+                  { code: "42501" });
+              }
+              if (["payments_payments", "rbac_role_assignments"]
+                  .includes(splitInsert[1]) && params[1] &&
+                  !flat.some((v) => v.includes("foreign"))) {
+                state.splitRows.push({ table: splitInsert[1],
+                  tenant_id: splitInsert[1] === "payments_payments"
+                    ? params[1] : params[2] });
+              }
+              return { rows: [], rowCount: 1 };
+            }
+            const splitTable = /\bFROM (payments_payments|rbac_role_assignments)\b/
+              .exec(sql);
+            if (splitTable) {
+              state.statements.push(text);
+              const visible = state.splitRows.filter((r) =>
+                r.table === splitTable[1] && r.tenant_id &&
+                (role !== "main_app" || r.tenant_id === tenantId));
+              if (sql.includes("count(*)")) {
+                return { rows: [{ n: visible.length }], rowCount: 1 };
+              }
+              return { rows: visible.map((r) => ({ tenant_id: r.tenant_id })),
+                rowCount: visible.length };
+            }
+            if (/^UPDATE (payments_payments|rbac_role_assignments)\b/.test(sql)) {
+              state.statements.push(text);
+              const touched = role === "main_app" &&
+                params.at(-1) !== tenantId ? 0 : 1;
+              return { rows: [], rowCount: touched };
+            }
+            // Wave 30 tenant writes beyond the head tables:
+            // chapter of A's book and fees invoice/collection/
+            // idempotency/audit under A succeed as main_app; a
+            // chapter of B's book (-b- id) and a foreign fees
+            // audit row are denied.
+            const tenantWriteInsert = /^INSERT INTO (book_chapters|fees_invoices|fees_collections|fees_idempotency_keys|fees_audit_log)\b/
+              .exec(sql);
+            if (tenantWriteInsert) {
+              state.statements.push(text);
+              const foreign = String(params[0] ?? "").includes("-b-") ||
+                (tenantWriteInsert[1] === "fees_audit_log" &&
+                  params[1] !== tenantId);
+              if (role === "main_app" && foreign) {
+                throw Object.assign(new Error("new row violates RLS policy"),
+                  { code: "42501" });
+              }
+              return { rows: [], rowCount: 1 };
+            }
+            const pilotInsert = /^INSERT INTO (exam_exams|notifications|chat_conversations|audit_entries|support_tickets|files_files|institution_institutions|language_enrollments|learning_courses|admission_cycles|attendance_routines|automation_workflows|analytics_events|miniapps_installs|search_documents|books|fees_plans)\b/
               .exec(sql);
             if (pilotInsert) {
               state.statements.push(text);
@@ -189,10 +258,18 @@ function fakeServer({ preexisting = [] } = {}) {
                 { table: pilotInsert[1], tenant_id: params[1] });
               return { rows: [], rowCount: 1 };
             }
-            if (/^INSERT INTO (exam|support|audit|admission|attendance|analytics)_kill_switch_history\b/.test(sql) ||
+            if (/^INSERT INTO (exam|support|audit|admission|attendance|analytics|fees)_kill_switch_history\b/.test(sql) ||
+                sql.startsWith("INSERT INTO books_settings") ||
+                sql.startsWith("INSERT INTO book_entitlements") ||
+                sql.startsWith("INSERT INTO book_progress") ||
                 sql.startsWith("INSERT INTO institution_kill_switch") ||
                 sql.startsWith("INSERT INTO domains_reserved_names") ||
-                /^INSERT INTO (support|files|admission|attendance|automation|domains)_audit_log\b/.test(sql) ||
+                /^INSERT INTO (support|files|admission|attendance|automation|domains|miniapps)_audit_log\b/.test(sql) ||
+                sql.startsWith("INSERT INTO miniapps_apps") ||
+                sql.startsWith("INSERT INTO miniapps_versions") ||
+                sql.startsWith("UPDATE miniapps_apps") ||
+                sql.startsWith("INSERT INTO search_settings") ||
+                sql.startsWith("INSERT INTO search_postings") ||
                 sql.startsWith("DELETE FROM audit_entries")) {
               // Platform/pre-context/purge writes: deny-all,
               // platform-row WITH CHECK, or revoked grant.
@@ -204,7 +281,7 @@ function fakeServer({ preexisting = [] } = {}) {
               }
               return { rows: [], rowCount: 1 };
             }
-            const pilotTable = /\bFROM (exam_exams|notifications|chat_conversations|audit_entries|support_tickets|files_files|institution_institutions|language_enrollments|learning_courses|admission_cycles|attendance_routines|automation_workflows|analytics_events|domains_slugs)\b/
+            const pilotTable = /\bFROM (exam_exams|notifications|chat_conversations|audit_entries|support_tickets|files_files|institution_institutions|language_enrollments|learning_courses|admission_cycles|attendance_routines|automation_workflows|analytics_events|domains_slugs|miniapps_installs|search_documents|books|fees_plans)\b/
               .exec(sql);
             if (pilotTable) {
               state.statements.push(text);
@@ -217,7 +294,7 @@ function fakeServer({ preexisting = [] } = {}) {
               return { rows: visible.map((r) => ({ tenant_id: r.tenant_id })),
                 rowCount: visible.length };
             }
-            const pilotUpdate = /^UPDATE (exam_exams|notifications|chat_conversations|audit_entries|support_tickets|files_files|institution_institutions|language_enrollments|learning_courses|admission_cycles|attendance_routines|automation_workflows|analytics_events|domains_slugs)\b/
+            const pilotUpdate = /^UPDATE (exam_exams|notifications|chat_conversations|audit_entries|support_tickets|files_files|institution_institutions|language_enrollments|learning_courses|admission_cycles|attendance_routines|automation_workflows|analytics_events|domains_slugs|miniapps_installs|search_documents|books|fees_plans)\b/
               .exec(sql);
             if (pilotUpdate) {
               state.statements.push(text);
@@ -232,7 +309,10 @@ function fakeServer({ preexisting = [] } = {}) {
               return { rows: [], rowCount: touched };
             }
             if (/^UPDATE (files|language|automation)_kill_switches\b/.test(sql) ||
-                /^UPDATE domains_kill_switch\b/.test(sql)) {
+                /^UPDATE domains_kill_switch\b/.test(sql) ||
+                /^UPDATE miniapps_platform_kill_switch\b/.test(sql) ||
+                /^UPDATE search_settings\b/.test(sql) ||
+                /^UPDATE books_settings\b/.test(sql)) {
               // Read-only for main_app: no updatable row visible.
               state.statements.push(text);
               return { rows: [], rowCount: role === "main_app" ? 0 : 1 };
@@ -305,9 +385,9 @@ function fakeRateStoreFactory() {
   });
 }
 
-test("discovery: 39 module scopes + platform last, every migration has a down", async () => {
+test("discovery: 95 module scopes (incl. nested submodules) + platform last, every migration has a down", async () => {
   const plan = await discoverMigrationPlan(rootDir);
-  assert.equal(plan.length, 40);
+  assert.equal(plan.length, 96); // 341-365: +institution-institution-dashboard, learning-mobile-learning, learning-student-dashboard, learning-teacher-dashboard, platform-empty-states (95 module scopes + platform)
   assert.equal(plan.at(-1).scope, "platform");
   assert.deepEqual(plan.slice(0, -1).map((s) => s.scope),
     [...plan.slice(0, -1).map((s) => s.scope)].sort(),
@@ -337,6 +417,7 @@ test("harness logic: counted apply/idempotent/identity/tenant/rate/rollback/reap
     "preflight", "apply", "idempotent-rerun",
     "identity-register-restart-login", "cross-tenant-main-app",
     "app-path-pilot-modules", "app-path-snapshot-modules",
+    "store-split-tenant-tables",
     "rate-limit-shared-store", "rollback", "reapply-after-rollback",
   ]);
   const appPath = report.steps.find(
@@ -361,14 +442,19 @@ test("harness logic: counted apply/idempotent/identity/tenant/rate/rollback/reap
       "language_kill_switches update", "support_audit_log platform row",
       "support_kill_switch_history",
     ]);
-  assert.equal(state.pilotRows.length, 28,
-    "2 tenants x (9 pilot + 5 snapshot) app-path tables seeded");
+  assert.equal(state.pilotRows.length, 36,
+    "2 tenants x (9 pilot + 9 snapshot) app-path tables seeded");
   const snapshot = report.steps.find(
     (s) => s.name === "app-path-snapshot-modules");
-  assert.equal(report.counts.appPathSnapshotTables, 5);
+  assert.equal(report.counts.appPathSnapshotTables, 9);
   assert.deepEqual(Object.keys(snapshot.detail.tables).sort(), [
     "admission_cycles", "analytics_events", "attendance_routines",
-    "automation_workflows", "domains_slugs",
+    "automation_workflows", "books", "domains_slugs", "fees_plans",
+    "miniapps_installs", "search_documents",
+  ]);
+  assert.deepEqual(snapshot.detail.tenantWritesAllowed, [
+    "book_chapters", "fees_invoices", "fees_collections",
+    "fees_idempotency_keys", "fees_audit_log",
   ]);
   for (const [table, detail] of Object.entries(snapshot.detail.tables)) {
     assert.deepEqual(detail, { seenUnderA: 1, foreignInsertDenied: true,
@@ -383,15 +469,55 @@ test("harness logic: counted apply/idempotent/identity/tenant/rate/rollback/reap
       "attendance_kill_switch_history",
       "automation_audit_log platform row",
       "automation_kill_switches update",
+      "book_chapters foreign book",
+      "book_entitlements row",
+      "book_progress row",
+      "books public catalogue row",
+      "books_settings row",
+      "books_settings update",
       "domains_audit_log platform row",
       "domains_kill_switch update",
       "domains_reserved_names",
       "domains_slugs tenantless tombstone",
-    ]);
+      "fees_audit_log foreign row",
+      "fees_kill_switch_history",
+      "miniapps_apps catalogue row",
+      "miniapps_audit_log platform row",
+      "miniapps_platform_kill_switch update",
+      "search_documents tenantless row",
+      "search_postings foreign document",
+      "search_settings row",
+      "search_settings update",
+]);
   assert.equal(snapshot.detail.slugRaceDenied, "23505");
   assert.equal(snapshot.detail.slugOwnerUnchanged, true);
+  const split = report.steps.find(
+    (s) => s.name === "store-split-tenant-tables");
+  assert.equal(report.counts.storeSplitTables, 2);
+  assert.deepEqual(Object.keys(split.detail.tables).sort(), [
+    "payments_payments", "rbac_role_assignments",
+  ]);
+  for (const [table, detail] of Object.entries(split.detail.tables)) {
+    assert.deepEqual(detail, { seenUnderA: 1,
+      foreignInsertDenied: true, foreignUpdateRows: 0,
+      unsetSees: 0 }, table);
+  }
+  assert.deepEqual(split.detail.tenantWritesAllowed, [
+    "payments_settlements", "payments_refunds", "rbac_roles",
+    "rbac_role_permissions", "rbac_audit_log",
+  ]);
+  assert.deepEqual(
+    Object.keys(split.detail.platformWritesDenied).sort(), [
+      "payments_audit_log row",
+      "payments_payments NULL-tenant row",
+      "payments_providers catalogue row",
+      "payments_settlements foreign payment",
+      "payments_webhook_events row",
+      "rbac_audit_log platform row",
+      "rbac_role_assignments platform row",
+    ]);
   assert.ok(report.steps.every((s) => s.ok));
-  assert.equal(report.counts.scopes, 40);
+  assert.equal(report.counts.scopes, 96); // 341-365: five new scopes (178 migrations counted from disk)
   assert.ok(report.counts.migrations >= 96);
   assert.equal(report.counts.applied, report.counts.migrations);
   assert.equal(report.counts.rolledBack, report.counts.migrations);

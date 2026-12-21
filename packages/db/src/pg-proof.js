@@ -27,7 +27,7 @@ import { loadMigrations, runMigrations, rollbackMigrations } from "./migrations.
  *
  * Steps, each counted in the report; first failure stops the run:
  *   1. preflight   server version, disposable-DB emptiness check
- *   2. apply       39 module scopes (alphabetical; no cross-module
+ *   2. apply       95 module scopes (alphabetical; no cross-module
  *                  FKs exist) then platform scope LAST (roles +
  *                  grants + rate_limit_buckets, per its header)
  *   3. idempotent  re-running every scope applies 0
@@ -52,26 +52,53 @@ import { loadMigrations, runMigrations, rollbackMigrations } from "./migrations.
  *                  purge ops really need main_service). Learning
  *                  seeds its own UUID tenant pair (uuid-shaped RLS).
  *   7. app-path    Wave 28 snapshot modules (5: admission/
- *      snapshot    analytics/attendance/automation/domains):
+ *      snapshot    analytics/attendance/automation/domains) +
+ *                  Wave 29 miniapps/search + Wave 30 books/fees
+ *                  (9 head tables):
  *                  same A/B denial shape on their head tables
  *                  (admission_cycles draft — open cycles are
  *                  public-read by policy — attendance_routines,
  *                  automation_workflows, analytics_events,
- *                  domains_slugs), platform writes as main_app
- *                  denied / 0 rows (kill-switch history/tables,
- *                  reserved names, tenant_id-NULL audit rows and
- *                  slug tombstones), and the domains slug race:
+ *                  domains_slugs, miniapps_installs,
+ *                  search_documents and books on their own UUID
+ *                  tenant pairs, books seeded draft/tenant so
+ *                  the published-public SELECT policy cannot
+ *                  mask foreign invisibility, fees_plans),
+ *                  tenant writes as main_app under A succeeding
+ *                  (book_chapters, fees invoice/collection/
+ *                  idempotency/audit), platform writes as
+ *                  main_app denied / 0 rows (kill-switch
+ *                  history/tables, reserved names, tenant_id-
+ *                  NULL audit rows and slug tombstones, miniapps
+ *                  catalogue/audit, tenantless search document,
+ *                  search settings/foreign postings, books
+ *                  public catalogue row, books_settings,
+ *                  deny-all book_entitlements/book_progress and
+ *                  foreign book_chapters, fees kill-switch
+ *                  history + foreign audit), and the domains
+ *                  slug race:
  *                  main_app under B claiming A's slug via
  *                  ON CONFLICT (slug) DO UPDATE is refused
  *                  (23505/42501) and A's row is unchanged — no
  *                  takeover through the global unique.
- *   8. rate-limit  two store instances share one counter, 3rd hit
+ *   8. store-split Wave 29 payments/rbac store split (split,
+ *                  NOT routed): seeded A/B payments + assignments;
+ *                  main_app under A sees only A, foreign insert
+ *                  denied, foreign update 0 rows, unset sees 0;
+ *                  tenant settlement/refund/custom-role/permission/
+ *                  audit writes as main_app under A succeed (the
+ *                  shapes the split store now issues), while
+ *                  provider/webhook/audit/NULL-tenant payment and
+ *                  platform assignment/audit writes are denied —
+ *                  the routing flip still waits on this step
+ *                  passing live plus money sequencing.
+ *   9. rate-limit  two store instances share one counter, 3rd hit
  *                  at max 2 denied (platform table proven live)
- *   9. rollback    platform first, then modules in reverse; every
+ *  10. rollback    platform first, then modules in reverse; every
  *                  migration rolled back, 0 public tables left
  *                  (schema_migrations bookkeeping excluded), 0
  *                  tracking rows
- *  10. reapply     full apply again (downs left a clean slate);
+ *  11. reapply     full apply again (downs left a clean slate);
  *                  skip with --no-reapply
  *
  * The identity service and rate-limit store are injected by the
@@ -84,20 +111,55 @@ import { loadMigrations, runMigrations, rollbackMigrations } from "./migrations.
 
 export async function discoverMigrationPlan(rootDir) {
   const modulesDir = join(rootDir, "apps/api/src/modules");
-  const entries = await readdir(modulesDir, { withFileTypes: true });
   const plan = [];
+  // Recursive walk (steps 141-165 nested submodules one level down,
+  // steps 186-190 rollback two levels down at
+  // platform/migrations/rollback): any directory carrying a
+  // migrations/ child with SQL files is a scope named by its
+  // relative path joined with "-". A one-level scan silently
+  // skipped the rollback scope; recursion cannot. The migrations/
+  // and tests/ directories themselves are never descended into, so
+  // platform/migrations/migrations is the platform-migrations
+  // scope's files, not a scope of its own.
+  async function walk(dir, rel) {
+    const migrationsDir = join(dir, "migrations");
+    let migrations = [];
+    try {
+      migrations = await loadMigrations(migrationsDir);
+    } catch (err) {
+      if (err.code !== "MIGRATION_DIR_UNREADABLE") throw err;
+    }
+    if (migrations.length > 0) {
+      plan.push({ scope: rel.join("-"), dir: migrationsDir, migrations });
+    }
+    const subs = await readdir(dir, { withFileTypes: true })
+      .catch(() => []);
+    for (const sub of subs.filter((e) => e.isDirectory() &&
+        e.name !== "tests")
+      .sort((a, b) => a.name.localeCompare(b.name))) {
+      if (sub.name === "migrations") {
+        // A pure migrations/ folder holds only .sql files (and
+        // maybe a README) and is this scope's files, never a scope.
+        // But platform/migrations is itself a module (steps
+        // 181-190) whose migrations/ child holds its SQL and whose
+        // rollback/ child is a nested scope: descend only when the
+        // directory carries code or submodules, not just SQL.
+        const inner = await readdir(join(dir, sub.name),
+          { withFileTypes: true }).catch(() => []);
+        const isModule = inner.some((e) =>
+          (e.isDirectory() && e.name !== "tests") ||
+          (e.isFile() && e.name.endsWith(".js")));
+        if (!isModule) continue;
+      }
+      await walk(join(dir, sub.name), [...rel, sub.name]);
+    }
+  }
+  const entries = await readdir(modulesDir, { withFileTypes: true });
   for (const entry of entries.filter((e) => e.isDirectory())
     .sort((a, b) => a.name.localeCompare(b.name))) {
-    const dir = join(modulesDir, entry.name, "migrations");
-    let migrations;
-    try {
-      migrations = await loadMigrations(dir);
-    } catch (err) {
-      if (err.code === "MIGRATION_DIR_UNREADABLE") continue;
-      throw err;
-    }
-    if (migrations.length > 0) plan.push({ scope: entry.name, dir, migrations });
+    await walk(join(modulesDir, entry.name), [entry.name]);
   }
+  plan.sort((a, b) => a.scope.localeCompare(b.scope));
   // Platform last: roles/grants must cover every module table.
   const platformDir = join(rootDir, "packages/db/migrations");
   plan.push({
@@ -582,8 +644,10 @@ export async function runPgProof({
 
 
     await step("app-path-snapshot-modules", async () => {
-      // Wave 28: the five snapshot modules routed to the app path
-      // (docs/db/APP-PATH-MODULES.md). Same denial shape as the
+      // Wave 28 five + Wave 29 miniapps/search + Wave 30
+      // books/fees snapshot modules routed to the app path
+      // (docs/db/APP-PATH-MODULES.md).
+      // Same denial shape as the
       // pilot step, on each module's head table, with its own
       // tenant column name (institution_id/scope_id/tenant_id).
       // Admission cycles seed as draft: an open cycle is
@@ -593,6 +657,35 @@ export async function runPgProof({
       // global unique must fail closed for a foreign tenant.
       const tenantA = `pgproof-tenant-a-${suffix}`;
       const tenantB = `pgproof-tenant-b-${suffix}`;
+      const searchUuidA = randomUUID();
+      const searchUuidB = randomUUID();
+      const searchOwner = randomUUID();
+      const booksUuidA = randomUUID();
+      const booksUuidB = randomUUID();
+      const booksOwner = randomUUID();
+      // Miniapps installs FK to the catalogue: seed app+version
+      // on the service path (catalogue is SELECT-only for
+      // main_app and FORCE RLS binds the owner too).
+      await adapter.withClient((client) =>
+        client.transaction(async (tx) => {
+          await tx.query("SET LOCAL ROLE main_service");
+          await tx.query(
+            "INSERT INTO miniapps_apps (slug, publisher_id) " +
+              "VALUES ($1, $2)",
+            [`pgproof-app-${suffix}`, `pgproof-${suffix}`]);
+          await tx.query(
+            "INSERT INTO miniapps_versions (slug, version, status, " +
+              "manifest) VALUES ($1, '1.0.0', 'published', $2::jsonb)",
+            [`pgproof-app-${suffix}`, JSON.stringify({
+              slug: `pgproof-app-${suffix}`, version: "1.0.0",
+              entryUrl: "https://apps.example.com/pgproof/",
+            })]);
+          // current_version FK points at the version row, so it
+          // can only be set after the version exists.
+          await tx.query(
+            "UPDATE miniapps_apps SET current_version = '1.0.0' " +
+              "WHERE slug = $1", [`pgproof-app-${suffix}`]);
+        }));
       const snapshot = [
         { table: "admission_cycles", tenantCol: "institution_id",
           updateCol: "title", updateValue: "PG Proof Foreign",
@@ -632,9 +725,54 @@ export async function runPgProof({
             "INSERT INTO domains_slugs (slug, tenant_id, status, " +
               "claimed_at) VALUES ($1, $2, 'active', now())",
             [`pgproof-${tag}-${suffix}`, t]] },
+        // Wave 29: miniapps installs (tenant-wide, user_id NULL)
+        // and search published tenant-visibility documents (UUID
+        // tenant pair, like learning).
+        { table: "miniapps_installs", tenantCol: "tenant_id",
+          updateCol: "status", updateValue: "uninstalled",
+          insert: (t, tag) => [
+            "INSERT INTO miniapps_installs (slug, tenant_id, " +
+              "user_id, version, status, granted_scopes, " +
+              "installed_by) VALUES ($1, $2, NULL, '1.0.0', " +
+              "'active', '{}', $3)",
+            [`pgproof-app-${suffix}`, t,
+              `pgproof-${tag}-${suffix}`]] },
+        { table: "search_documents", tenantCol: "tenant_id",
+          updateCol: "title", updateValue: "PG Proof Foreign",
+          tenants: [searchUuidA, searchUuidB],
+          insert: (t, tag) => [
+            "INSERT INTO search_documents (id, tenant_id, " +
+              "owner_id, status, visibility, doc_type, title) " +
+              "VALUES ($1, $2, $3, 'published', 'tenant', " +
+              "'course', 'PG Proof Doc')",
+            [`pgproof-search-${tag}-${suffix}`, t, searchOwner]] },
+        // Wave 30: books (UUID tenant pair; draft + tenant
+        // visibility so the published-public SELECT policy does
+        // not make the foreign row visible) and fees_plans.
+        { table: "books", tenantCol: "tenant_id",
+          updateCol: "title", updateValue: "PG Proof Foreign",
+          tenants: [booksUuidA, booksUuidB],
+          insert: (t, tag) => [
+            "INSERT INTO books (id, tenant_id, owner_id, title, " +
+              "author, status, visibility) VALUES " +
+              "($1, $2, $3, 'PG Proof Book', 'PG Proof', " +
+              "'draft', 'tenant')",
+            [`pgproof-book-${tag}-${suffix}`, t, booksOwner]] },
+        { table: "fees_plans", tenantCol: "tenant_id",
+          updateCol: "name", updateValue: "PG Proof Foreign",
+          insert: (t, tag) => [
+            "INSERT INTO fees_plans (id, tenant_id, name, " +
+              "currency, items, total_minor, created_by) VALUES " +
+              "($1, $2, 'PG Proof Plan', 'BDT', $3::jsonb, " +
+              "1000, $4)",
+            [`pgproof-plan-${tag}-${suffix}`, t,
+              JSON.stringify([{ code: "tuition", label: "Tuition",
+                amountMinor: 1000 }]),
+              `pgproof-${suffix}`]] },
       ];
       for (const entry of snapshot) {
-        for (const [tenantId, tag] of [[tenantA, "a"], [tenantB, "b"]]) {
+        const [seedA, seedB] = entry.tenants ?? [tenantA, tenantB];
+        for (const [tenantId, tag] of [[seedA, "a"], [seedB, "b"]]) {
           const [sql, params] = entry.insert(tenantId, tag);
           await adapter.withClient((client) =>
             client.transaction(async (tx) => {
@@ -663,23 +801,24 @@ export async function runPgProof({
       const perTable = {};
       for (const entry of snapshot) {
         const { table, tenantCol, updateCol, updateValue } = entry;
-        const seen = await asApp(tenantA, async (tx) => {
+        const [entryA, entryB] = entry.tenants ?? [tenantA, tenantB];
+        const seen = await asApp(entryA, async (tx) => {
           const { rows } = await tx.query(
             `SELECT ${tenantCol} AS tenant_id FROM ${table} ` +
               `ORDER BY ${tenantCol}`);
           return rows.map((r) => r.tenant_id);
         });
-        assert(JSON.stringify(seen) === JSON.stringify([tenantA]),
+        assert(JSON.stringify(seen) === JSON.stringify([entryA]),
           `main_app under A saw ${table} tenants ${JSON.stringify(seen)}`);
-        const [foreignSql, foreignParams] = entry.insert(tenantB, "foreign");
+        const [foreignSql, foreignParams] = entry.insert(entryB, "foreign");
         const insertDenied = await denied42501(() =>
-          asApp(tenantA, (tx) => tx.query(foreignSql, foreignParams)));
+          asApp(entryA, (tx) => tx.query(foreignSql, foreignParams)));
         assert(insertDenied,
           `main_app inserted a foreign-tenant row into ${table}`);
-        const updated = await asApp(tenantA, async (tx) => {
+        const updated = await asApp(entryA, async (tx) => {
           const result = await tx.query(
             `UPDATE ${table} SET ${updateCol} = $1 WHERE ${tenantCol} = $2`,
-            [updateValue, tenantB]);
+            [updateValue, entryB]);
           return result.rowCount;
         });
         assert(updated === 0,
@@ -731,6 +870,53 @@ export async function runPgProof({
       assert(slugAfter?.tenant_id === tenantA &&
         slugAfter?.status === "active",
         `slug row changed by foreign claim: ${JSON.stringify(slugAfter)}`);
+      // Wave 30 tenant writes as main_app under A succeed: the
+      // exact shapes the routed stores issue beyond the head
+      // tables (chapter of A's book; fees invoice + pending
+      // collection + idempotency claim + tenant audit).
+      const tenantWritesAllowed = [];
+      await asApp(booksUuidA, (tx) => tx.query(
+        "INSERT INTO book_chapters (book_id, id, title, body, " +
+          "sort_order, seq) VALUES ($1, 'ch1', 'One', 'body', 0, 1)",
+        [`pgproof-book-a-${suffix}`]));
+      tenantWritesAllowed.push("book_chapters");
+      await asApp(tenantA, async (tx) => {
+        await tx.query(
+          "INSERT INTO fees_invoices (id, tenant_id, " +
+            "payer_account_id, fee_plan_id, period_label, " +
+            "currency, items, total_minor, status, due_date, " +
+            "created_by) VALUES ($1, $2, $3, $4, '2026-12', " +
+            "'BDT', $5::jsonb, 1000, 'draft', '2026-12-31', $3)",
+          [`pgproof-invoice-a-${suffix}`, tenantA,
+            `pgproof-${suffix}`, `pgproof-plan-a-${suffix}`,
+            JSON.stringify([{ code: "tuition", label: "Tuition",
+              amountMinor: 1000 }])]);
+        await tx.query(
+          "INSERT INTO fees_collections (id, tenant_id, " +
+            "invoice_id, amount_minor, currency, method, " +
+            "reference, status, recorded_by) VALUES " +
+            "($1, $2, $3, 1000, 'BDT', 'cash', $4, " +
+            "'pending_verification', $5)",
+          [`pgproof-collection-a-${suffix}`, tenantA,
+            `pgproof-invoice-a-${suffix}`,
+            `pgproof-ref-${suffix}`, `pgproof-${suffix}`]);
+        await tx.query(
+          "INSERT INTO fees_idempotency_keys (tenant_id, " +
+            "principal, operation, idempotency_key, fingerprint, " +
+            "entity_kind, entity_id) VALUES ($1, $2, " +
+            "'createInvoice', $3, 'fp', 'invoice', $4)",
+          [tenantA, `account:pgproof-${suffix}`,
+            `pgproof-idem-${suffix}`,
+            `pgproof-invoice-a-${suffix}`]);
+        await tx.query(
+          "INSERT INTO fees_audit_log (id, tenant_id, type, " +
+            "actor_id, entity_id, detail, at) VALUES " +
+            "($1, $2, 'pgproof', $3, $4, '{}'::jsonb, now())",
+          [`pgproof-fees-audit-a-${suffix}`, tenantA,
+            `pgproof-${suffix}`, `pgproof-invoice-a-${suffix}`]);
+      });
+      tenantWritesAllowed.push("fees_invoices", "fees_collections",
+        "fees_idempotency_keys", "fees_audit_log");
       // Platform writes as main_app denied: kill-switch history
       // (deny-all), reserved names (SELECT-only policy),
       // tenant_id-NULL audit rows and slug tombstones (WITH
@@ -775,11 +961,72 @@ export async function runPgProof({
           "INSERT INTO domains_slugs (slug, tenant_id, status) " +
             "VALUES ($1, NULL, 'banned')",
           [`pgproof-banned-${suffix}`]],
+        // Wave 29 miniapps: catalogue + tenantless audit are
+        // service work; search: tenantless documents, settings
+        // and foreign postings are service work.
+        ["miniapps_audit_log platform row",
+          "INSERT INTO miniapps_audit_log (actor_id, action, " +
+            "slug, tenant_id) VALUES ($1, 'pgproof', $2, NULL)",
+          [`pgproof-${suffix}`, `pgproof-app-${suffix}`]],
+        ["miniapps_apps catalogue row",
+          "INSERT INTO miniapps_apps (slug, publisher_id) " +
+            "VALUES ($1, $2)",
+          [`pgproof-denied-${suffix}`, `pgproof-${suffix}`]],
+        ["search_documents tenantless row",
+          "INSERT INTO search_documents (id, tenant_id, " +
+            "owner_id, status, visibility, doc_type, title) " +
+            "VALUES ($1, NULL, $2, 'published', 'public', " +
+            "'course', 'PG Proof Public')",
+          [`pgproof-search-public-${suffix}`, searchOwner]],
+        ["search_settings row",
+          "INSERT INTO search_settings (tenant_id, killed) " +
+            "VALUES ($1, true)", [searchUuidA]],
+        ["search_postings foreign document",
+          "INSERT INTO search_postings (term, document_id, " +
+            "field, tf) VALUES ('pgproof', $1, 'title', 1)",
+          [`pgproof-search-b-${suffix}`]],
+        // Wave 30 books: public catalogue (tenant_id NULL),
+        // kill-switch settings (SELECT-only policy), the
+        // deny-all user tables (migration 0004 — entitlement is
+        // the paid gate) and a chapter of B's book; fees:
+        // kill-switch history (deny-all) + foreign tenant audit.
+        ["books public catalogue row",
+          "INSERT INTO books (id, tenant_id, owner_id, title, " +
+            "author, status, visibility) VALUES " +
+            "($1, NULL, $2, 'PG Proof Public', 'PG Proof', " +
+            "'published', 'public')",
+          [`pgproof-book-public-${suffix}`, booksOwner], booksUuidA],
+        ["books_settings row",
+          "INSERT INTO books_settings (tenant_id, killed) " +
+            "VALUES ($1, true)", [booksUuidA], booksUuidA],
+        ["book_entitlements row",
+          "INSERT INTO book_entitlements (id, user_id, book_id, " +
+            "source, granted_by) VALUES ($1, $2, $3, " +
+            "'admin_grant', 'admin')",
+          [`pgproof-ent-${suffix}`, booksOwner,
+            `pgproof-book-a-${suffix}`], booksUuidA],
+        ["book_progress row",
+          "INSERT INTO book_progress (user_id, book_id, " +
+            "chapter_id) VALUES ($1, $2, 'ch1')",
+          [booksOwner, `pgproof-book-a-${suffix}`], booksUuidA],
+        ["book_chapters foreign book",
+          "INSERT INTO book_chapters (book_id, id, title, body) " +
+            "VALUES ($1, 'ch-foreign', 'Foreign', 'body')",
+          [`pgproof-book-b-${suffix}`], booksUuidA],
+        ["fees_kill_switch_history",
+          "INSERT INTO fees_kill_switch_history (flag, value, " +
+            "actor_id) VALUES ('module', true, $1)",
+          [`pgproof-${suffix}`]],
+        ["fees_audit_log foreign row",
+          "INSERT INTO fees_audit_log (id, tenant_id, type, " +
+            "entity_id, detail, at) VALUES ($1, $2, 'pgproof', " +
+            "'pgproof', '{}'::jsonb, now())",
+          [`pgproof-fees-audit-b-${suffix}`, tenantB]],
       ];
       const platformWritesDenied = {};
-      for (const [name, sql, params] of platformDenied) {
+      for (const [name, sql, params, context] of platformDenied) {
         const denied = await denied42501(() =>
-          asApp(tenantA, (tx) => tx.query(sql, params)));
+          asApp(context ?? tenantA, (tx) => tx.query(sql, params)));
         assert(denied, `main_app platform write not denied: ${name}`);
         platformWritesDenied[name] = true;
       }
@@ -788,10 +1035,18 @@ export async function runPgProof({
       // simply have no seeded row yet).
       for (const [table, where] of [
           ["automation_kill_switches", "scope = 'module'"],
-          ["domains_kill_switch", "flag = 'module'"]]) {
+          ["domains_kill_switch", "flag = 'module'"],
+          ["miniapps_platform_kill_switch", "id = 1"],
+          ["search_settings",
+            "tenant_id = '00000000-0000-0000-0000-000000000000'"],
+          ["books_settings",
+            "tenant_id = '00000000-0000-0000-0000-000000000000'"]]) {
+        const col = table.startsWith("miniapps_") ||
+          table === "search_settings" ||
+          table === "books_settings" ? "killed" : "enabled";
         const touched = await asApp(tenantA, async (tx) => {
           const result = await tx.query(
-            `UPDATE ${table} SET enabled = false WHERE ${where}`);
+            `UPDATE ${table} SET ${col} = false WHERE ${where}`);
           return result.rowCount;
         });
         assert(touched === 0,
@@ -800,7 +1055,203 @@ export async function runPgProof({
       }
       report.counts.appPathSnapshotTables = snapshot.length;
       return { tables: perTable, platformWritesDenied,
+        tenantWritesAllowed,
         slugRaceDenied: raceCode, slugOwnerUnchanged: true };
+    });
+
+
+    await step("store-split-tenant-tables", async () => {
+      // Wave 29: payments + rbac stores split on the tenant
+      // adapter surface but NOT routed in wiring. This step
+      // proves the shapes the split store issues are exactly
+      // what main_app may do (tenant rows) and may not do
+      // (platform/webhook/audit rows), so the later routing
+      // flip is a wiring change, not a store redesign. It does
+      // not claim payments/rbac run under main_app today.
+      const tenantA = `pgproof-tenant-a-${suffix}`;
+      const tenantB = `pgproof-tenant-b-${suffix}`;
+      const providerId = `pgproof-gw-${suffix}`;
+      const asRole = (role, tenantId, fn) =>
+        adapter.withClient((client) => client.transaction(async (tx) => {
+          await tx.query(`SET LOCAL ROLE ${role}`);
+          if (tenantId) {
+            await tx.query("SELECT set_config('app.tenant_id', $1, true)",
+              [tenantId]);
+          }
+          return fn(tx);
+        }));
+      const asApp = (tenantId, fn) => asRole("main_app", tenantId, fn);
+      const denied42501 = async (fn) => {
+        try { await fn(); return false; }
+        catch (err) {
+          return (err?.cause?.code ?? err?.code) === "42501";
+        }
+      };
+      // Provider catalogue + platform assignment: service path.
+      await asRole("main_service", null, async (tx) => {
+        await tx.query(
+          "INSERT INTO payments_providers (id, currencies) " +
+            "VALUES ($1, ARRAY['BDT'])", [providerId]);
+        await tx.query(
+          "INSERT INTO rbac_role_assignments (id, user_id, " +
+            "role_id, role_code, scope, tenant_id, granted_by) " +
+            "VALUES ($1, $2, 'role_platform_ops', 'platform_ops', " +
+            "'platform', NULL, $2)",
+          [`pgproof-asg-platform-${suffix}`, `pgproof-${suffix}`]);
+      });
+      const paymentInsert = (tenantId, tag) => [
+        "INSERT INTO payments_payments (id, tenant_id, " +
+          "provider_id, amount_minor, currency, reference, " +
+          "idempotency_key, idempotency_fingerprint, " +
+          "idempotency_principal) VALUES ($1, $2, $3, 10500, " +
+          "'BDT', $1, $1, 'pgproof', $4)",
+        [`pgproof-pay-${tag}-${suffix}`, tenantId, providerId,
+          `account:pgproof-${suffix}`]];
+      const assignmentInsert = (tenantId, tag) => [
+        "INSERT INTO rbac_role_assignments (id, user_id, " +
+          "role_id, role_code, scope, tenant_id, granted_by) " +
+          "VALUES ($1, $2, 'role_tenant_admin', 'tenant_admin', " +
+          "'tenant', $3, $2)",
+        [`pgproof-asg-${tag}-${suffix}`,
+          `pgproof-${tag}-${suffix}`, tenantId]];
+      // Seed A/B rows as the owner under each tenant context
+      // (FORCE RLS binds the owner; WITH CHECK tenant = context).
+      for (const [tenantId, tag] of [[tenantA, "a"], [tenantB, "b"]]) {
+        await adapter.withClient((client) =>
+          client.transaction(async (tx) => {
+            await tx.query(
+              "SELECT set_config('app.tenant_id', $1, true)",
+              [tenantId]);
+            await tx.query(...paymentInsert(tenantId, tag));
+            await tx.query(...assignmentInsert(tenantId, tag));
+          }));
+      }
+      const perTable = {};
+      for (const [table, foreignInsert, updateSql] of [
+        ["payments_payments", paymentInsert(tenantB, "foreign"),
+          ["UPDATE payments_payments SET reference = $1 " +
+            "WHERE tenant_id = $2", ["pgproof-foreign", tenantB]]],
+        ["rbac_role_assignments", assignmentInsert(tenantB, "foreign"),
+          ["UPDATE rbac_role_assignments SET revoked_at = now(), " +
+            "revoke_reason = 'pgproof' WHERE tenant_id = $1",
+            [tenantB]]],
+      ]) {
+        const seen = await asApp(tenantA, async (tx) => {
+          const { rows } = await tx.query(
+            `SELECT tenant_id FROM ${table} ORDER BY tenant_id`);
+          return rows.map((r) => r.tenant_id);
+        });
+        assert(JSON.stringify(seen) === JSON.stringify([tenantA]),
+          `main_app under A saw ${table} tenants ${JSON.stringify(seen)}`);
+        const insertDenied = await denied42501(() =>
+          asApp(tenantA, (tx) => tx.query(...foreignInsert)));
+        assert(insertDenied,
+          `main_app inserted a foreign-tenant row into ${table}`);
+        const updated = await asApp(tenantA, async (tx) => {
+          const result = await tx.query(...updateSql);
+          return result.rowCount;
+        });
+        assert(updated === 0,
+          `main_app updated ${updated} foreign rows in ${table}`);
+        const unsetCount = await asApp(null, async (tx) => {
+          const { rows } = await tx.query(
+            `SELECT count(*)::int AS n FROM ${table}`);
+          return rows[0].n;
+        });
+        assert(unsetCount === 0,
+          `main_app with no tenant context saw ${unsetCount} rows in ${table}`);
+        perTable[table] = {
+          seenUnderA: seen.length, foreignInsertDenied: true,
+          foreignUpdateRows: updated, unsetSees: unsetCount,
+        };
+      }
+      // Tenant writes the split store issues, as main_app under
+      // A: settlement + refund for A's payment (EXISTS through
+      // the payment; refund-cap trigger reads both under the
+      // same context), custom role + permission, tenant audit.
+      const tenantWritesAllowed = [];
+      await asApp(tenantA, async (tx) => {
+        await tx.query(
+          "INSERT INTO payments_settlements (id, payment_id, " +
+            "provider_id, amount_minor, currency, source) VALUES " +
+            "($1, $2, $3, 10500, 'BDT', 'webhook')",
+          [`pgproof-stl-a-${suffix}`, `pgproof-pay-a-${suffix}`,
+            providerId]);
+        tenantWritesAllowed.push("payments_settlements");
+        await tx.query(
+          "INSERT INTO payments_refunds (id, tenant_id, " +
+            "payment_id, provider_id, amount_minor, currency, " +
+            "actor_id, idempotency_key, idempotency_fingerprint, " +
+            "idempotency_principal) VALUES ($1, $2, $3, $4, 100, " +
+            "'BDT', $5, $1, 'pgproof', $6)",
+          [`pgproof-rfd-a-${suffix}`, tenantA,
+            `pgproof-pay-a-${suffix}`, providerId,
+            `pgproof-${suffix}`,
+            `resource:payment:pgproof-pay-a-${suffix}`]);
+        tenantWritesAllowed.push("payments_refunds");
+        await tx.query(
+          "INSERT INTO rbac_roles (id, code, scope, tenant_id, " +
+            "name, is_system) VALUES ($1, 'pgproof_role', " +
+            "'tenant', $2, 'PG Proof Role', false)",
+          [`pgproof-role-a-${suffix}`, tenantA]);
+        tenantWritesAllowed.push("rbac_roles");
+        await tx.query(
+          "INSERT INTO rbac_role_permissions (role_id, " +
+            "permission_code) VALUES ($1, 'tenant.member.read')",
+          [`pgproof-role-a-${suffix}`]);
+        tenantWritesAllowed.push("rbac_role_permissions");
+        await tx.query(
+          "INSERT INTO rbac_audit_log (type, actor_id, tenant_id) " +
+            "VALUES ('role_assigned', $1, $2)",
+          [`pgproof-${suffix}`, tenantA]);
+        tenantWritesAllowed.push("rbac_audit_log");
+      });
+      // Platform writes as main_app denied: provider catalogue,
+      // webhook dedupe + audit (deny-all), NULL-tenant payment,
+      // foreign settlement, platform assignment + audit.
+      const platformDenied = [
+        ["payments_providers catalogue row",
+          "INSERT INTO payments_providers (id) VALUES ($1)",
+          [`pgproof-gw-denied-${suffix}`]],
+        ["payments_webhook_events row",
+          "INSERT INTO payments_webhook_events (id, provider_id, " +
+            "event_id, type, amount_minor, currency, outcome, " +
+            "body_fingerprint) VALUES ($1, $2, $1, " +
+            "'payment.succeeded', 10500, 'BDT', 'settled', 'fp')",
+          [`pgproof-whe-${suffix}`, providerId]],
+        ["payments_audit_log row",
+          "INSERT INTO payments_audit_log (id, action, entity_id) " +
+            "VALUES ($1, 'pgproof', $2)",
+          [`pgproof-aud-${suffix}`, `pgproof-pay-a-${suffix}`]],
+        ["payments_payments NULL-tenant row",
+          ...paymentInsert(null, "platform")],
+        ["payments_settlements foreign payment",
+          "INSERT INTO payments_settlements (id, payment_id, " +
+            "provider_id, amount_minor, currency, source) VALUES " +
+            "($1, $2, $3, 10500, 'BDT', 'webhook')",
+          [`pgproof-stl-b-${suffix}`, `pgproof-pay-b-${suffix}`,
+            providerId]],
+        ["rbac_role_assignments platform row",
+          "INSERT INTO rbac_role_assignments (id, user_id, " +
+            "role_id, role_code, scope, tenant_id, granted_by) " +
+            "VALUES ($1, $2, 'role_platform_ops', " +
+            "'platform_ops', 'platform', NULL, $2)",
+          [`pgproof-asg-denied-${suffix}`, `pgproof-${suffix}`]],
+        ["rbac_audit_log platform row",
+          "INSERT INTO rbac_audit_log (type, actor_id, tenant_id) " +
+            "VALUES ('kill_switch_changed', $1, NULL)",
+          [`pgproof-${suffix}`]],
+      ];
+      const platformWritesDenied = {};
+      for (const [name, sql, params] of platformDenied) {
+        const denied = await denied42501(() =>
+          asApp(tenantA, (tx) => tx.query(sql, params)));
+        assert(denied, `main_app platform write not denied: ${name}`);
+        platformWritesDenied[name] = true;
+      }
+      report.counts.storeSplitTables = Object.keys(perTable).length;
+      return { tables: perTable, tenantWritesAllowed,
+        platformWritesDenied };
     });
 
     await step("rate-limit-shared-store", async () => {
