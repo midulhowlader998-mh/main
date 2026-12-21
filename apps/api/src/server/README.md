@@ -36,13 +36,22 @@ token never in body) → `/auth/me` → create tenant → dotted-permission
 gates pass/deny by role → member add/role-change/remove syncing RBAC
 → custom roles → logout revoking the session server-side.
 
-- **Session → tenant context.** A login has no tenant context.
-  Creating a tenant or `POST /api/v1/tenants/context` binds the
-  session to that tenant server-side (never a header/body value).
-  Membership + tenant status are revalidated on every request, so
-  removal/suspension unbinds immediately; logout, session revoke,
-  closure and recovery clear bindings. Acting in another tenant
-  requires switching context first, even for its owner.
+- **Session → tenant context** (session design 2.7). A login has no
+  tenant context. Creating a tenant or `POST /api/v1/tenants/context`
+  binds the tenant onto the session record itself
+  (`setSessionTenant`; never a header/body value, no process-local
+  map or eviction), so the binding is exactly as durable as the
+  identity repository and survives restart/second instance wherever
+  that store does. Membership + tenant status are revalidated on
+  every request; a binding that no longer validates is cleared from
+  the record and that request proceeds contextless (a failed clear
+  is logged and the request is still contextless; a failed bind
+  write is an error, never a success claim). Member removal clears
+  the member's bindings eagerly; suspension clears lazily on each
+  bound session's next request. Logout, session revoke, closure and
+  recovery revoke the record, so its binding dies with it. Acting in
+  another tenant requires switching context first, even for its
+  owner.
 - **Membership ↔ RBAC.** Tenant membership is the authority for
   system tenant roles (owner/admin/manager/member/viewer ↔
   `tenant_owner`…`tenant_viewer`); create/add/change/remove mirror
@@ -205,6 +214,21 @@ CSRF/Origin → body guards → handler**.
    ambient); signed webhooks are exempt from both checks.
    `GET /api/v1/auth/csrf` re-issues the token for cookie sessions.
    Behind a proxy, `Host` must be preserved for the Origin check.
+   Duplicate-cookie rule (session design 2.1): the same cookie name
+   twice with differing values is invalid — session, CSRF and
+   trusted-device alike; the same value twice is that value. An
+   ambiguous session cookie is a plain 401 (no value is guessed, a
+   Bearer header cannot bypass it); an ambiguous CSRF cookie fails
+   the CSRF check; an ambiguous device cookie grants no lock
+   exemption. Dead-cookie logout (2.6): `POST /api/v1/auth/logout`
+   with a dead/expired/absent session plus intent proof (a CSRF
+   token bound to the presented token, or a same-origin/allowlisted
+   Origin) answers 200 `{ loggedOut: true, alreadySignedOut: true }`
+   and clears the session/CSRF cookies; without proof it is 401 and
+   no cookie is touched; a live session's logout still requires the
+   CSRF token. The `clearTrustedDeviceCookie` handler directive
+   (password recovery, account closure) clears `__Host-device`;
+   ordinary logout deliberately keeps it.
 
 ## Routes (wired app)
 

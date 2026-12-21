@@ -27,18 +27,34 @@
  */
 import { httpError } from "./errors.js";
 import { sanitizePermissions } from "./permissions.js";
-import { normalizeSessionConfig, sessionTokenFromHeaders, csrfTokenFor } from "./session.js";
+import { normalizeSessionConfig, presentedCookie, csrfTokenFor } from "./session.js";
 
 export function createAuth({ verifier = null, session = undefined } = {}) {
   const configured = typeof verifier === "function";
   const sessionConfig = normalizeSessionConfig(session);
 
   function credentialContext(headers = {}) {
-    const sessionToken = sessionTokenFromHeaders(headers, sessionConfig);
+    // Duplicate-cookie rule (session design 2.1): the session cookie
+    // presented twice with differing values is ambiguous — an
+    // invalid credential, never a guess at which value is real. It
+    // still counts as a presented cookie credential (authMethod
+    // "cookie", so a Bearer header riding along cannot bypass it),
+    // but sessionToken stays null and authenticate() refuses it
+    // without consulting the verifier. The same value twice is
+    // simply that value. An ambiguous CSRF cookie likewise fails
+    // the CSRF check in app.js (csrfCookieAmbiguous).
+    const sessionCookie = presentedCookie(headers?.cookie, sessionConfig.cookieName);
+    const csrfCookie = presentedCookie(headers?.cookie, sessionConfig.csrfCookieName);
+    const sessionToken = !sessionCookie.ambiguous &&
+      typeof sessionCookie.value === "string" && sessionCookie.value !== ""
+      ? sessionCookie.value : null;
     const hasBearer = typeof headers.authorization === "string" && headers.authorization.trim() !== "";
     return {
       sessionToken,
-      authMethod: sessionToken ? "cookie" : hasBearer ? "bearer" : null,
+      sessionCookieAmbiguous: sessionCookie.ambiguous,
+      csrfCookieAmbiguous: csrfCookie.ambiguous,
+      authMethod: sessionToken || sessionCookie.ambiguous ? "cookie"
+        : hasBearer ? "bearer" : null,
     };
   }
 
@@ -51,7 +67,7 @@ export function createAuth({ verifier = null, session = undefined } = {}) {
    * { authenticated: false, accountId: null, reason }.
    */
   async function authenticate(headers = {}) {
-    const { sessionToken, authMethod } = credentialContext(headers);
+    const { sessionToken, authMethod, sessionCookieAmbiguous } = credentialContext(headers);
     const base = {
       authenticated: false, accountId: null, tenantId: null, permissions: undefined,
       sessionId: null, authMethod, sessionToken, sessionExpiresAt: null,
@@ -61,6 +77,9 @@ export function createAuth({ verifier = null, session = undefined } = {}) {
       return { ...base, reason: authMethod ? "auth_not_configured" : "no_credentials" };
     }
     if (!authMethod) return { ...base, reason: "no_credentials" };
+    // Ambiguous session cookie (2.1): invalid credential, plain 401,
+    // the verifier is never asked to guess between the two values.
+    if (sessionCookieAmbiguous) return { ...base, reason: "invalid_credentials" };
     const result = await verifier(headers, { sessionToken, authMethod });
     if (result && typeof result.accountId === "string" && result.accountId !== "") {
       return {

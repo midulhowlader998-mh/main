@@ -119,6 +119,11 @@ const BILLING_COLON = {
 
 export function registerMoneyModules(app, {
   rbac, now = null, walletDeps = {}, billingDeps = {}, paymentsDeps = {},
+  // Steps 106-110: wiring.js mounts ONE unified invoice surface
+  // (legacy billing invoices merged with the new invoice module)
+  // and passes mountInvoiceReads: false so the two legacy read
+  // routes are not registered twice. Default keeps them here.
+  mountInvoiceReads = true,
 } = {}) {
   const { service: walletService, store: walletStore, actorContext: walletActorContext,
     ...walletConfig } = walletDeps;
@@ -223,7 +228,11 @@ export function registerMoneyModules(app, {
     },
   });
   mount({
-    name: "billing", routes: billingRoutes, gates: BILLING_ROUTE_PERMISSIONS, service: billing,
+    name: "billing",
+    routes: mountInvoiceReads ? billingRoutes : billingRoutes.filter((r) =>
+      !["GET /api/v1/billing/invoices", "GET /api/v1/billing/invoices/:id"]
+        .includes(`${r.method} ${r.pattern}`)),
+    gates: BILLING_ROUTE_PERMISSIONS, service: billing,
     // The webhook actor is never trusted (the signature is); every
     // session route requires the bound tenant context.
     actorFor: (ctx, permission) => {

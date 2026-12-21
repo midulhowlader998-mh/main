@@ -61,6 +61,7 @@ import { CommunityService, communityRoutes } from "../modules/community/index.ts
 import { ChatService, MembershipDirectory } from "../modules/chat/index.js";
 import { SupportService, createSupportRoutes } from "../modules/support/index.js";
 import { NotificationService } from "../modules/notifications/index.js";
+import { createNotificationInboxWiring } from "./wiring-steps-0071-0075.js";
 
 const BN_BY_STATUS = {
   400: "তথ্য ঠিকভাবে দেওয়া হয়নি",
@@ -163,7 +164,9 @@ export const SUPPORT_ROUTE_PERMISSIONS = Object.freeze(Object.fromEntries([
 
 export const NOTIFICATION_ROUTE_PERMISSIONS = Object.freeze({
   "GET /api/v1/notifications/inbox": "authenticated",
+  "POST /api/v1/notifications/inbox/read-all": "authenticated",
   "POST /api/v1/notifications/inbox/:notificationId/read": "authenticated",
+  "POST /api/v1/notifications/inbox/:notificationId/open": "authenticated",
   "GET /api/v1/notifications/preferences": "authenticated",
   "PUT /api/v1/notifications/preferences": "authenticated",
   "POST /api/v1/notifications": "tenant.content.moderate",
@@ -234,7 +237,8 @@ export function registerCommsModules(app, {
   const support = supportService ?? new SupportService({
     ...(now ? { now: () => now().getTime() } : {}), ...supportConfig,
   });
-  const { service: notificationService, ...notificationConfig } = notificationsDeps;
+  const { service: notificationService, targetExists: notificationTargetExists,
+    ...notificationConfig } = notificationsDeps;
   const notifications = notificationService ?? new NotificationService({
     ...(now ? { clock: now } : {}), ...notificationConfig,
   });
@@ -664,25 +668,18 @@ export function registerCommsModules(app, {
     return role ? ctx.tenantId : null;
   };
 
+  // Steps 71-75: cursor inbox page + read-all + open replace the old
+  // clamped inbox handler (same service instance, same bound-tenant
+  // membership rule; limit is validated 1-100, never silently clamped).
+  const inboxWiring = createNotificationInboxWiring({
+    notifications, tenant,
+    targetExists: typeof notificationTargetExists === "function"
+      ? notificationTargetExists : null,
+  });
   app.registry.registerModule({
     name: "notifications",
     routes: [
-      notificationRoute("GET /api/v1/notifications/inbox", async (ctx) => {
-        const tenantId = await boundTenantId(ctx);
-        const limit = Math.min(100, Math.max(1,
-          Math.floor(Number(ctx.query?.limit)) || 50));
-        return {
-          status: 200,
-          body: {
-            items: notifications.listOwnInbox(ctx.accountId, {
-              tenantId,
-              unreadOnly: ctx.query?.unreadOnly === "true", limit,
-            }),
-            unreadCount: notifications.unreadOwnCount(ctx.accountId,
-              { tenantId }),
-          },
-        };
-      }),
+      ...inboxWiring.routes,
       notificationRoute("POST /api/v1/notifications/inbox/:notificationId/read", async (ctx) => {
         const tenantId = await boundTenantId(ctx);
         const delivery = await notifications.markOwnRead(
@@ -716,7 +713,10 @@ export function registerCommsModules(app, {
       notificationRoute("POST /api/v1/notifications", async (ctx) => {
         await requireTenantMember(ctx);
         const input = pick(ctx.body, ["userId", "templateId", "vars", "locale",
-          "idempotencyKey", "dedupeKey", "priority", "scheduledFor"]);
+          "idempotencyKey", "dedupeKey", "priority", "scheduledFor",
+          // Steps 71-75: internal action link for /open; the service
+          // validates it (internal path only, no scheme/host escape).
+          "action"]);
         // Wave 27: tenant_invite is system-only. It is the one
         // template readable across tenant contexts (own-invite
         // inbox exception), so letting a tenant manager enqueue it

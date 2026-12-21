@@ -21,6 +21,10 @@
  *  6. Tenant + owner isolation on every read/write (IDOR): another
  *     tenant's or owner's wallet is indistinguishable from missing.
  *  7. Available and held balances are separate; points are not money.
+ *  8. Posted transactions are immutable (frozen; readers get copies)
+ *     and every transaction records its reason. A mistake is corrected
+ *     only by an ops reversal transaction that exactly inverts the
+ *     original, links to it, and can be posted at most once (91-95).
  *
  * Mutations are serialized through one in-process lock in this
  * implementation. The PostgreSQL store must replace that with a DB
@@ -36,6 +40,15 @@ import {
   assertPoints,
   requireIdempotencyKey,
 } from "./money.ts";
+import {
+  assertBalancedLegs,
+  buildLedgerHistory,
+  copyTransaction,
+  freezeTransaction,
+  inverseLegs,
+  parseWalletAccount,
+} from "./ledger.ts";
+import type { LedgerHistoryRow } from "./ledger.ts";
 import { accountBalanceMinor, allEntries, InMemoryWalletStore } from "./store.ts";
 import type { WalletStore } from "./store.ts";
 import type {
@@ -248,6 +261,10 @@ export class WalletService {
     payload: { op: string; [key: string]: unknown };
     entries: EntryDraft[];
     externalRef?: string | null;
+    /** Why this movement exists; recorded on the transaction (91-95). */
+    reason?: string | null;
+    /** Correction link; only for kind "reversal". */
+    reversesTransactionId?: string | null;
     metadata?: Record<string, unknown>;
   }): LedgerTransaction {
     const hash = payloadHash(input.payload);
@@ -263,28 +280,47 @@ export class WalletService {
       }
     }
 
-    if (input.entries.length < 2) throw new WalletError("LEDGER_UNBALANCED");
-    const perCurrency = new Map<string, number>();
-    for (const e of input.entries) {
-      assertAmountMinor(e.amountMinor);
-      const signed = e.direction === "credit" ? e.amountMinor : -e.amountMinor;
-      perCurrency.set(e.currency, (perCurrency.get(e.currency) ?? 0) + signed);
+    // One currency, integer minor units, debits = credits exactly,
+    // no duplicate or malformed leg (ledger.ts). Nothing is written
+    // unless every check below passes — no half transactions.
+    assertBalancedLegs(input.entries);
+    if ((input.kind === "reversal") !== Boolean(input.reversesTransactionId)) {
+      throw new WalletError("LEDGER_REVERSAL_NOT_ALLOWED", { reason: "reversal_link_mismatch" });
     }
-    for (const [currency, net] of perCurrency) {
-      if (net !== 0) throw new WalletError("LEDGER_UNBALANCED", { currency, net });
+    // Every wallet leg must name a real wallet of this tenant in the
+    // wallet's own currency (points bucket: PTS). A leg can never
+    // invent a wallet, cross a tenant, or move a foreign currency
+    // through a wallet.
+    for (const e of input.entries) {
+      const parsed = parseWalletAccount(e.account);
+      if (!parsed) continue;
+      const wallet = this.store.wallets.get(parsed.walletId);
+      if (!wallet || wallet.tenantId !== input.tenantId) {
+        throw new WalletError("WALLET_NOT_FOUND", { walletId: parsed.walletId });
+      }
+      if (parsed.bucket !== "points" && e.currency !== wallet.currency) {
+        throw new WalletError("CURRENCY_MISMATCH", {
+          walletId: wallet.id, walletCurrency: wallet.currency, currency: e.currency,
+        });
+      }
     }
     // User accounts may never go negative; system accounts may (they mirror
-    // the outside world / points issuance).
-    const projected = new Map<string, number>();
+    // the outside world / points issuance). Final projected balance per
+    // account decides, and it must stay an exact safe integer.
+    const projected = new Map<string, bigint>();
     for (const e of input.entries) {
       if (!e.account.startsWith("wallet:")) continue;
-      const current = projected.get(e.account) ?? accountBalanceMinor(this.store, e.account);
-      const next = current + (e.direction === "credit" ? e.amountMinor : -e.amountMinor);
-      projected.set(e.account, next);
-      if (next < 0) {
+      const current = projected.get(e.account) ?? BigInt(accountBalanceMinor(this.store, e.account));
+      projected.set(e.account, current + (e.direction === "credit" ? BigInt(e.amountMinor) : -BigInt(e.amountMinor)));
+    }
+    for (const [account, next] of projected) {
+      if (next > BigInt(Number.MAX_SAFE_INTEGER)) {
+        throw new WalletError("INVALID_AMOUNT", { field: "amountMinor", reason: "balance_overflow", account });
+      }
+      if (next < 0n) {
         throw new WalletError(
-          e.account.endsWith(":points") ? "POINTS_INSUFFICIENT" : "INSUFFICIENT_FUNDS",
-          { account: e.account },
+          account.endsWith(":points") ? "POINTS_INSUFFICIENT" : "INSUFFICIENT_FUNDS",
+          { account },
         );
       }
     }
@@ -301,7 +337,7 @@ export class WalletService {
       currency: e.currency,
       createdAt,
     }));
-    const tx: LedgerTransaction = {
+    const tx: LedgerTransaction = freezeTransaction({
       id: txId,
       tenantId: input.tenantId,
       kind: input.kind,
@@ -309,9 +345,11 @@ export class WalletService {
       payloadHash: hash,
       entries,
       externalRef: input.externalRef ?? null,
-      metadata: input.metadata ?? {},
+      reason: input.reason ?? null,
+      reversesTransactionId: input.reversesTransactionId ?? null,
+      metadata: { ...(input.metadata ?? {}) },
       createdAt,
-    };
+    });
     this.store.transactions.push(tx);
     this.store.idempotencyIndex.set(indexKey, txId);
     return tx;
@@ -534,6 +572,22 @@ export class WalletService {
     return this.balanceOf(wallet);
   }
 
+  /** Strict page validation: no NaN limits, no "1abc" cursors, no fractions. */
+  private pageBounds(page: { limit?: number; cursor?: string }): { limit: number; offset: number } {
+    const limit = page.limit ?? 50;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+      throw new WalletError("VALIDATION_FAILED", { field: "limit" });
+    }
+    if (page.cursor !== undefined && !/^\d+$/.test(page.cursor)) {
+      throw new WalletError("VALIDATION_FAILED", { field: "cursor" });
+    }
+    const offset = page.cursor === undefined ? 0 : Number(page.cursor);
+    if (!Number.isSafeInteger(offset)) {
+      throw new WalletError("VALIDATION_FAILED", { field: "cursor" });
+    }
+    return { limit, offset };
+  }
+
   /** Paginated statement; every row is a real ledger entry (architecture 04 rule 3). */
   async getStatement(
     actor: ActorContext,
@@ -541,20 +595,103 @@ export class WalletService {
     page: { limit?: number; cursor?: string } = {},
   ): Promise<{ items: LedgerEntry[]; nextCursor: string | null }> {
     const wallet = this.accessibleWallet(actor, assertId(walletId, "walletId"));
-    const limit = Math.min(Math.max(page.limit ?? 50, 1), 100);
-    const offset = page.cursor ? Number.parseInt(page.cursor, 10) : 0;
-    if (!Number.isSafeInteger(offset) || offset < 0) {
-      throw new WalletError("VALIDATION_FAILED", { field: "cursor" });
-    }
+    const { limit, offset } = this.pageBounds(page);
     const accounts = new Set([
       availableAccount(wallet.id),
       heldAccount(wallet.id),
       pointsAccount(wallet.id),
     ]);
     const rows = allEntries(this.store).filter((e) => accounts.has(e.account));
+    // Copies: mutating a returned row can never rewrite the ledger.
+    const items = rows.slice(offset, offset + limit).map((e) => ({ ...e }));
+    const nextOffset = offset + items.length;
+    return { items, nextCursor: nextOffset < rows.length ? String(nextOffset) : null };
+  }
+
+  /**
+   * Owner-facing history (steps 91-95): every real entry of this wallet
+   * with its kind label (bn/en), reason, business reference, correction
+   * links and the bucket's running balance. Another owner's or
+   * tenant's wallet does not exist here. Empty history is an honest
+   * empty list — never sample rows.
+   */
+  async getLedgerHistory(
+    actor: ActorContext,
+    walletId: string,
+    page: { limit?: number; cursor?: string } = {},
+  ): Promise<{ items: LedgerHistoryRow[]; nextCursor: string | null }> {
+    const wallet = this.accessibleWallet(actor, assertId(walletId, "walletId"));
+    const { limit, offset } = this.pageBounds(page);
+    const rows = buildLedgerHistory(
+      this.store.transactions.filter((t) => t.tenantId === actor.tenantId),
+      wallet.id,
+    );
     const items = rows.slice(offset, offset + limit);
     const nextOffset = offset + items.length;
     return { items, nextCursor: nextOffset < rows.length ? String(nextOffset) : null };
+  }
+
+  /**
+   * Correct a posted transaction with an inverse transaction (91-95).
+   * Ops only, reason required, idempotent, at most once per original,
+   * and a reversal itself can never be reversed. The original stays
+   * untouched; both rows link to each other in the history. If the
+   * money has already been spent, the reversal is refused
+   * (INSUFFICIENT_FUNDS) instead of driving a wallet negative —
+   * ops must reconcile first. Resource records (topup/escrow/payout
+   * status) are NOT rewritten by a reversal; reconciling them is an
+   * explicit ops duty, never a silent side effect.
+   */
+  async reverseTransaction(
+    actor: ActorContext,
+    input: { transactionId: string; reason: string; idempotencyKey: string },
+  ): Promise<LedgerTransaction> {
+    this.assertEnabled();
+    if (!this.has(actor, WALLET_PERMISSIONS.ops)) throw new WalletError("FORBIDDEN");
+    const transactionId = assertId(input.transactionId, "transactionId");
+    const reason = typeof input.reason === "string" ? input.reason.trim() : "";
+    if (reason.length < 3 || reason.length > 500) {
+      throw new WalletError("VALIDATION_FAILED", { field: "reason" });
+    }
+    const key = requireIdempotencyKey(input.idempotencyKey);
+    return this.withLock(async () => {
+      const original = this.store.transactions.find(
+        (t) => t.id === transactionId && t.tenantId === actor.tenantId,
+      );
+      if (!original) throw new WalletError("LEDGER_TX_NOT_FOUND", { transactionId });
+      if (original.kind === "reversal") {
+        throw new WalletError("LEDGER_REVERSAL_NOT_ALLOWED", { reason: "cannot_reverse_a_reversal" });
+      }
+      const existing = this.store.transactions.find(
+        (t) => t.kind === "reversal" && t.reversesTransactionId === original.id,
+      );
+      if (existing) {
+        // Idempotent replay of the same correction (any operator: the
+        // principal is the resource) returns it; anything else is a
+        // second correction of the same money and is refused.
+        if (existing.idempotencyKey === key && existing.reason === reason) {
+          return copyTransaction(existing);
+        }
+        if (existing.idempotencyKey === key) {
+          throw new WalletError("IDEMPOTENCY_CONFLICT", { idempotencyKey: key });
+        }
+        throw new WalletError("LEDGER_REVERSAL_NOT_ALLOWED", {
+          reason: "already_reversed", reversalTransactionId: existing.id,
+        });
+      }
+      const tx = this.postTransaction({
+        principal: `resource:ledger:${original.id}`,
+        tenantId: actor.tenantId,
+        kind: "reversal",
+        idempotencyKey: key,
+        payload: { op: "ledger.reverse", transactionId: original.id, reason },
+        entries: inverseLegs(original),
+        reason,
+        reversesTransactionId: original.id,
+        metadata: { originalKind: original.kind },
+      });
+      return copyTransaction(tx);
+    });
   }
 
   /** Compare derived balance with the provider's reported figure. */
@@ -577,24 +714,70 @@ export class WalletService {
     return { matched: true, availableMinor };
   }
 
-  /** Whole-ledger integrity check for ops/QA: balanced txs, no negative user account. */
+  /**
+   * Whole-ledger integrity check for ops/QA (91-95): every transaction
+   * balanced in one currency with valid legs, entry/tenant/link
+   * consistency, reversal linkage exact and unique, and no user
+   * account negative at any point in write order.
+   */
   async verifyLedgerIntegrity(
     actor: ActorContext,
-  ): Promise<{ transactions: number; entries: number; walletsChecked: number }> {
+  ): Promise<{ transactions: number; entries: number; walletsChecked: number; reversals: number }> {
     if (!this.has(actor, WALLET_PERMISSIONS.ops)) throw new WalletError("FORBIDDEN");
+    const txs = this.store.transactions.filter((t) => t.tenantId === actor.tenantId);
+    const byId = new Map<string, LedgerTransaction>();
+    const entryIds = new Set<string>();
+    const reversedTargets = new Set<string>();
     let entries = 0;
-    for (const tx of this.store.transactions) {
-      if (tx.tenantId !== actor.tenantId) continue;
-      entries += tx.entries.length;
-      const perCurrency = new Map<string, number>();
-      for (const e of tx.entries) {
-        perCurrency.set(
-          e.currency,
-          (perCurrency.get(e.currency) ?? 0) + (e.direction === "credit" ? e.amountMinor : -e.amountMinor),
-        );
+    let reversals = 0;
+    const running = new Map<string, bigint>();
+    for (const tx of txs) {
+      if (byId.has(tx.id)) throw new WalletError("BALANCE_MISMATCH", { transactionId: tx.id, reason: "duplicate_transaction_id" });
+      byId.set(tx.id, tx);
+      try {
+        assertBalancedLegs(tx.entries);
+      } catch {
+        throw new WalletError("LEDGER_UNBALANCED", { transactionId: tx.id });
       }
-      for (const net of perCurrency.values()) {
-        if (net !== 0) throw new WalletError("LEDGER_UNBALANCED", { transactionId: tx.id });
+      for (const e of tx.entries) {
+        entries += 1;
+        if (e.transactionId !== tx.id || e.tenantId !== tx.tenantId) {
+          throw new WalletError("BALANCE_MISMATCH", { transactionId: tx.id, entryId: e.id, reason: "entry_link_mismatch" });
+        }
+        if (entryIds.has(e.id)) {
+          throw new WalletError("BALANCE_MISMATCH", { entryId: e.id, reason: "duplicate_entry_id" });
+        }
+        entryIds.add(e.id);
+        if (e.account.startsWith("wallet:")) {
+          const next = (running.get(e.account) ?? 0n) +
+            (e.direction === "credit" ? BigInt(e.amountMinor) : -BigInt(e.amountMinor));
+          running.set(e.account, next);
+          if (next < 0n) {
+            throw new WalletError("BALANCE_MISMATCH", { account: e.account, transactionId: tx.id, reason: "negative_running_balance" });
+          }
+        }
+      }
+      if (tx.kind === "reversal") {
+        reversals += 1;
+        const targetId = tx.reversesTransactionId;
+        if (!targetId || !tx.reason || reversedTargets.has(targetId)) {
+          throw new WalletError("BALANCE_MISMATCH", { transactionId: tx.id, reason: "bad_reversal_link" });
+        }
+        reversedTargets.add(targetId);
+        const target = byId.get(targetId) ??
+          this.store.transactions.find((t) => t.id === targetId && t.tenantId === actor.tenantId);
+        if (!target || target.kind === "reversal") {
+          throw new WalletError("BALANCE_MISMATCH", { transactionId: tx.id, reason: "reversal_target_missing" });
+        }
+        const expected = inverseLegs(target)
+          .map((l) => `${l.account}|${l.direction}|${l.amountMinor}|${l.currency}`).sort();
+        const actual = tx.entries
+          .map((l) => `${l.account}|${l.direction}|${l.amountMinor}|${l.currency}`).sort();
+        if (JSON.stringify(expected) !== JSON.stringify(actual)) {
+          throw new WalletError("BALANCE_MISMATCH", { transactionId: tx.id, reason: "reversal_not_exact_inverse" });
+        }
+      } else if (tx.reversesTransactionId) {
+        throw new WalletError("BALANCE_MISMATCH", { transactionId: tx.id, reason: "non_reversal_with_link" });
       }
     }
     let walletsChecked = 0;
@@ -606,11 +789,7 @@ export class WalletService {
         throw new WalletError("BALANCE_MISMATCH", { walletId: wallet.id });
       }
     }
-    return {
-      transactions: this.store.transactions.filter((t) => t.tenantId === actor.tenantId).length,
-      entries,
-      walletsChecked,
-    };
+    return { transactions: txs.length, entries, walletsChecked, reversals };
   }
 
   // -- top-up ------------------------------------------------------------------
@@ -741,6 +920,8 @@ export class WalletService {
           { account: availableAccount(wallet.id), direction: "credit", amountMinor: topup.amountMinor, currency: topup.currency },
         ],
         externalRef: confirmationRef,
+        reason: "topup.confirmed",
+        metadata: { topupId: topup.id },
       });
       topup.status = "confirmed";
       topup.providerConfirmationRef = confirmationRef;
@@ -806,6 +987,7 @@ export class WalletService {
           { account: availableAccount(from.id), direction: "debit", amountMinor, currency: from.currency },
           { account: availableAccount(to.id), direction: "credit", amountMinor, currency: from.currency },
         ],
+        reason: "transfer",
         metadata: { fromWalletId: from.id, toWalletId: to.id },
       });
     });
@@ -859,6 +1041,7 @@ export class WalletService {
           { account: availableAccount(buyer.id), direction: "debit", amountMinor, currency: buyer.currency },
           { account: heldAccount(buyer.id), direction: "credit", amountMinor, currency: buyer.currency },
         ],
+        reason: "escrow.hold",
         metadata: { reference, sellerWalletId: seller.id },
       });
       const hold: EscrowHold = {
@@ -913,6 +1096,7 @@ export class WalletService {
         { account: heldAccount(buyer.id), direction: "debit", amountMinor: hold.amountMinor, currency: hold.currency },
         { account: availableAccount(destination.id), direction: "credit", amountMinor: hold.amountMinor, currency: hold.currency },
       ],
+      reason: decision === "release" ? "escrow.release" : "escrow.refund",
       metadata: { escrowId: hold.id, reference: hold.reference },
     });
     hold.status = decision === "release" ? "released" : "refunded";
@@ -1178,6 +1362,7 @@ export class WalletService {
           { account: availableAccount(wallet.id), direction: "debit", amountMinor, currency: wallet.currency },
           { account: heldAccount(wallet.id), direction: "credit", amountMinor, currency: wallet.currency },
         ],
+        reason: "payout.hold",
         metadata: { destinationRef },
       });
       const payout: Payout = {
@@ -1260,6 +1445,8 @@ export class WalletService {
             { account: externalAccount(payout.currency), direction: "credit", amountMinor: payout.amountMinor, currency: payout.currency },
           ],
           externalRef: result.providerPayoutRef,
+          reason: "payout.settled",
+          metadata: { payoutId: payout.id },
         });
         payout.status = "settled";
         payout.providerRef = result.providerPayoutRef;
@@ -1274,6 +1461,8 @@ export class WalletService {
             { account: heldAccount(wallet.id), direction: "debit", amountMinor: payout.amountMinor, currency: payout.currency },
             { account: availableAccount(wallet.id), direction: "credit", amountMinor: payout.amountMinor, currency: payout.currency },
           ],
+        reason: "payout.hold_released",
+        metadata: { payoutId: payout.id },
         });
         payout.status = "failed";
         payout.failureReason = failure instanceof Error ? failure.message : "provider_payout_failed";
@@ -1310,6 +1499,8 @@ export class WalletService {
           { account: heldAccount(wallet.id), direction: "debit", amountMinor: payout.amountMinor, currency: payout.currency },
           { account: availableAccount(wallet.id), direction: "credit", amountMinor: payout.amountMinor, currency: payout.currency },
         ],
+      reason: "payout.hold_released",
+      metadata: { payoutId: payout.id },
       });
       payout.status = "rejected";
       payout.updatedAt = this.nowIso();
@@ -1351,6 +1542,7 @@ export class WalletService {
           { account: "system:points_issuance", direction: "debit", amountMinor: points, currency: POINTS_UNIT },
           { account: pointsAccount(wallet.id), direction: "credit", amountMinor: points, currency: POINTS_UNIT },
         ],
+        reason,
         metadata: { reason },
       });
       return this.balanceOf(wallet);
@@ -1381,6 +1573,7 @@ export class WalletService {
           { account: pointsAccount(wallet.id), direction: "debit", amountMinor: points, currency: POINTS_UNIT },
           { account: "system:points_redemption", direction: "credit", amountMinor: points, currency: POINTS_UNIT },
         ],
+        reason,
         metadata: { reason },
       });
       return this.balanceOf(wallet);

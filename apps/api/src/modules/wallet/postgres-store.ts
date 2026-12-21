@@ -1,4 +1,5 @@
 import { WalletError } from "./errors.ts";
+import { assertBalancedLegs, freezeTransaction } from "./ledger.ts";
 import { InMemoryWalletStore } from "./store.ts";
 import type { WalletStore } from "./store.ts";
 import type {
@@ -20,7 +21,7 @@ import type {
  *   const store = await pg.hydrate(tenantId);   // WalletStore for WalletService
  *   const service = new WalletService(config, store);
  * Requires migrations 0001 + 0002 (FORCE RLS) + 0003 (SEC-17 scope)
- * + 0004 (SEC-03 payout destinations)
+ * + 0004 (SEC-03 payout destinations) + 0005 (ledger reason/reversal)
  * applied. The app role is NON-OWNER without BYPASSRLS (0002 contract).
  *
  * Honest scope: WalletService is synchronous over the in-memory
@@ -69,7 +70,7 @@ const WALLET_COLS =
   "freeze_reason, appeal_path, created_at, updated_at";
 const TX_COLS =
   "id, tenant_id, kind, idempotency_key, payload_hash, external_ref, metadata, " +
-  "created_at, idempotency_principal, idempotency_operation";
+  "reason, reverses_transaction_id, created_at, idempotency_principal, idempotency_operation";
 const ENTRY_COLS =
   "id, transaction_id, tenant_id, account, direction, amount_minor, currency, created_at";
 const TOPUP_COLS =
@@ -195,6 +196,9 @@ function mapDbError(err: any): WalletError | null {
         constraint === "wallet_idempotency_keys_pkey") {
       return new WalletError("IDEMPOTENCY_CONFLICT");
     }
+    if (constraint.includes("one_reversal")) {
+      return new WalletError("LEDGER_REVERSAL_NOT_ALLOWED", { reason: "already_reversed" });
+    }
     if (constraint.includes("one_live")) {
       return new WalletError("VALIDATION_FAILED", { reason: "one_live_wallet_per_owner_currency" });
     }
@@ -277,14 +281,26 @@ export class PostgresWalletStore {
   async insertLedgerTransaction(
     tx: LedgerTransaction, scope: { principal: string; operation: string },
   ): Promise<LedgerTransaction> {
+    // Same gate as the service write path: an unbalanced, mixed-
+    // currency or malformed transaction never reaches SQL.
+    assertBalancedLegs(tx.entries);
+    if ((tx.kind === "reversal") !== Boolean(tx.reversesTransactionId)) {
+      throw new WalletError("LEDGER_REVERSAL_NOT_ALLOWED", { reason: "reversal_link_mismatch" });
+    }
+    for (const e of tx.entries) {
+      if (e.transactionId !== tx.id || e.tenantId !== tx.tenantId) {
+        throw new WalletError("LEDGER_UNBALANCED", { reason: "entry_link_mismatch" });
+      }
+    }
     return this.scoped(tx.tenantId, async (q) => {
       await q.query(
         "INSERT INTO wallet_ledger_transactions (id, tenant_id, kind, idempotency_key, " +
-          "payload_hash, external_ref, metadata, created_at, " +
+          "payload_hash, external_ref, metadata, reason, reverses_transaction_id, created_at, " +
           "idempotency_principal, idempotency_operation) " +
-          "VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10)",
+          "VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12)",
         [tx.id, tx.tenantId, tx.kind, tx.idempotencyKey, tx.payloadHash,
-          tx.externalRef, JSON.stringify(tx.metadata ?? {}), tx.createdAt,
+          tx.externalRef, JSON.stringify(tx.metadata ?? {}), tx.reason ?? null,
+          tx.reversesTransactionId ?? null, tx.createdAt,
           scope.principal, scope.operation]);
       for (const e of tx.entries) {
         await q.query(
@@ -314,10 +330,11 @@ export class PostgresWalletStore {
         list.push(entry);
         byTx.set(entry.transactionId, list);
       }
-      return txs.rows.map((r: any) => ({
+      return txs.rows.map((r: any) => freezeTransaction({
         id: r.id, tenantId: r.tenant_id, kind: r.kind,
         idempotencyKey: r.idempotency_key, payloadHash: r.payload_hash,
         entries: byTx.get(r.id) ?? [], externalRef: r.external_ref ?? null,
+        reason: r.reason ?? null, reversesTransactionId: r.reverses_transaction_id ?? null,
         metadata: json(r.metadata) ?? {}, createdAt: iso(r.created_at),
       }));
     });
@@ -480,12 +497,13 @@ export class PostgresWalletStore {
         idempotencyIndex.set(
           walletScopeKey(r.tenant_id, r.idempotency_principal,
             r.idempotency_operation, r.idempotency_key), r.id);
-        return {
+        return freezeTransaction({
           id: r.id, tenantId: r.tenant_id, kind: r.kind,
           idempotencyKey: r.idempotency_key, payloadHash: r.payload_hash,
           entries: byTx.get(r.id) ?? [], externalRef: r.external_ref ?? null,
+          reason: r.reason ?? null, reversesTransactionId: r.reverses_transaction_id ?? null,
           metadata: json(r.metadata) ?? {}, createdAt: iso(r.created_at),
-        };
+        });
       });
       const operationIndex = new Map<string, { payloadHash: string; recordId: string }>();
       for (const r of ops.rows) {

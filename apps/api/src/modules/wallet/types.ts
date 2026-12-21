@@ -109,6 +109,18 @@ export interface LedgerTransaction {
   entries: LedgerEntry[];
   /** External/provider reference that proves the movement, when applicable. */
   externalRef: string | null;
+  /**
+   * Why this transaction exists: a reason code for system movements
+   * (e.g. "topup.confirmed") or the recorded free-text reason (points,
+   * reversals). Shown in the owner's history; never a secret.
+   */
+  reason: string | null;
+  /**
+   * Correction link (steps 91-95): set only on kind "reversal", naming
+   * the transaction this one exactly inverts. The original is never
+   * edited or deleted; at most one reversal may name it.
+   */
+  reversesTransactionId: string | null;
   metadata: Record<string, unknown>;
   createdAt: string;
 }

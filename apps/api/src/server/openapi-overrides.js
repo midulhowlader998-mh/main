@@ -141,6 +141,64 @@
  *            automation handlers/secret resolver/payment verifier,
  *            no scheduler).
  *
+ * Wave 29 Dev2 batch (116 more operations, same rule — every
+ * files/audit/domains/language/ai/earning route incl.
+ * kill-switches):
+ *   files    infra-wiring.js picks + storageKey stripping +
+ *            host-port 503s, service.js views/lifecycle,
+ *            validation.js allowlist/caps, quota.js,
+ *            signed-links.js TTL/download caps.
+ *   audit    infra-wiring.js filter picks, service.js query/
+ *            export/retention/legal-hold, validation.js,
+ *            store.js anchor/head, verify.js, export.js formats.
+ *            No append route exists (evidence is in-process).
+ *   domains  service.js slug/domain views + honest pending
+ *            states, slug.js/domain.js shape rules, reserved.js.
+ *   language service.js enrollment/content/cards/drills/
+ *            progress, validation.js, srs.js grades, frames.js.
+ *   ai       ai-earning-wiring.js bounds + error map,
+ *            provider.js completion shape, quota.js usage,
+ *            tutor.js modes/quiz validation.
+ *   earning  ai-earning-wiring.js allowlists + redaction,
+ *            routes.ts statuses, listings/coupons/orders/
+ *            ledger/affiliate/reviews bounds and shapes.
+ *   wiring   infra-wiring.js honest defaults (no byte transfer/
+ *            scanner/delivery/DNS/SSL ports) and ai-earning-
+ *            wiring.js (no AI provider/models, budget 0, earning
+ *            payment-confirmed route never mounted).
+ *
+ * Wave 30 Dev2 batch (50 more operations, same rule — every
+ * tenant/wallet/billing/payments/rbac route incl. tenant
+ * kill-switch; rbac gets its first override file):
+ *   tenant   routes.ts + service.ts list/get/settings/members/
+ *            invites/accept/decline/revoke/role/remove/submit/
+ *            activate/suspension/export/quotas, kill-switch.ts
+ *            { flag, enabled, reason } body (VALIDATION_ERROR,
+ *            no REASON_REQUIRED code), errors.ts status map.
+ *            The membership kill-switch check sits inside the
+ *            not-found/self/non-self branches of accept/decline/
+ *            revoke/changeRole/removeMember — documented as
+ *            implemented, not as intended.
+ *   wallet   routes.ts + service.ts statement/limits/transfer/
+ *            escrow create/release/refund/dispute/resolve/
+ *            freeze/unfreeze; freeze/unfreeze and reads are not
+ *            kill-switch gated.
+ *   billing  routes.ts + service.ts prices list/create, webhook
+ *            (raw payload, x-webhook-signature, refund.succeeded
+ *            takes the success-settle path as implemented),
+ *            refunds (gateway failure is a 201 failed record),
+ *            splits record/read (missing split is 409, not 404).
+ *   payments routes.js visiblePayment/list filters, service.js
+ *            providers/summary/list/get/reconcile.
+ *   rbac     routes.js + service.js explain/effective/matrix/
+ *            assignments/custom-roles, catalog.js shapes,
+ *            validation.js bounds; bootstrap/kill-switch host-only.
+ *   wiring   wiring.js tenant invite probe + RBAC mirror and
+ *            rbac adapters (tenantId defaulting, tenant system
+ *            roles via membership, member-only custom grants),
+ *            money-wiring.js honest defaults (no wallet provider,
+ *            no billing gateway, no payments provider).
+ *
  * Honesty rules, same as openapi.js: where the server coerces instead
  * of rejecting (locale, rememberMe, deviceLabel) or answers a
  * malformed credential with the generic AUTH_INVALID (login), the
@@ -166,6 +224,7 @@
 
 import { IDENTITY_OVERRIDES } from "./openapi-overrides/identity.js";
 import { TENANT_OVERRIDES } from "./openapi-overrides/tenant.js";
+import { RBAC_OVERRIDES } from "./openapi-overrides/rbac.js";
 import { WALLET_OVERRIDES } from "./openapi-overrides/wallet.js";
 import { BILLING_OVERRIDES } from "./openapi-overrides/billing.js";
 import { PAYMENTS_OVERRIDES } from "./openapi-overrides/payments.js";
@@ -194,11 +253,22 @@ import { SSO_OVERRIDES } from "./openapi-overrides/sso.js";
 import { ADS_OVERRIDES } from "./openapi-overrides/ads.js";
 import { AUTOMATION_OVERRIDES } from "./openapi-overrides/automation.js";
 import { ANALYTICS_OVERRIDES } from "./openapi-overrides/analytics.js";
+import { FILES_OVERRIDES } from "./openapi-overrides/files.js";
+import { AUDIT_OVERRIDES } from "./openapi-overrides/audit.js";
+import { DOMAINS_OVERRIDES } from "./openapi-overrides/domains.js";
+import { LANGUAGE_OVERRIDES } from "./openapi-overrides/language.js";
+import { AI_OVERRIDES } from "./openapi-overrides/ai.js";
+import { EARNING_OVERRIDES } from "./openapi-overrides/earning.js";
+import { MAIL_OVERRIDES } from "./openapi-overrides/mail.js";
+import { BALANCE_OVERRIDES } from "./openapi-overrides/balance.js";
+import { PLATFORM_OVERRIDES } from "./openapi-overrides/platform.js";
+import { ACADEMIC_OVERRIDES } from "./openapi-overrides/academic.js";
 
 /** Every override module, in merge order (test/audit surface). */
 export const OVERRIDE_MODULES = Object.freeze([
   Object.freeze({ module: "identity", overrides: IDENTITY_OVERRIDES }),
   Object.freeze({ module: "tenant", overrides: TENANT_OVERRIDES }),
+  Object.freeze({ module: "rbac", overrides: RBAC_OVERRIDES }),
   Object.freeze({ module: "wallet", overrides: WALLET_OVERRIDES }),
   Object.freeze({ module: "billing", overrides: BILLING_OVERRIDES }),
   Object.freeze({ module: "payments", overrides: PAYMENTS_OVERRIDES }),
@@ -227,6 +297,19 @@ export const OVERRIDE_MODULES = Object.freeze([
   Object.freeze({ module: "ads", overrides: ADS_OVERRIDES }),
   Object.freeze({ module: "automation", overrides: AUTOMATION_OVERRIDES }),
   Object.freeze({ module: "analytics", overrides: ANALYTICS_OVERRIDES }),
+  Object.freeze({ module: "files", overrides: FILES_OVERRIDES }),
+  Object.freeze({ module: "audit", overrides: AUDIT_OVERRIDES }),
+  Object.freeze({ module: "domains", overrides: DOMAINS_OVERRIDES }),
+  Object.freeze({ module: "language", overrides: LANGUAGE_OVERRIDES }),
+  Object.freeze({ module: "ai", overrides: AI_OVERRIDES }),
+  Object.freeze({ module: "earning", overrides: EARNING_OVERRIDES }),
+  Object.freeze({ module: "notifications", overrides: MAIL_OVERRIDES }),
+  Object.freeze({ module: "balance", overrides: BALANCE_OVERRIDES }),
+  // Steps 141-165: platform/observability/backup operations; the
+  // module label is the override file, routes carry their own tags.
+  Object.freeze({ module: "platform", overrides: PLATFORM_OVERRIDES }),
+  // Steps 211-215: academic class operations.
+  Object.freeze({ module: "academic", overrides: ACADEMIC_OVERRIDES }),
 ]);
 
 /**

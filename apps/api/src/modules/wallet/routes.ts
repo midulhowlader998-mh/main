@@ -56,6 +56,48 @@ function num(body: Record<string, unknown> | undefined, field: string): number {
   return typeof v === "number" ? v : Number.NaN;
 }
 
+/**
+ * Steps 91-95 ledger routes, exported separately on purpose: shared
+ * money-wiring mounts `walletRoutes` fail-closed (every route needs a
+ * dotted gate mapped there), so adding these to `walletRoutes`
+ * before the Coordinator maps their gates would break server
+ * startup. The Coordinator follow-up is to mount this list with
+ * gates tenant.wallet.read / platform.wallet.operate + OpenAPI.
+ * `createWalletRouter` below already dispatches them.
+ */
+export const walletLedgerRoutes: WalletRoute[] = [
+  {
+    // Owner history with kind labels (bn/en), reason, reference and
+    // correction links (steps 91-95). Shared wiring/OpenAPI for this
+    // and the reversal route below is Coordinator follow-up.
+    method: "GET",
+    pattern: "/api/v1/wallet/ledger-history",
+    permission: WALLET_PERMISSIONS.read,
+    handler: async (s, req) => ({
+      status: 200,
+      data: await s.getLedgerHistory(req.actor, req.query?.["walletId"] ?? "", {
+        limit: req.query?.["limit"] ? Number(req.query["limit"]) : undefined,
+        cursor: req.query?.["cursor"],
+      }),
+    }),
+  },
+  {
+    // Ops-only correction: posts an inverse transaction, never edits
+    // or deletes the original. Reason + idempotency key required.
+    method: "POST",
+    pattern: "/api/v1/wallet/ledger/:id/reverse",
+    permission: WALLET_PERMISSIONS.ops,
+    handler: async (s, req, params) => ({
+      status: 201,
+      data: await s.reverseTransaction(req.actor, {
+        transactionId: params["id"] ?? "",
+        reason: str(req.body, "reason"),
+        idempotencyKey: idempotencyKey(req),
+      }),
+    }),
+  },
+];
+
 export const walletRoutes: WalletRoute[] = [
   {
     method: "POST",
@@ -82,7 +124,7 @@ export const walletRoutes: WalletRoute[] = [
     handler: async (s, req) => ({
       status: 200,
       data: await s.getStatement(req.actor, req.query?.["walletId"] ?? "", {
-        limit: req.query?.["limit"] ? Number.parseInt(req.query["limit"], 10) : undefined,
+        limit: req.query?.["limit"] ? Number(req.query["limit"]) : undefined,
         cursor: req.query?.["cursor"],
       }),
     }),
@@ -374,7 +416,7 @@ export function createWalletRouter(
   return async (req) => {
     const requestId = req.actor.requestId;
     try {
-      for (const route of walletRoutes) {
+      for (const route of [...walletLedgerRoutes, ...walletRoutes]) {
         if (route.method !== req.method) continue;
         const params = matchPattern(route.pattern, req.path);
         if (!params) continue;

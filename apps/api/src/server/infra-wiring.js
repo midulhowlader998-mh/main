@@ -76,6 +76,10 @@ import { FilesService } from "../modules/files/index.js";
 import { AuditService } from "../modules/audit/index.js";
 import { DomainsService } from "../modules/domains/index.js";
 import { LanguageService } from "../modules/language/index.js";
+import { createSubdomainWiring } from "./wiring-steps-0041-0045.js";
+import { createAuditLedgerWiring } from "./wiring-steps-0066-0070.js";
+import { createFileUploadWiring } from "./wiring-steps-0081-0085.js";
+import { createFileVerificationWiring } from "./wiring-steps-0086-0090.js";
 
 const STATUS_BY_CODE = {
   VALIDATION: 400, VALIDATION_ERROR: 400, PII_ID: 400,
@@ -160,6 +164,16 @@ function intQuery(value, field) {
 export const INFRA_ROUTE_PERMISSIONS = Object.freeze({
   // files
   "POST /api/v1/files/uploads": "tenant.resource.create",
+  "GET /api/v1/files/uploads": "tenant.resource.read",
+  "GET /api/v1/files/uploads/contexts": "tenant.resource.read",
+  "GET /api/v1/files/uploads/storage-status": "tenant.resource.read",
+  "GET /api/v1/files/uploads/:uploadId": "tenant.resource.read",
+  "POST /api/v1/files/uploads/:uploadId/chunks": "tenant.resource.update",
+  "POST /api/v1/files/uploads/:uploadId/complete": "tenant.resource.update",
+  "POST /api/v1/files/uploads/:uploadId/cancel": "tenant.resource.update",
+  "GET /api/v1/files/:id/verification": "tenant.resource.read",
+  "POST /api/v1/files/:id/verification/revalidate": "tenant.resource.update",
+  "GET /api/v1/files/:id/verification/download-gate": "tenant.resource.read",
   "GET /api/v1/files": "tenant.resource.read",
   "GET /api/v1/files/quota": "tenant.resource.read",
   "PATCH /api/v1/files/quota": "tenant.settings.update",
@@ -181,6 +195,7 @@ export const INFRA_ROUTE_PERMISSIONS = Object.freeze({
   "GET /api/v1/audit/entries/:seq": "tenant.audit.read",
   "GET /api/v1/audit/head": "tenant.audit.read",
   "GET /api/v1/audit/verify": "tenant.audit.read",
+  "GET /api/v1/audit/coverage": "tenant.audit.read",
   "POST /api/v1/audit/export": "tenant.audit.export",
   "POST /api/v1/audit/legal-hold": "tenant.data.delete",
   "POST /api/v1/audit/legal-hold/release": "tenant.data.delete",
@@ -191,6 +206,7 @@ export const INFRA_ROUTE_PERMISSIONS = Object.freeze({
   "GET /api/v1/domains/slug/check": "authenticated",
   "GET /api/v1/domains/slug/suggestions": "authenticated",
   "GET /api/v1/domains/slug": "tenant.profile.read",
+  "GET /api/v1/domains/slug/settings": "tenant.profile.read",
   "POST /api/v1/domains/slug": "tenant.settings.update",
   "PATCH /api/v1/domains/slug": "tenant.settings.update",
   "DELETE /api/v1/domains/slug": "tenant.settings.update",
@@ -252,19 +268,33 @@ for (const [key, permission] of Object.entries(INFRA_ROUTE_PERMISSIONS)) {
 export function registerInfraModules(app, {
   tenant, rbac, now = null, rootDomain = null,
   filesDeps = {}, auditDeps = {}, domainsDeps = {}, languageDeps = {},
+  reservedChecker = null,
+  // Steps 46-50 joint list: a name added through the old domains
+  // reserved route is forwarded into ReservedNamesService so the
+  // similarity rules (not only exact match) guard every entry point.
+  onReservedNameAdded = null,
 } = {}) {
   const msNow = now ? () => now().getTime() : undefined;
   const dateNow = now ? () => now() : undefined;
 
   const {
     service: filesService, signingSecret, confirmUploadReceived,
-    verifyScannerSignature, deliverBytes, deleteBytes, ...filesOpts
+    verifyScannerSignature, deliverBytes, deleteBytes,
+    // Steps 81-90 host ports: object-storage adapter for upload
+    // sessions (absent = honest 503, never in-memory), AV scanner
+    // port for verification (absent = unavailable, fail-closed),
+    // and a byte reader so verification inspects the actual stored
+    // bytes on completion (absent = verification cannot enqueue and
+    // the download gate stays closed).
+    storageAdapter = null, verificationScanner = null,
+    verificationService = null, readStoredBytes = null,
+    ...filesOpts
   } = filesDeps;
   const signingSecretSource = filesService ? "injected-service"
     : signingSecret ? "injected" : "ephemeral-process";
   const files = filesService ?? new FilesService({
     signingSecret: signingSecret ?? randomBytes(32).toString("base64url"),
-    scannerConfigured: Boolean(verifyScannerSignature),
+    scannerConfigured: Boolean(verifyScannerSignature || verificationScanner),
     ...(msNow ? { now: msNow } : {}),
     ...filesOpts,
   });
@@ -288,19 +318,45 @@ export function registerInfraModules(app, {
     ...domainsOpts,
   });
 
+  // Steps 41-45: subdomain layer replaces the old slug handlers.
+  // authorize: read/check any member, mutations owner/admin only.
+  const subdomainWiring = createSubdomainWiring({
+    domains,
+    reservedChecker: async (input) => {
+      // One list, not two: names added through the old domains
+      // reserved route (domains.store.dynamicReserved) block here
+      // too, and the joint 46-50 checker decides everything else.
+      const name = String(input?.name ?? "").toLowerCase();
+      if (domains.store?.dynamicReserved?.has?.(name)) {
+        return { reserved: true, status: "reserved", reason: "reserved" };
+      }
+      if (reservedChecker) return reservedChecker(input);
+      return { reserved: false, status: "allowed", normalized: name };
+    },
+    ...(rootDomain ? { rootDomain } : {}),
+    ...(dateNow ? { now: dateNow } : {}),
+    authorize: async ({ actorAccountId, tenantId, action }) => {
+      if (!actorAccountId || !tenantId) return false;
+      const role = await tenant.membershipRole(tenantId, actorAccountId);
+      if (!role) return false;
+      return action === "read" || action === "check"
+        ? true : role === "owner" || role === "admin";
+    },
+  });
+
   const { service: languageService, ...languageOpts } = languageDeps;
   const language = languageService ?? new LanguageService({
     ...(dateNow ? { clock: dateNow } : {}), ...languageOpts,
   });
 
   // ---- shared helpers -------------------------------------------------
-  const route = (method, path, status, fn) => {
+  const route = (method, path, status, fn, extra = {}) => {
     const permission = INFRA_ROUTE_PERMISSIONS[`${method} ${path}`];
     if (!permission) {
       throw new TypeError(`infra-wiring: no gate declared for ${method} ${path}`);
     }
     return {
-      method, path, permission,
+      method, path, permission, ...extra,
       handler: async (ctx) => {
         try {
           let tenantRole = null;
@@ -355,15 +411,148 @@ export function registerInfraModules(app, {
   const fileActor = (ctx) => ({
     tenantId: ctx.tenantId, actorId: ctx.accountId, isAdmin: isTenantAdmin(ctx),
   });
-  mount("files", [
-    route("POST", "/api/v1/files/uploads", 201, async (ctx) => {
-      const { storageKey: _key, ...rest } = await files.initiateUpload({
-        tenantId: ctx.tenantId, ownerId: ctx.accountId,
-        ...pick(ctx.body, ["filename", "contentType", "sizeBytes",
-          "sha256", "visibility", "idempotencyKey"]),
+  // Steps 81-85: context-bound upload sessions replace the legacy
+  // metadata-only initiate (same POST path/gate). No storage adapter
+  // = start answers honest 503 STORAGE_NOT_CONFIGURED, no record.
+  const uploadWiring = createFileUploadWiring({
+    files, tenant, rbac, storageAdapter,
+    ...(msNow ? { now: msNow } : {}),
+  });
+  // Steps 86-90: ONE verification instance shared by routes, enqueue
+  // on completion and the download gate. No scanner = unavailable
+  // (fail-closed), never a fake clean.
+  const verificationWiring = createFileVerificationWiring({
+    ...(verificationService ? { service: verificationService } : {}),
+    scanner: verificationScanner,
+    membershipRole: (tenantId, accountId) =>
+      tenant.membershipRole(tenantId, accountId),
+    isAdmin: (ctx) => isTenantAdmin(ctx),
+    ...(msNow ? { now: msNow } : {}),
+  });
+  const verificationScannerName =
+    typeof verificationScanner?.name === "string" && verificationScanner.name
+      ? verificationScanner.name : "verification-scanner";
+  // After a verification verdict, mirror it into the files record so
+  // downloadable/usable tell the same truth as the gate: cleared ->
+  // clean (the verdict was host-verified inside the verification
+  // service), infected -> quarantined. Other blocks stay pending;
+  // the gate blocks them regardless. A mirror failure (e.g. an
+  // earlier infected verdict is terminal) is reported, not hidden.
+  const syncVerificationToFiles = async (tenantId, fileId, view) => {
+    if (!view) return null;
+    const result = view.status === "cleared" ? "clean"
+      : view.status === "blocked" && view.reason === "infected"
+        ? "infected" : null;
+    if (!result) return null;
+    try {
+      await files.recordScanResult({
+        tenantId, fileId, scanner: verificationScannerName,
+        result, signatureVerified: true,
       });
-      return { ...rest, byteTransferConfigured: Boolean(confirmUploadReceived) };
-    }),
+      return result;
+    } catch (err) {
+      return `failed:${err?.code ?? "ERROR"}`;
+    }
+  };
+  // Enqueue the ACTUAL stored bytes for verification and settle one
+  // processing pass. Bytes come from the host reader port or an
+  // adapter read(); without either, verification honestly cannot
+  // run and the gate stays closed (no record = not cleared).
+  const enqueueVerification = async ({ tenantId, file, bytes = null }) => {
+    let actual = bytes instanceof Uint8Array ? bytes : null;
+    if (!actual && typeof readStoredBytes === "function") {
+      actual = await readStoredBytes({
+        tenantId, fileId: file.id, ownerId: file.ownerId,
+      });
+    }
+    if (!(actual instanceof Uint8Array) &&
+        storageAdapter && typeof storageAdapter.read === "function") {
+      actual = await storageAdapter.read(
+        `${tenantId}/${file.id}.${file.extension}`);
+    }
+    if (!(actual instanceof Uint8Array)) {
+      return {
+        status: "unavailable", reason: "bytes_not_supplied_by_host",
+        canDownload: false,
+        message: "Verification could not run: the host supplied no stored bytes; the file stays blocked.",
+      };
+    }
+    const enqueued = verificationWiring.enqueueUpload({
+      tenantId, ownerId: file.ownerId, fileId: file.id,
+      filename: file.filename, declaredExtension: file.extension,
+      visibility: file.visibility, bytes: actual,
+    });
+    await verificationWiring.processPending();
+    const view = verificationWiring.service.getStatus({
+      tenantId, actorId: file.ownerId, fileId: file.id, isAdmin: true,
+    });
+    const synced = await syncVerificationToFiles(tenantId, file.id, view);
+    return { ...view, ...(synced ? { filesScanSync: synced } : {}),
+      deduplicated: enqueued.deduplicated === true };
+  };
+  // Download gate (steps 86-90): compulsory before issuing or
+  // redeeming a signed link, re-checked with the stored record's own
+  // hash. No verification record / no hash / not cleared = 403,
+  // fail-closed; a legacy scanner-callback "clean" alone no longer
+  // authorizes bytes.
+  const assertVerificationGate = ({ tenantId, actorId, isAdmin, file }) => {
+    if (!verificationWiring.service.records?.has?.(file.id)) {
+      throw new HttpError(403, "FILE_NOT_VERIFIED",
+        "file has no verification record; download is blocked until verification clears it",
+        BN_BY_STATUS[403],
+        { status: "unavailable", reason: "verification_not_enqueued" });
+    }
+    return verificationWiring.assertDownloadAllowed({
+      tenantId, actorId, fileId: file.id, isAdmin,
+      currentSha256: file.sha256 ?? null,
+    });
+  };
+  mount("files", [
+    // Upload sessions first: GET /files/uploads must not be shadowed
+    // by GET /files/:id. Completion also enqueues verification with
+    // the actual stored bytes and settles one processing pass.
+    ...uploadWiring.routes.map((r) => route(r.method, r.path, 200,
+      async (ctx) => {
+        const result = await r.handler(ctx);
+        if (r.method === "POST" &&
+            r.path === "/api/v1/files/uploads/:uploadId/complete" &&
+            result?.body?.upload?.fileId) {
+          const file = files.getFile({
+            tenantId: ctx.tenantId, actorId: ctx.accountId,
+            fileId: result.body.upload.fileId, isAdmin: isTenantAdmin(ctx),
+          }).file;
+          const verification = await enqueueVerification(
+            { tenantId: ctx.tenantId, file });
+          return { status: result.status,
+            body: { ...result.body, verification } };
+        }
+        return result;
+      },
+      r.bodyLimitBytes ? { bodyLimitBytes: r.bodyLimitBytes } : {})),
+    // Verification status/revalidate/download-gate. Revalidate also
+    // settles processing and mirrors the verdict into files.
+    ...verificationWiring.routes.map((r) => route(r.method, r.path, 200,
+      async (ctx) => {
+        const result = await r.handler(ctx);
+        if (r.method === "POST" &&
+            r.path === "/api/v1/files/:id/verification/revalidate") {
+          await verificationWiring.processPending();
+          const file = files.getFile({
+            ...fileActor(ctx), fileId: ctx.params.id }).file;
+          const view = verificationWiring.service.getStatus({
+            tenantId: ctx.tenantId, actorId: ctx.accountId,
+            fileId: ctx.params.id, isAdmin: isTenantAdmin(ctx),
+          });
+          const synced = await syncVerificationToFiles(
+            ctx.tenantId, ctx.params.id, view);
+          return { status: 200, body: {
+            verification: view,
+            ...(synced ? { filesScanSync: synced } : {}),
+            fileStatus: file.status, scanStatus: file.scanStatus,
+          } };
+        }
+        return result;
+      })),
     route("GET", "/api/v1/files/quota", 200,
       (ctx) => files.quotaUsage(ctx.tenantId)),
     route("PATCH", "/api/v1/files/quota", 200, async (ctx) => ({
@@ -377,6 +566,11 @@ export function registerInfraModules(app, {
       scannerCallbackConfigured: Boolean(verifyScannerSignature),
       byteTransferConfigured: Boolean(confirmUploadReceived),
       byteDeliveryConfigured: Boolean(deliverBytes),
+      uploadStorage: uploadWiring.storageStatus(),
+      verificationScannerConfigured: verificationWiring.scannerConfigured,
+      verificationByteReaderConfigured:
+        typeof readStoredBytes === "function" ||
+        typeof storageAdapter?.read === "function",
     })),
     route("GET", "/api/v1/files/audit", 200,
       () => ({ audit: files.auditLog() })),
@@ -390,6 +584,16 @@ export function registerInfraModules(app, {
         throw notConfigured("BYTE_DELIVERY_NOT_CONFIGURED",
           "no byte-delivery host port is configured; the link was not redeemed");
       }
+      // Steps 86-90 gate BEFORE consuming: peek the verified token
+      // (signature/expiry/revocation checked, nothing consumed),
+      // resolve the file record server-side, and require cleared
+      // verification for its current hash.
+      const peeked = files.peekSignedLink(ctx.body.token,
+        { purpose: ctx.body.purpose ?? null }).file;
+      assertVerificationGate({
+        tenantId: peeked.tenantId, actorId: peeked.ownerId,
+        isAdmin: true, file: peeked,
+      });
       const { storageKey, ...rest } = await files.redeemSignedLink(
         ctx.body.token, { purpose: ctx.body.purpose ?? null });
       const delivery = await deliverBytes({ storageKey, ...rest });
@@ -428,6 +632,25 @@ export function registerInfraModules(app, {
     route("GET", "/api/v1/files/:id", 200, (ctx) =>
       files.getFile({ ...fileActor(ctx), fileId: ctx.params.id })),
     route("POST", "/api/v1/files/:id/complete", 200, async (ctx) => {
+      // Retry of a completion that already landed (e.g. via the
+      // upload-session route) answers the same idempotent success
+      // in every configuration — scanner or not, transfer port or
+      // not — instead of 503 UPLOAD_TRANSFER_NOT_CONFIGURED.
+      const replay = files.completedUploadReplay({
+        ...fileActor(ctx), fileId: ctx.params.id });
+      if (replay) {
+        let verification;
+        try {
+          verification = verificationWiring.service.getStatus({
+            tenantId: ctx.tenantId, actorId: ctx.accountId,
+            fileId: ctx.params.id, isAdmin: isTenantAdmin(ctx),
+          });
+        } catch {
+          verification = { status: "unavailable",
+            reason: "verification_not_enqueued", canDownload: false };
+        }
+        return { ...replay, verification };
+      }
       if (typeof confirmUploadReceived !== "function") {
         throw notConfigured("UPLOAD_TRANSFER_NOT_CONFIGURED",
           "no upload-transfer host port is configured; bytes were not received here and completion is not recorded");
@@ -442,16 +665,35 @@ export function registerInfraModules(app, {
       }
       const headerBytes = Array.isArray(observed.headerBytes)
         ? Uint8Array.from(observed.headerBytes) : observed.headerBytes;
-      return files.completeUpload({
+      const completed = await files.completeUpload({
         ...fileActor(ctx), fileId: ctx.params.id,
         actualSizeBytes: observed.actualSizeBytes,
         actualSha256: observed.actualSha256 ?? null,
         headerBytes: headerBytes ?? null,
       });
+      // Steps 86-90: verification inspects the actual bytes (host
+      // may return them as observed.bytes, or via readStoredBytes);
+      // without bytes it stays unavailable and the gate stays shut.
+      const verification = await enqueueVerification({
+        tenantId: ctx.tenantId, file: completed.file,
+        bytes: observed.bytes instanceof Uint8Array
+          ? observed.bytes
+          : Array.isArray(observed.bytes)
+            ? Uint8Array.from(observed.bytes) : null,
+      });
+      return { ...completed, verification };
     }),
     route("POST", "/api/v1/files/:id/abort", 200, (ctx) =>
       files.abortUpload({ ...fileActor(ctx), fileId: ctx.params.id })),
     route("POST", "/api/v1/files/:id/links", 201, async (ctx) => {
+      // Gate first (steps 86-90): no cleared verification, no link —
+      // even if a scanner callback already marked the file clean.
+      const file = files.getFile({
+        ...fileActor(ctx), fileId: ctx.params.id }).file;
+      assertVerificationGate({
+        tenantId: ctx.tenantId, actorId: ctx.accountId,
+        isAdmin: isTenantAdmin(ctx), file,
+      });
       const { url: _url, ...link } = await files.issueSignedLink({
         ...fileActor(ctx), fileId: ctx.params.id,
         ...pick(ctx.body, ["purpose", "ttlSeconds", "maxDownloads"]),
@@ -478,84 +720,18 @@ export function registerInfraModules(app, {
   ]);
 
   // ============================ audit =================================
-  const AUDIT_FILTERS = ["actorId", "actorType", "action", "actionPrefix",
-    "resourceType", "resourceId", "outcome", "from", "to"];
-  mount("audit", [
-    route("GET", "/api/v1/audit/entries", 200, (ctx) =>
-      audit.query(ctx.tenantId, {
-        ...pick(ctx.query, AUDIT_FILTERS),
-        limit: intQuery(ctx.query.limit, "limit") ?? 100,
-        cursor: ctx.query.cursor ?? null,
-        order: ctx.query.order ?? "asc",
-      })),
-    route("GET", "/api/v1/audit/entries/:seq", 200, (ctx) => {
-      const seq = intQuery(ctx.params.seq, "seq");
-      const entry = audit.get(ctx.tenantId, seq);
-      if (!entry) {
-        throw new HttpError(404, "NOT_FOUND", "audit entry not found",
-          BN_BY_STATUS[404]);
-      }
-      return { entry };
-    }),
-    route("GET", "/api/v1/audit/head", 200,
-      (ctx) => audit.head(ctx.tenantId)),
-    route("GET", "/api/v1/audit/verify", 200, (ctx) =>
-      audit.verify(ctx.tenantId, {
-        expectedHeadHash: ctx.query.expectedHeadHash ?? null,
-        expectedCount: intQuery(ctx.query.expectedCount, "expectedCount") ?? null,
-      })),
-    route("POST", "/api/v1/audit/export", 200, (ctx) =>
-      audit.export(ctx.tenantId, {
-        ...pick(ctx.body, [...AUDIT_FILTERS, "format", "limit"]),
-      })),
-    route("POST", "/api/v1/audit/legal-hold", 200, (ctx) =>
-      audit.setLegalHold(ctx.tenantId,
-        { by: ctx.accountId, reason: ctx.body.reason })),
-    route("POST", "/api/v1/audit/legal-hold/release", 200, (ctx) =>
-      audit.releaseLegalHold(ctx.tenantId,
-        { by: ctx.accountId, reason: ctx.body.reason })),
-    route("POST", "/api/v1/audit/retention", 200, (ctx) =>
-      audit.applyRetention(ctx.tenantId, {
-        by: ctx.accountId, reason: ctx.body.reason,
-        ...pick(ctx.body, ["retentionDays", "dryRun"]),
-      })),
-    ...killSwitchRoutes("/api/v1/audit", audit),
-  ]);
+  // Steps 66-70: the audit-owned route table replaces the old block —
+  // viewer/actorRole now reach the service on every call (defense in
+  // depth), GET /audit/coverage is new, entries default order is
+  // "desc" (?order=asc still works), and there is still deliberately
+  // NO append route. Membership re-check is preserved inside the
+  // wiring for tenant.* routes.
+  const auditWiring = createAuditLedgerWiring({ audit, rbac, tenant });
+  mount("audit", auditWiring.routes);
 
   // =========================== domains ================================
   mount("domains", [
-    route("GET", "/api/v1/domains/slug/check", 200, (ctx) =>
-      domains.checkSlug(ctx.query.slug, { tenantId: ctx.tenantId ?? null })),
-    route("GET", "/api/v1/domains/slug/suggestions", 200, (ctx) => ({
-      suggestions: domains.suggestSlugs(ctx.query.base, {
-        tenantId: ctx.tenantId ?? null,
-        limit: intQuery(ctx.query.limit, "limit") ?? 5,
-      }),
-    })),
-    route("GET", "/api/v1/domains/slug", 200, (ctx) => ({
-      slug: domains.getTenantSlug(ctx.tenantId),
-    })),
-    route("POST", "/api/v1/domains/slug", 201, (ctx) =>
-      domains.claimSlug({
-        tenantId: ctx.tenantId, slug: ctx.body.slug, actorId: ctx.accountId,
-      })),
-    route("PATCH", "/api/v1/domains/slug", 200, (ctx) =>
-      domains.renameSlug({
-        tenantId: ctx.tenantId, newSlug: ctx.body.newSlug,
-        actorId: ctx.accountId,
-      })),
-    route("DELETE", "/api/v1/domains/slug", 200, (ctx) => {
-      const slug = ctx.body.slug ??
-        domains.getTenantSlug(ctx.tenantId)?.slug;
-      if (!slug) {
-        throw new HttpError(404, "SLUG_NOT_YOURS",
-          "tenant has no active slug to release", BN_BY_STATUS[404]);
-      }
-      return domains.releaseSlug({
-        tenantId: ctx.tenantId, slug, actorId: ctx.accountId,
-        reason: ctx.body.reason ?? null,
-      });
-    }),
+    ...subdomainWiring.routes,
     route("POST", "/api/v1/domains/slug/ban", 200, (ctx) =>
       domains.banSlug({
         slug: ctx.body.slug, by: ctx.accountId, reason: ctx.body.reason,
@@ -608,10 +784,23 @@ export function registerInfraModules(app, {
       })),
     route("GET", "/api/v1/domains/reserved", 200,
       () => domains.listReserved()),
-    route("POST", "/api/v1/domains/reserved", 201, (ctx) =>
-      domains.addReservedName({
+    route("POST", "/api/v1/domains/reserved", 201, async (ctx) => {
+      const added = domains.addReservedName({
         name: ctx.body.name, by: ctx.accountId, reason: ctx.body.reason,
-      })),
+      });
+      // Forward into the joint reserved-names list (similarity
+      // rules everywhere). If this throws, the name still blocks
+      // exact-match on every gate via dynamicReserved and the
+      // error surfaces — retrying the same add re-runs the forward
+      // (both stores are duplicate-safe), never a silent half-state
+      // reported as success.
+      if (onReservedNameAdded) {
+        await onReservedNameAdded({
+          name: added.name, by: ctx.accountId, reason: ctx.body.reason,
+        });
+      }
+      return added;
+    }),
     route("GET", "/api/v1/domains/resolve", 200, (ctx) =>
       domains.resolveHost(ctx.query.host)),
     route("GET", "/api/v1/domains/audit", 200,
@@ -748,5 +937,9 @@ export function registerInfraModules(app, {
     ...killSwitchRoutes("/api/v1/language", language),
   ]);
 
-  return { files, audit, domains, language };
+  return { files, audit, domains, language, subdomain: subdomainWiring.service,
+    resolveHost: subdomainWiring.resolveHost,
+    fileUploads: uploadWiring.service,
+    fileVerification: verificationWiring.service,
+    verificationWiring, uploadWiring };
 }

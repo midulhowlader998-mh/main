@@ -291,7 +291,7 @@ export function registerGrowthModules(app, {
   const reauthenticated = async (ctx) => {
     if (!identity || !ctx.accountId || !ctx.sessionId) return false;
     try {
-      const sessions = await identity.listSessions(ctx.accountId);
+      const sessions = await identity.listSessions(ctx.accountId, { currentSessionId: ctx.sessionId, includeEnded: false });
       const mine = sessions.find((s) => s.id === ctx.sessionId);
       return Boolean(mine) &&
         msNow() - Date.parse(mine.createdAt) <= reauthWindowMs;

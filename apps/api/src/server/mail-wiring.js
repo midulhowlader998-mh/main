@@ -118,6 +118,21 @@ function identityMail(kind, { token = null, appBaseUrl = null } = {}) {
         `Token: ${token}\nThe token is valid for 1 hour and can be used once. If you did not request this, ignore this message — your password will not change.`,
     };
   }
+  if (kind === "password_changed") {
+    // Steps 21-25: after a completed recovery reset the mailbox
+    // owner is told the password changed. No token, no link: the
+    // notice itself must not become a credential.
+    return {
+      subject: "পাসওয়ার্ড বদলানো হয়েছে / Your password was changed",
+      bodyText:
+        "আপনার অ্যাকাউন্টের পাসওয়ার্ড পুনরুদ্ধার লিংক দিয়ে বদলানো হয়েছে এবং " +
+        "সব পুরোনো সেশন বন্ধ করা হয়েছে। আপনি না করে থাকলে এখনই আবার " +
+        "পাসওয়ার্ড পুনরুদ্ধার করুন এবং সহায়তায় যোগাযোগ করুন।\n\n" +
+        "Your account password was changed through a recovery link and " +
+        "every old session was signed out. If that was not you, request " +
+        "password recovery again right away and contact support.",
+    };
+  }
   // existing_account: reaches the mailbox owner only, never the
   // requester (identity design 2.5); carries no token.
   return {
@@ -187,6 +202,7 @@ export function createServerMail(mailOption) {
 
   let emailProvider = null;
   let identityMailer = null;
+  let sendPasswordChangedNotice = null;
   if (mail.configured) {
     const inner = mail.emailProvider;
     emailProvider = Object.freeze({
@@ -224,6 +240,11 @@ export function createServerMail(mailOption) {
       sendRecoveryEmail: (email, token) => sendIdentity("recovery", email, token),
       sendExistingAccountEmail: (email) => sendIdentity("existing_account", email, null),
     });
+    // Steps 21-25 recovery notice: same provider, same proof ledger.
+    // A send resolves only on provider acceptance (message id), so
+    // the recovery layer's notice:"accepted" is never a fake claim.
+    sendPasswordChangedNotice = (email) =>
+      sendIdentity("password_changed", email, null);
   }
 
   const describe = () => ({
@@ -319,6 +340,9 @@ export function createServerMail(mailOption) {
     provider: mail.provider,
     appBaseUrl,
     identityMailer,
+    // Null when no provider is configured: the recovery layer then
+    // honestly reports notice:"not_configured", never "sent".
+    sendPasswordChangedNotice,
     providers: emailProvider ? Object.freeze({ email: emailProvider }) : Object.freeze({}),
     describe,
     readiness,

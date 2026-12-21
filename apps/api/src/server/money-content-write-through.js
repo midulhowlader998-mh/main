@@ -78,7 +78,21 @@ export function attachPaymentsWriteThrough(service, pg) {
       },
       {
         name: "settlements", kind: "map",
-        added: (settlement) => pg.insertSettlement(settlement),
+        // Wave 29: the settlement record carries no tenant; derive
+        // it from its payment (never invent one) so the store can
+        // run a tenant settlement through withTenant and a
+        // platform settlement on the plain connection.
+        added: (settlement, ctx) => {
+          const payment = ctx.service.payments.get(settlement.paymentId);
+          if (!payment) {
+            throw new Error(
+              `settlement ${settlement.id}: payment ` +
+              `${settlement.paymentId} not in service state; ` +
+              "refusing to invent its tenant");
+          }
+          return pg.insertSettlement(settlement,
+            { tenantId: payment.tenantId ?? null });
+        },
         // changed/deleted: settlements are immutable; engine errors.
       },
       {
@@ -112,6 +126,10 @@ export function attachFeesWriteThrough(service, pg) {
       "issueInvoice", "generateInvoices", "voidInvoice", "applyWaiver",
       "assessLateFee", "recordCollection", "verifyGatewayCollection",
       "verifyCollection", "rejectCollection", "reverseCollection",
+      // Steps 251-255 discounts: routed only with this list +
+      // the discounts collection below (restart cannot lose one).
+      "requestDiscount", "approveDiscount", "rejectDiscount",
+      "cancelDiscount", "reverseDiscount",
       "setKillSwitch",
     ],
     collections: [
@@ -121,6 +139,8 @@ export function attachFeesWriteThrough(service, pg) {
         added: (r) => pg.upsertInvoice(r), changed: (r) => pg.upsertInvoice(r) },
       { name: "collections", kind: "map",
         added: (r) => pg.upsertCollection(r), changed: (r) => pg.upsertCollection(r) },
+      { name: "discounts", kind: "map",
+        added: (r) => pg.upsertDiscount(r), changed: (r) => pg.upsertDiscount(r) },
       {
         // Idempotency claims persist after the entity rows, so a
         // crash never leaves a claim pointing at a missing entity.

@@ -67,6 +67,10 @@ export function registerEducationModules(app, {
   tenant, rbac, now = null,
   institutionDeps = {}, examDeps = {}, attendanceDeps = {},
   feesDeps = {}, admissionDeps = {},
+  // Steps 251-255: guardian -> child account ids from real class
+  // membership (wiring.js), never from the request. Fees routes
+  // read ctx.childAccountIds as the host claim.
+  childAccountIdsFor = null,
 } = {}) {
   const isoNow = now ? { now: () => now().toISOString() } : {};
   const build = (deps, Service) => {
@@ -105,9 +109,13 @@ export function registerEducationModules(app, {
             ? rbac.effectivePermissions(ctx.accountId,
               { scope: "tenant", tenantId: ctx.tenantId })
             : [];
+          const childAccountIds = typeof childAccountIdsFor === "function" &&
+              ctx.tenantId && ctx.accountId
+            ? childAccountIdsFor(ctx.tenantId, ctx.accountId) : [];
           // Host-bound identity inputs overwrite ctx wholesale:
           // nothing the client sent can set role or permissions.
-          return route.handler({ ...ctx, tenantRole, permissions });
+          return route.handler({ ...ctx, tenantRole, permissions,
+            childAccountIds });
         },
       };
     });

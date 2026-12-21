@@ -2,7 +2,29 @@
  * HTTP-layer errors and the response envelope (architecture 04:
  * every response carries a request id; errors carry a machine code
  * plus a human message in Bangla and English).
+ *
+ * Steps 161-165: the error catalog (modules/platform/errors) is the
+ * source of truth for title/message/guidance/retryable. errorBody()
+ * enriches every catalog-known code with those fields (bn+en, safe
+ * numeric params only) plus field errors and retryAfterSeconds where
+ * they apply — a superset of the previous shape. Codes outside the
+ * catalog keep their own code/message/status exactly: collapsing a
+ * module-specific code to UNKNOWN_ERROR would break the API
+ * contract, so coverage grows by host registration, not rewriting.
  */
+import { errorService } from "../modules/platform/errors/service.js";
+
+// The wired app binds its catalog service here (steps 161-165) so
+// host-registered codes enrich the envelope too; bare createApp
+// keeps the core catalog. One wired app per process is the norm.
+let activeCatalog = errorService;
+export function setActiveErrorCatalog(service) {
+  if (typeof service?.lookup !== "function" ||
+      typeof service?.fieldErrors !== "function") {
+    throw new TypeError("error catalog service needs lookup() and fieldErrors()");
+  }
+  activeCatalog = service;
+}
 export class HttpError extends Error {
   constructor(status, code, messageEn, messageBn, details = undefined) {
     super(messageEn);
@@ -69,17 +91,54 @@ export function okBody(data, requestId) {
   return { data, requestId };
 }
 
-/** Error envelope: { error: { code, message: { en, bn }, details? }, requestId } */
+/**
+ * Error envelope: { error: { code, message: { en, bn }, details? },
+ * requestId }, enriched for catalog-known codes (steps 161-165) with
+ * title/guidance/retryable (bn+en) and, where they apply, fields and
+ * retryAfterSeconds. No success flag ever appears on an error.
+ */
 export function errorBody(err, requestId) {
-  const body = {
-    error: {
-      code: err.code ?? "INTERNAL",
-      message: { en: err.message ?? "internal server error", bn: err.messageBn ?? "সার্ভারে অভ্যন্তরীণ ত্রুটি ঘটেছে" },
-    },
-    requestId,
-  };
-  if (err.details !== undefined) body.error.details = err.details;
-  return body;
+  const code = err.code ?? "INTERNAL";
+  const details = err.details && typeof err.details === "object"
+    ? err.details : {};
+  const retryAfterSeconds = Number.isFinite(err.retryAfterSeconds)
+    ? err.retryAfterSeconds
+    : Number.isFinite(details.retryAfterSeconds)
+      ? details.retryAfterSeconds
+      : Number.isFinite(details.retryAfterSec)
+        ? details.retryAfterSec : null;
+  // Only allowlisted numeric params interpolate into catalog text;
+  // user-supplied strings are never echoed into a message.
+  const params = { ...(err.params && typeof err.params === "object"
+    ? err.params : {}) };
+  for (const k of ["min", "max", "limit"])
+    if (params[k] === undefined && Number.isFinite(details[k]))
+      params[k] = details[k];
+  if (params.seconds === undefined && retryAfterSeconds !== null)
+    params.seconds = retryAfterSeconds;
+  const resolved = activeCatalog.lookup(code, params);
+  const error = resolved.known
+    ? {
+        code,
+        title: resolved.title,
+        message: resolved.message,
+        guidance: resolved.guidance,
+        retryable: resolved.retryable,
+        ...(resolved.localeFallback ? { localeFallback: true } : {}),
+      }
+    : {
+        code,
+        message: { en: err.message ?? "internal server error", bn: err.messageBn ?? "সার্ভারে অভ্যন্তরীণ ত্রুটি ঘটেছে" },
+      };
+  const fields = Array.isArray(err.fields)
+    ? activeCatalog.fieldErrors(err.fields) : [];
+  if (fields.length) error.fields = fields;
+  if (resolved.known && resolved.retryable &&
+      retryAfterSeconds !== null && retryAfterSeconds > 0)
+    error.retryAfterSeconds =
+      Math.min(86400, Math.ceil(retryAfterSeconds));
+  if (err.details !== undefined) error.details = err.details;
+  return { error, requestId };
 }
 
 /**
@@ -142,12 +201,23 @@ function safeMessage(raw, fallback) {
 }
 
 export function toHttpError(err) {
+  // Field errors / interpolation params / retry hint survive
+  // normalization (steps 161-165): errorBody scrubs and allowlists
+  // them again before anything reaches the client.
+  const carry = (httpErr) => {
+    if (Array.isArray(err?.fields)) httpErr.fields = err.fields;
+    if (err?.params && typeof err.params === "object")
+      httpErr.params = err.params;
+    if (Number.isFinite(err?.retryAfterSeconds))
+      httpErr.retryAfterSeconds = err.retryAfterSeconds;
+    return httpErr;
+  };
   if (err instanceof HttpError) {
     // Even our own HttpError details pass the scrubber: a handler may
     // have attached module detail verbatim.
     const details = scrubDetails(err.details);
-    return details === err.details ? err
-      : new HttpError(err.status, err.code, err.message, err.messageBn, details);
+    return carry(details === err.details ? err
+      : new HttpError(err.status, err.code, err.message, err.messageBn, details));
   }
   if (
     err && typeof err === "object" &&
@@ -155,14 +225,14 @@ export function toHttpError(err) {
     typeof err.code === "string" && CODE_RE.test(err.code)
   ) {
     if (err.status >= 500 && err.status !== 501 && err.status !== 503) {
-      return httpError.internal();
+      return carry(httpError.internal());
     }
     const fallbackEn = err.status >= 500
       ? "this service is not configured or is temporarily unavailable"
       : "request could not be completed";
     const messageEn = err.status >= 500 ? fallbackEn : safeMessage(err.message, fallbackEn);
     const messageBn = safeMessage(err.messageBn, "অনুরোধটি সম্পন্ন করা যায়নি");
-    return new HttpError(err.status, err.code, messageEn, messageBn, scrubDetails(err.details));
+    return carry(new HttpError(err.status, err.code, messageEn, messageBn, scrubDetails(err.details)));
   }
-  return httpError.internal();
+  return carry(httpError.internal());
 }

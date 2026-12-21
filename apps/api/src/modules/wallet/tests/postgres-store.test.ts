@@ -64,11 +64,13 @@ const tx = {
       account: "wallet:wal_1:available", direction: "credit" as const,
       amountMinor: 5000, currency: "BDT", createdAt: NOW },
   ],
-  externalRef: "ext_1", metadata: { topupId: "top_1" }, createdAt: NOW,
+  externalRef: "ext_1", reason: "topup.confirmed", reversesTransactionId: null,
+  metadata: { topupId: "top_1" }, createdAt: NOW,
 };
 const txRow = {
   id: "wtx_1", tenant_id: "ten_1", kind: "topup", idempotency_key: "key-topup-1",
   payload_hash: "hash1", external_ref: "ext_1", metadata: { topupId: "top_1" },
+  reason: "topup.confirmed", reverses_transaction_id: null,
   created_at: NOW, idempotency_principal: "resource:topup:top_1",
   idempotency_operation: "topup.confirm",
 };
@@ -146,8 +148,10 @@ test("ledger append is one tenant transaction: tx row + every entry", async () =
   assert.equal(calls[0].sql, "BEGIN");
   assert.equal(calls.at(-1)?.sql, "COMMIT");
   const insert = calls.find((c) => c.sql.includes("wallet_ledger_transactions"));
-  assert.equal(insert?.params[8], "resource:topup:top_1");
-  assert.equal(insert?.params[9], "topup.confirm");
+  assert.equal(insert?.params[7], "topup.confirmed"); // reason (0005)
+  assert.equal(insert?.params[8], null); // reverses_transaction_id
+  assert.equal(insert?.params[10], "resource:topup:top_1");
+  assert.equal(insert?.params[11], "topup.confirm");
   // Append-only: no UPDATE/DELETE against the ledger, ever.
   assert.ok(!calls.some((c) => /UPDATE wallet_ledger|DELETE FROM wallet_ledger/.test(c.sql)));
 });

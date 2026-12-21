@@ -31,7 +31,9 @@ export type WalletErrorCode =
   | "VALIDATION_FAILED"
   | "STEP_UP_REQUIRED"
   | "DESTINATION_NOT_VERIFIED"
-  | "LEDGER_UNBALANCED";
+  | "LEDGER_UNBALANCED"
+  | "LEDGER_TX_NOT_FOUND"
+  | "LEDGER_REVERSAL_NOT_ALLOWED";
 
 const MESSAGES: Record<WalletErrorCode, { bn: string; en: string; status: number }> = {
   WALLET_NOT_ACTIVE: {
@@ -129,6 +131,16 @@ const MESSAGES: Record<WalletErrorCode, { bn: string; en: string; status: number
     bn: "খাতার প্রবেশ মিলছে না; লেনদেন লেখা হয়নি।",
     en: "Ledger entries do not balance; nothing was written.",
     status: 500,
+  },
+  LEDGER_TX_NOT_FOUND: {
+    bn: "খতিয়ানের লেনদেন পাওয়া যায়নি।",
+    en: "Ledger transaction not found.",
+    status: 404,
+  },
+  LEDGER_REVERSAL_NOT_ALLOWED: {
+    bn: "এই লেনদেনের সংশোধনী নথি করা যাবে না।",
+    en: "This transaction cannot be reversed.",
+    status: 409,
   },
 };
 

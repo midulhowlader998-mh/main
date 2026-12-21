@@ -8,9 +8,16 @@
  *
  * Wave 9 security pipeline, in order, for every request:
  *  1. rate limit   per-IP global + strict credential bucket, then a
- *                  per-account bucket once the session is verified (429)
+ *                  per-account bucket once the session is verified (429);
+ *                  steps 141-145 add the category layer (login subject/
+ *                  IP, search/upload/payment/general user/tenant/IP)
+ *                  after auth/permission/CSRF, replacing the old IP
+ *                  buckets on the login paths it covers so no dimension
+ *                  is counted under two rule sets (wiring-steps-0141)
  *  2. routing      404 / 405
- *  3. auth         non-public routes need a verified session (401/501)
+ *  3. auth         non-public routes need a verified session (401/501);
+ *                  dead-cookie logout with intent proof answers 200
+ *                  alreadySignedOut and clears the stale cookies (2.6)
  *  4. permission   dotted codes need an RBAC grant (403, deny-by-default)
  *  5. CSRF         cookie-authenticated writes need x-csrf-token, and
  *                  cross-origin writes need an allowlisted Origin (403)
@@ -38,8 +45,8 @@ import { buildOpenApiDocument } from "./openapi.js";
 import { HttpError, errorBody, httpError, okBody, toHttpError } from "./errors.js";
 import { enforcePermission, isPublicPermission, SIGNATURE_VERIFIED_PERMISSION } from "./permissions.js";
 import {
-  CSRF_HEADER, clearedSessionCookies, csrfCookie, sessionCookies, trustedDeviceCookie,
-  trustedDeviceTokenFromHeaders, verifyCsrfToken,
+  CSRF_HEADER, clearedSessionCookies, clearedTrustedDeviceCookie, csrfCookie,
+  sessionCookies, trustedDeviceCookie, trustedDeviceTokenFromHeaders, verifyCsrfToken,
 } from "./session.js";
 import {
   RateLimiter, clientIp, normalizeRateLimitConfig, rateLimitHeaders,
@@ -65,6 +72,53 @@ export const API_SECURITY_HEADERS = Object.freeze({
   "cache-control": "no-store",
 });
 export const HSTS_HEADER = "max-age=31536000; includeSubDomains";
+
+// Handler-supplied headers (result.headers / err.headers) are an
+// allowlist, and cache-control values are restricted to the
+// non-cacheable directives: a handler must never turn an API answer
+// shared-cacheable (public / max-age) — that would override the
+// no-store security header above and poison shared caches across
+// tenant hosts (steps 41-45 cache contract).
+const SAFE_HANDLER_HEADER =
+  /^(cache-control|vary|retry-after|ratelimit-[a-z]+|www-authenticate)$/i;
+const SAFE_CACHE_CONTROL =
+  /^(?:private|no-store|no-cache)(?:\s*,\s*(?:private|no-store|no-cache))*$/i;
+export function safeHandlerHeaders(headers) {
+  if (!headers || typeof headers !== "object") return {};
+  return Object.fromEntries(Object.entries(headers).filter(([k, v]) =>
+    SAFE_HANDLER_HEADER.test(k) && typeof v === "string" &&
+    !/[\r\n]/.test(v) &&
+    (k.toLowerCase() !== "cache-control" || SAFE_CACHE_CONTROL.test(v.trim()))));
+}
+
+// Binary answers (steps 106-110 invoice PDF): a handler returning
+// bodyBytes (Uint8Array) is served as-is, never base64-wrapped in
+// JSON. Content-Type is allowlisted to application/pdf — the only
+// binary consumer — and Content-Disposition to a sanitized
+// attachment filename, so a handler can never smuggle arbitrary
+// types or header values through this path. Security headers and
+// no-store still apply exactly as for JSON.
+export function binaryHeadersFor(result) {
+  const headers = result?.headers ?? {};
+  const type = String(headers["content-type"] ?? "").toLowerCase();
+  if (type !== "application/pdf") return null;
+  const disposition = String(headers["content-disposition"] ?? "");
+  const m = /^attachment; filename="([A-Za-z0-9._-]{1,120})"$/.exec(disposition);
+  return {
+    "content-type": "application/pdf",
+    ...(m ? { "content-disposition": `attachment; filename="${m[1]}"` } : {}),
+  };
+}
+
+function sendBytes(res, status, bytes, { head = false, extraHeaders = {}, secure = false } = {}) {
+  res.writeHead(status, {
+    "content-length": bytes.byteLength,
+    ...API_SECURITY_HEADERS,
+    ...(secure ? { "strict-transport-security": HSTS_HEADER } : {}),
+    ...extraHeaders,
+  });
+  res.end(head ? undefined : Buffer.from(bytes));
+}
 
 function sendJson(res, status, payload, { head = false, extraHeaders = {}, secure = false } = {}) {
   const text = JSON.stringify(payload);
@@ -99,10 +153,21 @@ function cookieHeadersFor(result, sessionConfig) {
   const {
     setSessionToken, clearSessionCookie, setCsrfToken, sessionCookieMaxAgeSeconds,
     csrfCookieMaxAgeSeconds, setTrustedDeviceToken, trustedDeviceMaxAgeSeconds,
+    clearTrustedDeviceCookie,
   } = result;
   if (setSessionToken !== undefined && clearSessionCookie) {
     throw new Error("handler returned both setSessionToken and clearSessionCookie");
   }
+  // Trusted-device clear (session design 2.6): password recovery and
+  // account closure kill the server-side trusted record, so the
+  // __Host-device cookie must die in the browser too. It composes
+  // with clearSessionCookie (the usual pairing); setting a fresh
+  // device token and clearing it in one answer is contradictory.
+  if (setTrustedDeviceToken !== undefined && clearTrustedDeviceCookie) {
+    throw new Error("handler returned both setTrustedDeviceToken and clearTrustedDeviceCookie");
+  }
+  const trustedClear = clearTrustedDeviceCookie
+    ? [clearedTrustedDeviceCookie(sessionConfig)] : [];
   // Trusted-device token (login design 7.1): issued only together
   // with a fresh session, i.e. after password proof at login. A
   // device token riding on a logout/clear or a bare CSRF re-issue
@@ -116,16 +181,18 @@ function cookieHeadersFor(result, sessionConfig) {
       cookies.push(trustedDeviceCookie(
         sessionConfig, setTrustedDeviceToken, trustedDeviceMaxAgeSeconds));
     }
-    return { "set-cookie": cookies };
+    return { "set-cookie": [...cookies, ...trustedClear] };
   }
-  if (clearSessionCookie) return { "set-cookie": clearedSessionCookies(sessionConfig) };
+  if (clearSessionCookie) {
+    return { "set-cookie": [...clearedSessionCookies(sessionConfig), ...trustedClear] };
+  }
   if (setCsrfToken !== undefined) {
     if (typeof setCsrfToken !== "string" || !/^[A-Za-z0-9._~-]{16,512}$/.test(setCsrfToken)) {
       throw new Error("handler returned an invalid setCsrfToken");
     }
-    return { "set-cookie": [csrfCookie(sessionConfig, setCsrfToken, csrfCookieMaxAgeSeconds)] };
+    return { "set-cookie": [csrfCookie(sessionConfig, setCsrfToken, csrfCookieMaxAgeSeconds), ...trustedClear] };
   }
-  return {};
+  return trustedClear.length ? { "set-cookie": trustedClear } : {};
 }
 
 export async function createApp({
@@ -149,9 +216,25 @@ export async function createApp({
   // matches docs/api; a bare createApp() passes none and honestly
   // documents only its stub routes, envelope-only.
   openApiOverrides = {},
+  hostGuard = null,
+  // Steps 141-145 category rate limit: { check(ctx) -> headers,
+  // suppressAuthStrict(method, path) } from wiring-steps-0141-0145.
+  // Null (bare createApp) keeps the server buckets exactly as before.
+  categoryRateLimit = null,
+  // Steps 146-150 observability feed: called once per completed
+  // request with { method, path, route, status, errorCode, tenantId,
+  // durationMs }; failures in the hook never affect the answer.
+  onRequestComplete = null,
 } = {}) {
   if (permissionChecker !== null && typeof permissionChecker !== "function") {
     throw new TypeError("permissionChecker must be a function (see rbacPermissionChecker)");
+  }
+  if (categoryRateLimit !== null &&
+      typeof categoryRateLimit?.check !== "function") {
+    throw new TypeError("categoryRateLimit must provide check(ctx)");
+  }
+  if (onRequestComplete !== null && typeof onRequestComplete !== "function") {
+    throw new TypeError("onRequestComplete must be a function");
   }
   if (![true, false, "session"].includes(builtinAuthRoutes)) {
     throw new TypeError('builtinAuthRoutes must be true, false, or "session"');
@@ -270,7 +353,15 @@ export async function createApp({
     let result = await limitCheck(`global:${ip}`, { max: rateLimitConfig.max, windowMs: rateLimitConfig.windowMs });
     // Strict named buckets (auth/sso/webhook/slug, Wave 21 SEC-15
     // tail) count on top of global, per IP (+ webhook provider).
-    const strict = result.allowed ? strictRateLimitBucket(req.method, pathname) : null;
+    // Steps 141-145: on the login paths the category layer covers,
+    // its login rule is the one IP authority — the auth-strict bucket
+    // is suppressed there so the same IP dimension is not counted
+    // under two rule sets (global aggregate still counts).
+    let strict = result.allowed ? strictRateLimitBucket(req.method, pathname) : null;
+    if (strict?.bucket === "auth" &&
+        categoryRateLimit?.suppressAuthStrict?.(req.method, pathname)) {
+      strict = null;
+    }
     if (strict) {
       result = await limitCheck(
         `${strict.bucket}${strict.keySuffix}:${ip}`,
@@ -334,13 +425,57 @@ export async function createApp({
     // cookie is gone must not lock the user out of logging in again.
     // Bearer-only writes have no ambient authority to abuse.
     if (credential.sessionToken && !isPublicPermission(route.permission)) {
-      if (!verifyCsrfToken(credential.sessionToken, req.headers[CSRF_HEADER])) {
+      // Duplicate-cookie rule (session design 2.1): a CSRF cookie
+      // presented with differing values is invalid, so the check
+      // fails even if the header happens to match — which cookie
+      // the page read is exactly what is ambiguous.
+      if (credential.csrfCookieAmbiguous ||
+          !verifyCsrfToken(credential.sessionToken, req.headers[CSRF_HEADER])) {
         throw httpError.csrfForbidden("token_mismatch");
       }
     }
   }
 
+  /**
+   * Intent proof for dead-cookie logout (session design 2.6): the
+   * session is already dead/expired/absent, so there is no authority
+   * to protect — only the browser's stale cookies to clear. Clearing
+   * still needs proof the request is the user's own intent, never a
+   * cross-site form (logout-CSRF): either a CSRF token validly bound
+   * to the presented (dead) session token — only a page that could
+   * read the CSRF cookie can present it — or a same-origin /
+   * CORS-allowlisted Origin. An ambiguous CSRF cookie proves
+   * nothing (2.1); an ambiguous session cookie has no token to bind
+   * to, so only the Origin proof can clear it.
+   */
+  function deadCookieLogoutProof(req, credential) {
+    if (credential.sessionToken && !credential.csrfCookieAmbiguous &&
+        verifyCsrfToken(credential.sessionToken, req.headers[CSRF_HEADER])) {
+      return true;
+    }
+    const origin = req.headers.origin;
+    if (!origin) return false;
+    if (corsAllow.has(origin)) return true;
+    try { return new URL(origin).host === req.headers.host; } catch { return false; }
+  }
+
   async function handle(req, res) {
+    const startedMs = Date.now();
+    const meta = { method: req.method, path: null, route: null,
+      status: null, errorCode: null, tenantId: null };
+    try {
+      await handleInner(req, res, meta);
+    } finally {
+      if (onRequestComplete) {
+        try {
+          onRequestComplete({ ...meta,
+            durationMs: Math.max(0, Date.now() - startedMs) });
+        } catch { /* observability must never break the answer */ }
+      }
+    }
+  }
+
+  async function handleInner(req, res, meta) {
     const requestId = randomUUID();
     const head = req.method === "HEAD";
     const corsHeaders = {};
@@ -352,9 +487,14 @@ export async function createApp({
       corsHeaders["vary"] = "Origin";
     }
     let limitHeaders = {};
+    // Steps 41-45 host cache directives, filled by the host guard
+    // below and applied to success AND error answers: tenant-host
+    // pages vary by Host and never enter a shared cache.
+    let hostHeaders = {};
     try {
       const url = new URL(req.url ?? "/", "http://localhost");
       const pathname = url.pathname.length > 1 ? url.pathname.replace(/\/+$/, "") : url.pathname;
+      meta.path = pathname;
       const query = Object.fromEntries(url.searchParams);
 
       if (req.method === "OPTIONS") {
@@ -364,7 +504,8 @@ export async function createApp({
           headers["access-control-allow-methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
           headers["access-control-allow-headers"] = `content-type, authorization, ${CSRF_HEADER}`;
         }
-        res.writeHead(match ? 204 : 404, {
+        meta.status = match ? 204 : 404;
+        res.writeHead(meta.status, {
           ...API_SECURITY_HEADERS,
           ...(sessionConfig.secure ? { "strict-transport-security": HSTS_HEADER } : {}),
           ...headers,
@@ -379,6 +520,7 @@ export async function createApp({
       if (!match) throw httpError.notFound(pathname);
       if (match.allowedMethods) {
         const err = httpError.methodNotAllowed(req.method, match.allowedMethods);
+        meta.status = 405; meta.errorCode = err.code;
         sendJson(res, 405, errorBody(err, requestId), {
           head, secure: sessionConfig.secure,
           extraHeaders: { allow: match.allowedMethods.join(", "), "x-request-id": requestId, ...corsHeaders, ...limitHeaders },
@@ -386,6 +528,7 @@ export async function createApp({
         return;
       }
       const { route, params } = match;
+      meta.route = route.pattern;
       const credential = auth.credentialContext(req.headers);
 
       // Auth + permission gates. Public/signature-verified routes skip
@@ -394,7 +537,36 @@ export async function createApp({
       // routes throw 401/501 — by design.
       let authResult = null;
       if (!isPublicPermission(route.permission)) {
-        authResult = await auth.requireAuth(req.headers);
+        try {
+          authResult = await auth.requireAuth(req.headers);
+        } catch (err) {
+          // Dead-cookie logout (session design 2.6): the session is
+          // already revoked/expired, or no cookie was presented at
+          // all. With intent proof (deadCookieLogoutProof) the
+          // answer is an honest 200 alreadySignedOut plus clearing
+          // the stale session/CSRF cookies, so a shared device does
+          // not keep a dead credential in the browser. Without proof
+          // the plain 401 stands and no cookie is touched. A 501
+          // (no verifier configured) is never rewritten: without a
+          // verifier we cannot claim the session is dead. A live
+          // session never reaches here — its logout runs the real
+          // handler under the normal CSRF check below.
+          if (req.method === "POST" && pathname === "/api/v1/auth/logout" &&
+              err?.status === 401 && err?.code === "UNAUTHENTICATED" &&
+              deadCookieLogoutProof(req, credential)) {
+            meta.status = 200;
+            sendJson(res, 200,
+              okBody({ loggedOut: true, alreadySignedOut: true }, requestId), {
+                head, secure: sessionConfig.secure,
+                extraHeaders: {
+                  "x-request-id": requestId, ...corsHeaders, ...limitHeaders,
+                  "set-cookie": clearedSessionCookies(sessionConfig),
+                },
+              });
+            return;
+          }
+          throw err;
+        }
         limitHeaders = await checkAccountRateLimit(authResult?.accountId, limitHeaders);
         await enforcePermission({
           permission: route.permission,
@@ -425,11 +597,46 @@ export async function createApp({
 
       checkCsrf(req, route, credential);
 
+      // Steps 141-145 category rate limit: after routing/auth/
+      // permission/CSRF (so floods that never earn a handler stay on
+      // the aggregate server buckets), before body parsing (a denied
+      // upload is refused without reading it; cost comes from the
+      // declared content-length, capped by the body limit anyway).
+      // The exact login route defers to wiring.js, which counts
+      // subject + IP once the body is parsed.
+      if (categoryRateLimit) {
+        const contentLength = Number.parseInt(
+          req.headers["content-length"] ?? "", 10);
+        const categoryHeaders = await categoryRateLimit.check({
+          method: req.method,
+          path: pathname,
+          accountId: authResult?.accountId ?? null,
+          tenantId: authResult?.tenantId ?? null,
+          ip: clientIp(req, rateLimitConfig),
+          costBytes: Number.isInteger(contentLength) && contentLength > 0
+            ? contentLength : null,
+          permission: route.permission,
+        });
+        const categoryRemaining = Number(
+          categoryHeaders?.["ratelimit-remaining"] ??
+          Number.POSITIVE_INFINITY);
+        const currentRemaining = Number(
+          limitHeaders["ratelimit-remaining"] ?? Number.POSITIVE_INFINITY);
+        if (categoryHeaders && categoryRemaining < currentRemaining)
+          limitHeaders = categoryHeaders;
+      }
+
       let body = {};
       let rawBody = "";
       if (!["GET", "HEAD", "DELETE"].includes(req.method)) {
-        rawBody = await readBody(req, bodyLimitBytes);
-        if (rawBody.trim() !== "") {
+        rawBody = await readBody(req, route.bodyLimitBytes ?? bodyLimitBytes);
+        if (route.rawBody) {
+          // Steps 116-120: signed-webhook raw body. No content-type or
+          // JSON gate here — the handler verifies the HMAC over these
+          // exact bytes first and parses only after verification;
+          // malformed/non-object bodies become the module's recorded
+          // rejection, never a pre-emptive parse error. body stays {}.
+        } else if (rawBody.trim() !== "") {
           const type = String(req.headers["content-type"] ?? "");
           if (!type.toLowerCase().includes("application/json")) throw httpError.unsupportedMediaType();
           try { body = JSON.parse(rawBody); } catch { throw httpError.invalidJson(); }
@@ -438,7 +645,7 @@ export async function createApp({
           }
         }
       } else if (req.method === "DELETE") {
-        rawBody = await readBody(req, bodyLimitBytes);
+        rawBody = await readBody(req, route.bodyLimitBytes ?? bodyLimitBytes);
         if (rawBody.trim() !== "") {
           try { body = JSON.parse(rawBody); } catch { throw httpError.invalidJson(); }
         }
@@ -446,6 +653,25 @@ export async function createApp({
 
       const accountId = authResult?.accountId;
       const tenantId = authResult?.tenantId ?? null;
+      meta.tenantId = tenantId;
+      // Global host binding (steps 41-45): a session bound to one
+      // tenant must never act under another tenant's host.
+      if (hostGuard) {
+        const hostContext = await hostGuard({
+          headers: req.headers, tenantId, accountId,
+          method: req.method, path: pathname });
+        const kind = hostContext?.kind;
+        if (typeof kind === "string" &&
+            kind !== "not_configured" && kind !== "disabled") {
+          hostHeaders = {
+            vary: corsHeaders.vary ? `${corsHeaders.vary}, Host` : "Host",
+          };
+          if (["tenant", "gone", "not_found", "invalid_host",
+               "custom_domain"].includes(kind)) {
+            hostHeaders["cache-control"] = "private, no-store";
+          }
+        }
+      }
       const permissions = authResult?.permissions ?? [];
       const result = await route.handler({
         method: req.method,
@@ -484,16 +710,36 @@ export async function createApp({
         ip: clientIp(req, rateLimitConfig),
       });
       const status = result && Number.isInteger(result.status) ? result.status : 200;
+      meta.status = status;
+      if (result?.bodyBytes !== undefined) {
+        const binary = result.bodyBytes instanceof Uint8Array
+          ? binaryHeadersFor(result) : null;
+        if (!binary) throw new Error("handler returned invalid bodyBytes");
+        sendBytes(res, status, result.bodyBytes, {
+          head, secure: sessionConfig.secure,
+          extraHeaders: {
+            "x-request-id": requestId, ...corsHeaders, ...limitHeaders,
+            ...binary, ...hostHeaders,
+          },
+        });
+      } else {
       const data = result && "body" in result ? result.body : result ?? null;
       sendJson(res, status, okBody(data, requestId), {
         head, secure: sessionConfig.secure,
         extraHeaders: {
           "x-request-id": requestId, ...corsHeaders, ...limitHeaders,
+          ...safeHandlerHeaders(result?.headers),
+          // Host directives win over handler headers: a tenant-host
+          // answer stays private/no-store and Vary: Host regardless.
+          ...hostHeaders,
           ...cookieHeadersFor(result, sessionConfig),
         },
       });
+      }
     } catch (err) {
       const httpErr = toHttpError(err);
+      meta.status = httpErr.status;
+      meta.errorCode = httpErr.code;
       if (httpErr.status >= 500 && httpErr.code === "INTERNAL" && logger) {
         logger.error?.(`[${requestId}]`, err);
       }
@@ -502,7 +748,12 @@ export async function createApp({
           head, secure: sessionConfig.secure,
           extraHeaders: {
             "x-request-id": requestId, ...corsHeaders, ...limitHeaders,
-            ...(err?.headers ?? {}),
+            ...safeHandlerHeaders(err?.headers),
+            ...hostHeaders,
+            // A 413 leaves part of the request body unread; the
+            // socket cannot be reused for the next request, so say
+            // so instead of letting the client discover a reset.
+            ...(httpErr.status === 413 ? { connection: "close" } : {}),
           },
         });
       } else {
