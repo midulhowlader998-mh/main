@@ -60,9 +60,11 @@ import type {
  *   are conditional single-statement UPDATEs whose RETURNING
  *   decides; single revoke is a conditional UPDATE plus, only
  *   when it matched nothing, one SELECT to tell already_revoked
- *   from not_found. updateSession remains for activity/step-up
- *   stamps, reconciled so a stale copy never revives a dead
- *   session (original revoked_at kept, stamps only move forward).
+ *   from not_found. There is no generic updateSession copy path:
+ *   activity/step-up stamps are conditional single-statement
+ *   UPDATEs on the account's own live session only, GREATEST
+ *   keeping stamps from moving backwards, so a stale copy can
+ *   never revive a dead session.
  * - insertRegistration: one transaction; advisory locks on each contact
  *   value serialise against verified-contact writes, and the partial
  *   unique indexes are the backstop. Handle is reported only when no
@@ -663,34 +665,47 @@ export class PostgresIdentityRepository implements IdentityRepository {
   }
 
   /**
-   * Persist a mutated session copy (activity/step-up stamps),
-   * reconciled with the in-memory reference: an already-revoked
-   * row keeps its original revoked_at (a stale copy never revives
-   * it), a copy predating tenant binding / rotation (null) never
-   * clears either, and activity/step-up stamps only move forward
-   * (SEC-30). A tokenHash held by another session surfaces as
-   * IDENTITY_DUPLICATE via the unique index.
+   * Activity / step-up stamps (session design 2.5): the generic
+   * updateSession upsert is gone, so a stale copy can never revive
+   * a dead session. Each stamp is one conditional UPDATE whose
+   * RETURNING decides the boolean: only the account's own live
+   * session (revoked_at IS NULL, expires_at > now) matches;
+   * missing, another account's, revoked and expired sessions
+   * return false and change nothing. Activity moves only
+   * last_activity_at; step-up moves step_up_verified_at and
+   * last_activity_at together. GREATEST keeps every stamp from
+   * moving backwards (and ignores a NULL stored stamp, so a
+   * first step-up still lands). Columns: migration 0004.
    */
-  async updateSession(session: Session): Promise<void> {
-    try {
-      await this.db.query(
-        `INSERT INTO identity_sessions (${SESSION_COLS}) ` +
-          "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) " +
-          "ON CONFLICT (id) DO UPDATE SET account_id = EXCLUDED.account_id, " +
-          "token_hash = EXCLUDED.token_hash, device_label = EXCLUDED.device_label, " +
-          "created_at = EXCLUDED.created_at, expires_at = EXCLUDED.expires_at, " +
-          "revoked_at = COALESCE(identity_sessions.revoked_at, EXCLUDED.revoked_at), " +
-          "tenant_id = COALESCE(EXCLUDED.tenant_id, identity_sessions.tenant_id), " +
-          "last_rotated_at = COALESCE(EXCLUDED.last_rotated_at, " +
-          "identity_sessions.last_rotated_at), " +
-          "last_activity_at = GREATEST(identity_sessions.last_activity_at, " +
-          "EXCLUDED.last_activity_at), " +
-          "step_up_verified_at = GREATEST(" +
-          "identity_sessions.step_up_verified_at, EXCLUDED.step_up_verified_at)",
-        this.sessionParams(session));
-    } catch (err) {
-      throw mapUnique(err) ?? err;
-    }
+  async stampSessionActivity(
+    accountId: string,
+    sessionId: string,
+    nowIso: string,
+  ): Promise<boolean> {
+    if (!Number.isFinite(new Date(nowIso).getTime())) return false;
+    const { rows } = await this.db.query(
+      "UPDATE identity_sessions SET " +
+        "last_activity_at = GREATEST(last_activity_at, $3::timestamptz) " +
+        "WHERE account_id = $1 AND id = $2 AND revoked_at IS NULL " +
+        "AND expires_at > $3::timestamptz RETURNING id",
+      [accountId, sessionId, nowIso]);
+    return rows.length > 0;
+  }
+
+  async stampSessionStepUp(
+    accountId: string,
+    sessionId: string,
+    nowIso: string,
+  ): Promise<boolean> {
+    if (!Number.isFinite(new Date(nowIso).getTime())) return false;
+    const { rows } = await this.db.query(
+      "UPDATE identity_sessions SET " +
+        "step_up_verified_at = GREATEST(step_up_verified_at, $3::timestamptz), " +
+        "last_activity_at = GREATEST(last_activity_at, $3::timestamptz) " +
+        "WHERE account_id = $1 AND id = $2 AND revoked_at IS NULL " +
+        "AND expires_at > $3::timestamptz RETURNING id",
+      [accountId, sessionId, nowIso]);
+    return rows.length > 0;
   }
 
   async rotateSessionToken(

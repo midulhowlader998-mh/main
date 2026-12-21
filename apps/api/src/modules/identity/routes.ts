@@ -494,9 +494,14 @@ function sessionCookieMaxAgeSeconds(result: {
  * - revokeSession(accountId, sessionId) revokes one of the account's
  *   own sessions; a missing or another account's id is the same
  *   SESSION_REVOKED (section 2.5).
- * - revokeAllSessions(accountId, { exceptSessionId }) revokes every
+ * - revokeAllSessions(accountId, exceptSessionId?) revokes every
  *   live session except the named one (absent = all of them) and
  *   reports how many died, as a bare count or { revokedCount }.
+ *   This is the core's actual signature (service.ts): the excepted
+ *   id travels as the second argument itself, never wrapped in an
+ *   options object the core would compare against session ids and
+ *   never match — that mismatch would silently kill the session
+ *   keepCurrent promised to keep.
  */
 export interface SessionService {
   refreshSession(
@@ -514,10 +519,10 @@ export interface SessionService {
     accountId: string,
     options: { currentSessionId: string; includeEnded: boolean },
   ): Promise<unknown>;
-  revokeSession(accountId: string, sessionId: string): Promise<unknown>;
+  revokeSession(accountId: string, sessionId: string, reason?: string): Promise<unknown>;
   revokeAllSessions(
     accountId: string,
-    options: { exceptSessionId?: string },
+    exceptSessionId?: string,
   ): Promise<number | { revokedCount: number }>;
 }
 
@@ -576,8 +581,9 @@ function sessionViewBody(raw: unknown, currentSessionId: string): SessionViewBod
  * Live session views for the device list (section 2.3): the core is
  * asked for live sessions only, and the route still drops revoked or
  * expired records a core mistake might return, so the list never
- * shows a dead device as signed in. Order is the core's (newest
- * first); the route does not re-sort.
+ * shows a dead device as signed in. Order is newest first
+ * (createdAt descending, id descending on a tie) — enforced here,
+ * not trusted from the core, so the order is definite either way.
  */
 function liveSessionViews(raw: unknown, currentSessionId: string): SessionViewBody[] {
   if (!Array.isArray(raw)) {
@@ -586,7 +592,9 @@ function liveSessionViews(raw: unknown, currentSessionId: string): SessionViewBo
   const nowMs = Date.now();
   return raw
     .map((entry) => sessionViewBody(entry, currentSessionId))
-    .filter((view) => !view.revoked && Date.parse(view.expiresAt) > nowMs);
+    .filter((view) => !view.revoked && Date.parse(view.expiresAt) > nowMs)
+    .sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
 }
 
 /**
@@ -602,17 +610,20 @@ function refreshCookieMaxAgeSeconds(result: {
   expiresAt: string;
   sessionCookieMaxAgeSeconds?: unknown;
 }): number {
-  const reported = result.sessionCookieMaxAgeSeconds;
-  if (typeof reported === "number" && Number.isFinite(reported)) {
-    const floored = Math.floor(reported);
-    if (floored >= 1) return floored;
-  }
   const expiresMs = Date.parse(result.expiresAt);
   if (Number.isNaN(expiresMs)) {
     throw contractBreach("refresh result has no usable expiresAt");
   }
   const remaining = Math.floor((expiresMs - Date.now()) / 1000);
   if (remaining < 1) throw new IdentityError("SESSION_REVOKED");
+  const reported = result.sessionCookieMaxAgeSeconds;
+  if (typeof reported === "number" && Number.isFinite(reported)) {
+    const floored = Math.floor(reported);
+    // A core-reported lifetime is honoured only up to the remaining
+    // lifetime: a mistaken larger value must not let the cookie
+    // outlive the session it names (section 2.2).
+    if (floored >= 1) return Math.min(floored, remaining);
+  }
   return remaining;
 }
 
@@ -807,6 +818,7 @@ export function identityRoutes(
   options: IdentityRoutesOptions = {},
 ): IdentityRoute[] {
   const registration = service as IdentityService & RegistrationService;
+  const sessionService = service as unknown as SessionService;
   const limit = (method: string, path: string): RateLimitPolicy => {
     const key = `${method} ${path}`;
     const declared = options.rateLimits?.[key] ?? DEFAULT_IDENTITY_RATE_LIMITS[key];
@@ -1137,8 +1149,12 @@ export function identityRoutes(
     route("POST", "/api/v1/auth/logout", "authenticated", async (ctx) => {
       // Logout revokes THIS session server-side (not just the cookie):
       // the same token presented again must fail authentication.
+      // Only the session cookie clears: the trusted-device cookie
+      // deliberately survives as the next login's lock exemption
+      // (session design 2.6) — clearTrustedDeviceCookie is NOT set
+      // here, unlike recovery-consume and closure.
       if (!ctx.sessionId) throw new IdentityError("SESSION_REVOKED");
-      await service.revokeSession(requireAccount(ctx), ctx.sessionId);
+      await service.revokeSession(requireAccount(ctx), ctx.sessionId, "logout");
       return { status: 200, body: { loggedOut: true }, clearSessionCookie: true };
     }),
     route("POST", "/api/v1/auth/recovery", "public", async (ctx) => {
@@ -1161,7 +1177,18 @@ export function identityRoutes(
       } catch (error) {
         stripErrorDetails(error, new Set(["RECOVERY_INVALID"]));
       }
-      return { status: 200, body, clearSessionCookie: true };
+      // Recovery kills every session AND every trusted-device record
+      // server-side, so both cookies are cleared (session design
+      // 2.6): leaving __Host-device behind would keep a dead token
+      // in the browser. Ordinary logout below clears only the
+      // session cookie — the device cookie is the next login's lock
+      // exemption, not a session.
+      return {
+        status: 200,
+        body,
+        clearSessionCookie: true,
+        clearTrustedDeviceCookie: true,
+      };
     }),
     route("GET", "/api/v1/identity/profile", "authenticated", async (ctx) => ({
       status: 200,
@@ -1209,13 +1236,130 @@ export function identityRoutes(
         body: await service.requestVerification(requireAccount(ctx), level, ctx.body.evidenceRef),
       };
     }),
-    route("GET", "/api/v1/auth/sessions", "authenticated", async (ctx) => ({
-      status: 200,
-      body: { sessions: await service.listSessions(requireAccount(ctx)) },
-    })),
+    // Current session's own view (session design 2.3): exactly
+    // id/deviceLabel/createdAt/expiresAt/lastRotatedAt/current.
+    // Derived from the live list so `current` is the presented
+    // session by construction; token, hash, tenant id and IP are
+    // dropped by sessionViewBody even if the core returns them. A
+    // presented session absent from the live list is dead, whatever
+    // the authentication step believed a moment ago.
+    route("GET", "/api/v1/auth/session", "authenticated", async (ctx) => {
+      const { accountId, sessionId } = requireSession(ctx);
+      const views = liveSessionViews(
+        await sessionCall(() =>
+          sessionService.listSessions(accountId, {
+            currentSessionId: sessionId,
+            includeEnded: false,
+          }),
+        ),
+        sessionId,
+      );
+      const current = views.find((view) => view.current);
+      if (!current) throw new IdentityError("SESSION_REVOKED");
+      const { revoked: _revoked, ...session } = current;
+      return { status: 200, body: { session } };
+    }),
+    // Token rotation (session design 2.2): same session, same
+    // absolute expiry, new token only in the cookie. The presented
+    // token comes ONLY from ctx.sessionToken (the server layer read
+    // the session cookie for this handler alone); a token in the
+    // body is ignored, never forwarded — the body is not read at
+    // all here. A malformed/absent ctx token is the same bare
+    // SESSION_REVOKED as a dead one, and a failed refresh throws
+    // with NO cookie-clearing instruction, so the losing side of a
+    // parallel refresh cannot kill the winner's fresh cookie.
+    route("POST", "/api/v1/auth/session/refresh", "authenticated", async (ctx) => {
+      const { accountId, sessionId } = requireSession(ctx);
+      const presentedToken = parsePresentedSessionToken(ctx.sessionToken);
+      if (presentedToken === null) throw new IdentityError("SESSION_REVOKED");
+      if (typeof sessionService.refreshSession !== "function") {
+        // Core rotation not wired yet: an honest internal failure,
+        // never a fabricated rotation or a dead-session disguise.
+        throw contractBreach("core provides no refreshSession");
+      }
+      const result = await sessionCall(() =>
+        sessionService.refreshSession(accountId, sessionId, presentedToken),
+      );
+      if (
+        result.sessionId !== sessionId ||
+        typeof result.sessionToken !== "string" ||
+        result.sessionToken.length === 0 ||
+        typeof result.lastRotatedAt !== "string" ||
+        Number.isNaN(Date.parse(result.lastRotatedAt))
+      ) {
+        throw contractBreach(
+          "refresh result has no usable sessionId/sessionToken/lastRotatedAt",
+        );
+      }
+      return {
+        status: 200,
+        // Exactly three fields; the new token never enters the body.
+        body: {
+          sessionId: result.sessionId,
+          expiresAt: result.expiresAt,
+          lastRotatedAt: result.lastRotatedAt,
+        },
+        setSessionToken: result.sessionToken,
+        sessionCookieMaxAgeSeconds: refreshCookieMaxAgeSeconds(result),
+      };
+    }),
+    // Device list (session design 2.3): live sessions only, the
+    // presented one marked current, seven view fields and nothing
+    // else. The core is asked for live-only and the route still
+    // drops revoked/expired records itself, so a core mistake
+    // cannot show a dead device as signed in.
+    route("GET", "/api/v1/auth/sessions", "authenticated", async (ctx) => {
+      const { accountId, sessionId } = requireSession(ctx);
+      const sessions = liveSessionViews(
+        await sessionCall(() =>
+          sessionService.listSessions(accountId, {
+            currentSessionId: sessionId,
+            includeEnded: false,
+          }),
+        ),
+        sessionId,
+      );
+      return { status: 200, body: { sessions } };
+    }),
+    // Revoke every session (session design 2.6): keepCurrent keeps
+    // the presented session only as the literal boolean true; every
+    // other value revokes all, current included, and then the
+    // session cookie clears. When the current session survives no
+    // cookie instruction is sent at all. The trusted-device cookie
+    // is never touched here — revocation is not recovery/closure.
+    route("POST", "/api/v1/auth/sessions/revoke-all", "authenticated", async (ctx) => {
+      const { accountId, sessionId } = requireSession(ctx);
+      const keepCurrent = parseKeepCurrent(ctx.body.keepCurrent);
+      const revokedCount = revokedCountOf(
+        await sessionCall(() =>
+          sessionService.revokeAllSessions(
+            accountId,
+            keepCurrent ? sessionId : undefined,
+          ),
+        ),
+      );
+      return {
+        status: 200,
+        body: { revokedCount, keptCurrent: keepCurrent },
+        ...(keepCurrent ? {} : { clearSessionCookie: true }),
+      };
+    }),
+    // Revoke one session (session design 2.6): revoking the
+    // presented session itself answers current:true and clears the
+    // session cookie; another device answers current:false and the
+    // cookie is untouched (no instruction sent). A missing or
+    // another account's id is the same bare SESSION_REVOKED.
     route("DELETE", "/api/v1/auth/sessions/:id", "authenticated", async (ctx) => {
-      await service.revokeSession(requireAccount(ctx), ctx.params.id ?? "");
-      return { status: 200, body: { revoked: true } };
+      const { accountId, sessionId } = requireSession(ctx);
+      const targetId = ctx.params.id ?? "";
+      if (targetId.length === 0) throw new IdentityError("SESSION_REVOKED");
+      await sessionCall(() => sessionService.revokeSession(accountId, targetId));
+      const current = targetId === sessionId;
+      return {
+        status: 200,
+        body: { revoked: true, current },
+        ...(current ? { clearSessionCookie: true } : {}),
+      };
     }),
     route("GET", "/api/v1/auth/mfa", "authenticated", async (ctx) => ({
       status: 200,
@@ -1271,7 +1415,10 @@ export function identityRoutes(
     route("POST", "/api/v1/identity/closure", "authenticated", async (ctx) => ({
       status: 200,
       body: await service.requestClosure(requireAccount(ctx)),
+      // Closure kills sessions and trusted-device records alike, so
+      // both cookies clear here too (session design 2.6).
       clearSessionCookie: true,
+      clearTrustedDeviceCookie: true,
     })),
   ];
 }

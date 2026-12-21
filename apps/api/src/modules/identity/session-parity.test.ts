@@ -54,15 +54,19 @@ function fakePgRepo(script: ScriptEntry[]) {
 }
 
 test("parity: both adapters expose the identical session API", () => {
-  const api = ["insertSession", "updateSession", "rotateSessionToken",
-    "revokeSessionById", "revokeAllSessions", "setSessionTenant",
-    "findSessionByTokenHash", "listSessions"];
+  const api = ["insertSession", "stampSessionActivity", "stampSessionStepUp",
+    "rotateSessionToken", "revokeSessionById", "revokeAllSessions",
+    "setSessionTenant", "findSessionByTokenHash", "listSessions"];
   const mem = new InMemoryIdentityRepository();
   const { repo: pg } = fakePgRepo([]);
   for (const name of api) {
     assert.equal(typeof (mem as any)[name], "function", `memory ${name}`);
     assert.equal(typeof (pg as any)[name], "function", `postgres ${name}`);
   }
+  // Session design 2.5: no generic copy path in either adapter, so
+  // a stale copy can never revive a dead session.
+  assert.equal(typeof (mem as any).updateSession, "undefined");
+  assert.equal(typeof (pg as any).updateSession, "undefined");
 });
 
 test("memory reference: cap pruning + ended cleanup in one insert", async () => {
@@ -233,4 +237,84 @@ test("service: broken session cap/retention config fails at construction", () =>
   assert.throws(
     () => new IdentityService({ repo, config: { sessionEndedRetentionMs: -1 } }),
     /sessionEndedRetentionMs/);
+});
+
+test("memory reference: activity/step-up stamps, own live session only", async () => {
+  const repo = new InMemoryIdentityRepository();
+  const T1 = "2026-12-20T01:00:00.000Z";
+  const T2 = "2026-12-20T02:00:00.000Z";
+  await repo.insertSession(session("ses_1", NOW));
+  const read = async (id: string) =>
+    (await repo.listSessions("acc_1")).find((x) => x.id === id);
+  // Activity moves lastActivityAt only, never the step-up stamp.
+  assert.equal(await repo.stampSessionActivity("acc_1", "ses_1", T1), true);
+  assert.equal((await read("ses_1"))?.lastActivityAt, T1);
+  assert.equal((await read("ses_1"))?.stepUpVerifiedAt, null);
+  // Step-up moves both stamps together.
+  assert.equal(await repo.stampSessionStepUp("acc_1", "ses_1", T2), true);
+  assert.equal((await read("ses_1"))?.stepUpVerifiedAt, T2);
+  assert.equal((await read("ses_1"))?.lastActivityAt, T2);
+  // Stamps never move backwards; the live session still matches.
+  assert.equal(await repo.stampSessionActivity("acc_1", "ses_1", T1), true);
+  assert.equal(await repo.stampSessionStepUp("acc_1", "ses_1", T1), true);
+  assert.equal((await read("ses_1"))?.lastActivityAt, T2);
+  assert.equal((await read("ses_1"))?.stepUpVerifiedAt, T2);
+  // Another account's session and a missing id: false, no change.
+  assert.equal(await repo.stampSessionActivity("acc_2", "ses_1", LATER), false);
+  assert.equal(await repo.stampSessionStepUp("acc_2", "ses_1", LATER), false);
+  assert.equal(await repo.stampSessionActivity("acc_1", "ses_missing", T2), false);
+  assert.equal(await repo.stampSessionStepUp("acc_1", "ses_missing", T2), false);
+  assert.equal((await read("ses_1"))?.lastActivityAt, T2);
+  // Unparseable moment fails closed.
+  assert.equal(await repo.stampSessionActivity("acc_1", "ses_1", "not-a-date"), false);
+  // Revoked: false, and the dead session is not stamped back to
+  // life — revokedAt and both stamps stand exactly as they were.
+  assert.equal(await repo.revokeSessionById("acc_1", "ses_1", T2), "revoked");
+  assert.equal(await repo.stampSessionActivity("acc_1", "ses_1", LATER), false);
+  assert.equal(await repo.stampSessionStepUp("acc_1", "ses_1", LATER), false);
+  const dead = await read("ses_1");
+  assert.equal(dead?.revokedAt, T2);
+  assert.equal(dead?.lastActivityAt, T2);
+  assert.equal(dead?.stepUpVerifiedAt, T2);
+  // Expired (boundary included): false; rotate/tenant agree.
+  const exp = session("ses_exp", NOW, { expiresAt: T2 });
+  await repo.insertSession(exp);
+  assert.equal(await repo.stampSessionActivity("acc_1", "ses_exp", T1), true);
+  assert.equal(await repo.stampSessionActivity("acc_1", "ses_exp", T2), false);
+  assert.equal(await repo.stampSessionStepUp("acc_1", "ses_exp", LATER), false);
+  assert.equal((await read("ses_exp"))?.lastActivityAt, T1);
+  assert.equal((await read("ses_exp"))?.stepUpVerifiedAt, null);
+  assert.equal(
+    await repo.rotateSessionToken("ses_exp", exp.tokenHash, "n".repeat(64), T2),
+    false);
+  assert.equal(await repo.setSessionTenant("acc_1", "ses_exp", "tenant_1", T2), false);
+});
+
+test("postgres: stamps are single conditional UPDATEs, RETURNING decides", async () => {
+  const { repo, calls, queue } = fakePgRepo([
+    { match: "UPDATE identity_sessions SET last_activity_at",
+      rows: [{ id: "ses_1" }] },
+    { match: "UPDATE identity_sessions SET step_up_verified_at",
+      rows: [{ id: "ses_1" }] },
+    { match: "UPDATE identity_sessions SET last_activity_at", rows: [] },
+    { match: "UPDATE identity_sessions SET step_up_verified_at", rows: [] },
+  ]);
+  assert.equal(await repo.stampSessionActivity("acc_1", "ses_1", NOW), true);
+  assert.equal(await repo.stampSessionStepUp("acc_1", "ses_1", NOW), true);
+  // Dead/expired/another account's/missing match no row: false.
+  assert.equal(await repo.stampSessionActivity("acc_2", "ses_1", NOW), false);
+  assert.equal(await repo.stampSessionStepUp("acc_1", "ses_dead", NOW), false);
+  assert.equal(queue.length, 0);
+  assert.equal(calls.length, 4);
+  for (const call of calls) {
+    assert.match(call.sql,
+      /WHERE account_id = \$1 AND id = \$2 AND revoked_at IS NULL AND expires_at > \$3::timestamptz RETURNING id$/);
+    assert.match(call.sql,
+      /last_activity_at = GREATEST\(last_activity_at, \$3::timestamptz\)/);
+    assert.equal(call.params[2], NOW);
+  }
+  assert.ok(!calls[0].sql.includes("step_up_verified_at"));
+  assert.match(calls[1].sql,
+    /step_up_verified_at = GREATEST\(step_up_verified_at, \$3::timestamptz\)/);
+  assert.deepEqual(calls[2].params, ["acc_2", "ses_1", NOW]);
 });

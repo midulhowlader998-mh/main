@@ -276,7 +276,9 @@ test("remaining port surface: profile/session/contact/backup/request statements"
     { match: "FROM identity_contacts WHERE account_id", rows: [] },
     { match: "claim_invalidated_at = $4" },                  // invalidateOther
     { match: "INSERT INTO identity_sessions" },              // insertSession
-    { match: "INSERT INTO identity_sessions" },              // updateSession
+    { match: "last_activity_at = GREATEST(last_activity_at",
+      rows: [{ id: "ses_1" }] },                             // stampSessionActivity
+    { match: "step_up_verified_at = GREATEST", rows: [] },   // stampSessionStepUp
     { match: "FROM identity_sessions WHERE token_hash", rows: [] },
     { match: "FROM identity_sessions WHERE account_id", rows: [] },
     { match: "FROM identity_recovery_tokens WHERE token_hash", rows: [] },
@@ -310,7 +312,9 @@ test("remaining port surface: profile/session/contact/backup/request statements"
     deviceLabel: "phone", createdAt: NOW, expiresAt: "2027-01-19T00:00:00.000Z",
     revokedAt: undefined };
   await repo.insertSession(session);
-  await repo.updateSession(session);
+  assert.equal(await repo.stampSessionActivity("acc_1", "ses_1", NOW), true);
+  // No row matched (dead / another account's / missing): false.
+  assert.equal(await repo.stampSessionStepUp("acc_1", "ses_1", NOW), false);
   assert.equal(await repo.findSessionByTokenHash("e".repeat(64)), undefined);
   assert.deepEqual(await repo.listSessions("acc_1"), []);
   assert.equal(await repo.findRecoveryTokenByHash("b".repeat(64)), undefined);
@@ -378,7 +382,8 @@ test("full port contract: every IdentityRepository method exists (guard)", () =>
     "clearLoginFailures", "upsertProfile", "findProfile",
     "insertContact", "updateContact", "findVerifiedContact",
     "listContactsByValue", "listContacts", "invalidateOtherContactClaims",
-    "insertSession", "updateSession", "rotateSessionToken",
+    "insertSession", "stampSessionActivity", "stampSessionStepUp",
+    "rotateSessionToken",
     "revokeSessionById", "revokeAllSessions", "setSessionTenant",
     "findSessionByTokenHash", "listSessions", "insertTrustedDevice", "findTrustedDeviceByTokenHash",
     "revokeTrustedDevice", "revokeAllTrustedDevices", "listTrustedDevices",
@@ -392,11 +397,13 @@ test("full port contract: every IdentityRepository method exists (guard)", () =>
     "upsertMfaCredential", "findMfaCredential", "deleteMfaCredential",
     "insertVerificationRequest", "listVerificationRequests",
   ];
-  assert.equal(methods.length, 51);
+  assert.equal(methods.length, 52);
   const { repo } = fakeRepo([]);
   for (const name of methods) {
     assert.equal(typeof (repo as any)[name], "function", `missing method: ${name}`);
   }
+  // Session design 2.5: the generic copy path is evicted for good.
+  assert.equal(typeof (repo as any).updateSession, "undefined");
 });
 
 test("insertTrustedDevice: lock, insert, prune in one transaction; hash only", async () => {
@@ -531,37 +538,65 @@ function assertInsertReconciled(call: { sql: string; params: unknown[] }) {
   assert.equal(call.params.length, cols.length);
 }
 
-test("insertSession/updateSession: 11 columns, 11 placeholders, 11 params in order", async () => {
+test("insertSession: 11 columns, 11 placeholders, 11 params in order", async () => {
   const { repo, calls, queue } = fakeRepo([
-    { match: "INSERT INTO identity_sessions" },
     { match: "INSERT INTO identity_sessions" },
   ]);
   await repo.insertSession(boundSession as any);
-  await repo.updateSession(boundSession as any);
   assert.equal(queue.length, 0);
-  for (const call of calls) {
-    assertInsertReconciled(call);
-    assert.deepEqual(call.params,
-      ["ses_1", "acc_1", "e".repeat(64), "phone", NOW,
-       "2027-01-19T00:00:00.000Z", null, "tenant_1",
-       "2026-12-20T01:00:00.000Z", "2026-12-20T02:00:00.000Z",
-       "2026-12-20T02:00:00.000Z"]);
-  }
-  // Wave 22 parity: insertSession is a plain INSERT, never an
+  assert.equal(calls.length, 1);
+  assertInsertReconciled(calls[0]);
+  assert.deepEqual(calls[0].params,
+    ["ses_1", "acc_1", "e".repeat(64), "phone", NOW,
+     "2027-01-19T00:00:00.000Z", null, "tenant_1",
+     "2026-12-20T01:00:00.000Z", "2026-12-20T02:00:00.000Z",
+     "2026-12-20T02:00:00.000Z"]);
+  // Session design 2.5: insertSession is a plain INSERT, never an
   // upsert (duplicate id/tokenHash = IDENTITY_DUPLICATE, matching
-  // the in-memory reference); only updateSession upserts, reconciled
-  // so a stale copy never revives a revoked row nor clears
-  // binding/rotation, and SEC-30 stamps only move forward.
+  // the in-memory reference), and no session upsert exists at all:
+  // the generic updateSession copy path is evicted, stamps are
+  // conditional UPDATEs (next test).
   assert.ok(!calls[0].sql.includes("ON CONFLICT"), calls[0].sql);
-  assert.match(calls[1].sql, /ON CONFLICT \(id\) DO UPDATE/);
+});
+
+test("stampSessionActivity/StepUp: one conditional UPDATE each, own live only", async () => {
+  const { repo, calls, queue } = fakeRepo([
+    { match: "UPDATE identity_sessions SET last_activity_at",
+      rows: [{ id: "ses_1" }] },
+    { match: "UPDATE identity_sessions SET step_up_verified_at",
+      rows: [{ id: "ses_1" }] },
+    // Dead / expired / another account's / missing: no row, false.
+    { match: "UPDATE identity_sessions SET last_activity_at", rows: [] },
+    { match: "UPDATE identity_sessions SET step_up_verified_at", rows: [] },
+  ]);
+  assert.equal(await repo.stampSessionActivity("acc_1", "ses_1", NOW), true);
+  assert.equal(await repo.stampSessionStepUp("acc_1", "ses_1", NOW), true);
+  assert.equal(await repo.stampSessionActivity("acc_2", "ses_1", NOW), false);
+  assert.equal(await repo.stampSessionStepUp("acc_1", "ses_dead", NOW), false);
+  assert.equal(queue.length, 0);
+  // Exactly one statement per stamp, params in order.
+  assert.equal(calls.length, 4);
+  for (const call of calls) {
+    assert.deepEqual(call.params.slice(0, 2),
+      call === calls[2] ? ["acc_2", "ses_1"] : ["acc_1", call === calls[3] ? "ses_dead" : "ses_1"]);
+    assert.equal(call.params[2], NOW);
+    // Own live session only: a dead session can never be stamped
+    // back, another account's session never matches.
+    assert.match(call.sql,
+      /WHERE account_id = \$1 AND id = \$2 AND revoked_at IS NULL AND expires_at > \$3::timestamptz RETURNING id$/);
+    // Stamps only move forward.
+    assert.match(call.sql,
+      /last_activity_at = GREATEST\(last_activity_at, \$3::timestamptz\)/);
+  }
+  // Activity touches last_activity_at only; step-up both stamps.
+  assert.ok(!calls[0].sql.includes("step_up_verified_at"));
   assert.match(calls[1].sql,
-    /revoked_at = COALESCE\(identity_sessions\.revoked_at, EXCLUDED\.revoked_at\)/);
-  assert.match(calls[1].sql,
-    /tenant_id = COALESCE\(EXCLUDED\.tenant_id, identity_sessions\.tenant_id\)/);
-  assert.match(calls[1].sql,
-    /last_rotated_at = COALESCE\(EXCLUDED\.last_rotated_at, identity_sessions\.last_rotated_at\)/);
-  assert.match(calls[1].sql, /last_activity_at = GREATEST\(/);
-  assert.match(calls[1].sql, /step_up_verified_at = GREATEST\(/);
+    /step_up_verified_at = GREATEST\(step_up_verified_at, \$3::timestamptz\), last_activity_at = GREATEST\(/);
+  // An unparseable stamp moment fails closed without a statement,
+  // matching the in-memory reference.
+  assert.equal(await repo.stampSessionActivity("acc_1", "ses_1", "not-a-date"), false);
+  assert.equal(await repo.stampSessionStepUp("acc_1", "ses_1", "not-a-date"), false);
+  assert.equal(calls.length, 4);
 });
 
 test("insertSession: pre-binding session shape stores NULL tenant/rotation", async () => {
@@ -605,14 +640,21 @@ test("find/list sessions: tenant_id and last_rotated_at round-trip", async () =>
   assert.equal(queue.length, 0);
 });
 
-test("insertSession: token_hash clash maps to IDENTITY_DUPLICATE session", async () => {
-  const { repo } = fakeRepo([
-    { match: "INSERT INTO identity_sessions",
-      error: pgError("23505", "identity_sessions_token_hash_unique_idx") },
-  ]);
-  await assert.rejects(repo.insertSession(boundSession as any),
-    (err: any) => err instanceof IdentityError &&
-      err.code === "IDENTITY_DUPLICATE" && err.details?.field === "session");
+test("insertSession: id and token_hash clashes map to IDENTITY_DUPLICATE session", async () => {
+  for (const constraint of ["identity_sessions_pkey",
+      "identity_sessions_token_hash_unique_idx"]) {
+    const { repo, calls } = fakeRepo([
+      { match: "INSERT INTO identity_sessions",
+        error: pgError("23505", constraint) },
+    ]);
+    await assert.rejects(repo.insertSession(boundSession as any),
+      (err: any) => err instanceof IdentityError &&
+        err.code === "IDENTITY_DUPLICATE" && err.details?.field === "session",
+      constraint);
+    // Plain insert, no upsert fallback that could overwrite.
+    assert.equal(calls.length, 1);
+    assert.ok(!calls[0].sql.includes("ON CONFLICT"));
+  }
 });
 
 test("migration 0003 adds session tenant binding + rotation stamp; down reverses", () => {
@@ -632,4 +674,20 @@ test("migration 0003 adds session tenant binding + rotation stamp; down reverses
   assert.match(up, /last_rotated_at <= expires_at/);
   assert.match(down, /DROP COLUMN last_rotated_at/);
   assert.match(down, /DROP COLUMN tenant_id/);
+});
+
+test("migration 0004 adds activity/step-up stamp columns; down reverses", () => {
+  const up = readFileSync(new URL(
+    "./migrations/0004_sec30_mfa_session_idle.sql", import.meta.url), "utf8");
+  const down = readFileSync(new URL(
+    "./migrations/0004_sec30_mfa_session_idle.down.sql", import.meta.url), "utf8");
+  for (const sql of [up, down]) {
+    assert.match(sql, /\nBEGIN;\n/);
+    assert.match(sql.trimEnd(), /COMMIT;$/);
+  }
+  assert.match(up, /ALTER TABLE identity_sessions/);
+  assert.match(up, /ADD COLUMN last_activity_at TIMESTAMPTZ/);
+  assert.match(up, /ADD COLUMN step_up_verified_at TIMESTAMPTZ/);
+  assert.match(down, /DROP COLUMN IF EXISTS last_activity_at/);
+  assert.match(down, /DROP COLUMN IF EXISTS step_up_verified_at/);
 });

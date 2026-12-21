@@ -35,6 +35,8 @@ import {
   type PublicProfile,
   type RecoveryToken,
   type Session,
+  type SessionEvent,
+  type SessionRevokeReason,
   type TermsAcceptanceRecord,
   type TermsConsentKind,
   type TermsRegistryPort,
@@ -203,6 +205,8 @@ export interface SessionView {
   deviceLabel: string;
   createdAt: string;
   expiresAt: string;
+  lastRotatedAt: string;
+  current: boolean;
   revoked: boolean;
 }
 
@@ -219,6 +223,8 @@ export class IdentityService {
   private readonly onMailJobError: IdentityDeps["onMailJobError"];
   private readonly onLoginEvent: IdentityDeps["onLoginEvent"];
   private readonly onLoginEventError: IdentityDeps["onLoginEventError"];
+  private readonly onSessionEvent: IdentityDeps["onSessionEvent"];
+  private readonly onSessionEventError: IdentityDeps["onSessionEventError"];
   private readonly closureBlockers: IdentityDeps["closureBlockers"];
   readonly killSwitch: KillSwitch;
   readonly onKillSwitchChange: IdentityDeps["onKillSwitchChange"];
@@ -258,6 +264,8 @@ export class IdentityService {
     this.onMailJobError = deps.onMailJobError;
     this.onLoginEvent = deps.onLoginEvent;
     this.onLoginEventError = deps.onLoginEventError;
+    this.onSessionEvent = deps.onSessionEvent;
+    this.onSessionEventError = deps.onSessionEventError;
     this.closureBlockers = deps.closureBlockers;
     this.killSwitch = deps.killSwitch ?? new KillSwitch({
       now: () => this.iso(this.now()),
@@ -1175,6 +1183,48 @@ export class IdentityService {
   }
 
   /**
+   * Audit hook (session design 2.8): once per session event that
+   * actually happened, outcome/reason/ids/sanitized label only —
+   * never token, hash, email or IP. A hook failure (sync or
+   * async) never changes the answer and never escapes as an
+   * unhandled rejection; it goes to the internal observation
+   * path (onSessionEventError, mirroring onLoginEventError). If
+   * even that throws it is contained here.
+   */
+  private async emitSessionEvent(event: SessionEvent): Promise<void> {
+    if (!this.onSessionEvent) return;
+    try {
+      await this.onSessionEvent(event);
+    } catch (err) {
+      try {
+        this.onSessionEventError?.(err, event);
+      } catch {
+        // Contained: observation must not change the answer.
+      }
+    }
+  }
+
+  /**
+   * Sanitized device label of a stored session for an audit
+   * event. Stored labels are already sanitized at login; this
+   * re-sanitizes so a legacy/foreign row can never smuggle
+   * control characters or an overlong label into the audit
+   * payload. Lookup failure never blocks or rewrites the work
+   * that already happened — the label falls back to "unknown".
+   */
+  private async sessionDeviceLabel(
+    accountId: string, sessionId: string,
+  ): Promise<string> {
+    try {
+      const sessions = await this.repo.listSessions(accountId);
+      return this.sanitizeDeviceLabel(
+        sessions.find((s) => s.id === sessionId)?.deviceLabel);
+    } catch {
+      return "unknown";
+    }
+  }
+
+  /**
    * Password first, status only after it matches (design 7.5, login
    * design 2.1): unknown email, malformed email, wrong, empty or
    * overlong password, closed-with-wrong-password and
@@ -1486,6 +1536,37 @@ export class IdentityService {
   }
 
   /**
+   * Host-only session issuance for an account whose proof the host
+   * has already verified outside the password path — today the
+   * passkey core (steps 16-20, design 7.4): a usernameless WebAuthn
+   * assertion with mandatory user verification is possession +
+   * device verification, so no separate TOTP is demanded even on
+   * MFA accounts, and a password lock (a password-guessing brake)
+   * does not block it. This is NOT a route and must never be
+   * reachable from request data: the caller names the account only
+   * after its own proof succeeded. Everything else is exactly the
+   * password-login issuance — issueSession clears failure counts,
+   * prunes to the session cap, issues a fresh trusted-device token
+   * and emits the login audit event — and a closed account fails.
+   * rememberMe is strict: only literal boolean true remembers.
+   */
+  async issueSessionForVerifiedAccount(
+    accountId: string,
+    deviceLabelRaw: unknown = "unknown",
+    rememberMeRaw: unknown = false,
+  ): Promise<LoginResult> {
+    const account = await this.requireAccount(accountId);
+    if (account.status === "closed") {
+      throw new IdentityError("ACCOUNT_CLOSED");
+    }
+    return this.issueSession(
+      account,
+      this.sanitizeDeviceLabel(deviceLabelRaw),
+      rememberMeRaw === true,
+    );
+  }
+
+  /**
    * Issue the session + fresh trusted-device token for a fully
    * proven login (password, plus the factor when MFA is active).
    * This is the ONLY path that mints a login session.
@@ -1513,12 +1594,24 @@ export class IdentityService {
     // maxSessionsPerAccount the oldest live sessions are revoked
     // (login itself is never blocked by the cap), and ended rows
     // older than the retention window are deleted, bounded.
-    await this.repo.insertSession(
+    const inserted = await this.repo.insertSession(
       session,
       this.iso(now),
       this.config.maxSessionsPerAccount,
       this.iso(new Date(now.getTime() - this.config.sessionEndedRetentionMs)),
     );
+    // Cap pruning is a revocation like any other (session design
+    // 2.8): one event per session this insert actually pruned,
+    // oldest first as the repository reports them.
+    for (const prunedSessionId of inserted.prunedSessionIds) {
+      await this.emitSessionEvent({
+        outcome: "session_revoked",
+        reason: "cap_pruned",
+        accountId: fresh.id,
+        sessionId: prunedSessionId,
+        deviceLabel: await this.sessionDeviceLabel(fresh.id, prunedSessionId),
+      });
+    }
 
     // A fresh trusted-device token is issued on every success (login
     // design 7.1); the presented record was already claimed during
@@ -1573,13 +1666,18 @@ export class IdentityService {
     sessionToken: string,
   ): Promise<{
     accountId: string; sessionId: string; expiresAt: string;
-    stepUpVerifiedAt: string | null;
+    stepUpVerifiedAt: string | null; tenantId: string | null;
   }> {
-    if (typeof sessionToken !== "string" || sessionToken.length === 0) {
+    // Presented-token shape bound before any hashing/store read
+    // (session design 2.1): oversized input costs nothing.
+    if (typeof sessionToken !== "string" || sessionToken.length === 0 ||
+        sessionToken.length > 512) {
       throw new IdentityError("SESSION_REVOKED");
     }
-    const session = await this.repo.findSessionByTokenHash(hashToken(sessionToken));
-    if (!session || session.revokedAt !== undefined || new Date(session.expiresAt) <= this.now()) {
+    const presentedHash = hashToken(sessionToken);
+    const session = await this.repo.findSessionByTokenHash(presentedHash);
+    if (!session || !tokenHashEquals(session.tokenHash, presentedHash) ||
+        session.revokedAt !== undefined || new Date(session.expiresAt) <= this.now()) {
       throw new IdentityError("SESSION_REVOKED");
     }
     const account = await this.requireAccount(session.accountId);
@@ -1596,46 +1694,201 @@ export class IdentityService {
     // Stamp activity at most once a minute (one write per minute per
     // active session, not one per request).
     if (!Number.isFinite(lastActivity) || now.getTime() - lastActivity >= 60_000) {
-      session.lastActivityAt = this.iso(now);
-      await this.repo.updateSession(session);
+      // Atomic stamp (session design 2.5): no session copy is
+      // written back, so this can never revive a session that
+      // died after the lookup above. False means it is dead
+      // (revoked/expired in between) — the answer is the same
+      // SESSION_REVOKED as any other dead session.
+      const stamped = await this.repo.stampSessionActivity(
+        session.accountId, session.id, this.iso(now));
+      if (!stamped) throw new IdentityError("SESSION_REVOKED");
     }
     return {
       accountId: account.id, sessionId: session.id, expiresAt: session.expiresAt,
       stepUpVerifiedAt: session.stepUpVerifiedAt ?? null,
+      tenantId: session.tenantId ?? null,
     };
   }
 
-  async listSessions(accountId: string): Promise<SessionView[]> {
+  /**
+   * Token rotation (session design 2.2): the same session, a new
+   * token. id, createdAt (the proof moment), deviceLabel and the
+   * absolute expiresAt never move — refresh is not a lifetime
+   * extension; only the token hash rotates and lastRotatedAt
+   * stamps, through the repository's atomic rotateSessionToken,
+   * so parallel refreshes of one token yield exactly one winner
+   * and the old token dies in that same step. The presented
+   * token is the raw cookie value the server layer passes in —
+   * a body token never reaches here. Every failure (malformed,
+   * unknown, another account's, revoked, expired, under one
+   * second of lifetime left, lost rotation race) is the same
+   * bare SESSION_REVOKED and emits no audit event; only a
+   * rotation that actually happened emits session_refreshed.
+   * The new token is returned once, for the cookie only.
+   */
+  async refreshSession(
+    accountId: string,
+    sessionId: string,
+    presentedToken: string,
+  ): Promise<{
+    sessionId: string;
+    sessionToken: string;
+    expiresAt: string;
+    lastRotatedAt: string;
+    sessionCookieMaxAgeSeconds: number;
+  }> {
+    if (typeof presentedToken !== "string" || presentedToken.length === 0 ||
+        presentedToken.length > 512) {
+      throw new IdentityError("SESSION_REVOKED");
+    }
+    const presentedHash = hashToken(presentedToken);
+    const session = await this.repo.findSessionByTokenHash(presentedHash);
+    const now = this.now();
+    if (!session || session.id !== sessionId ||
+        session.accountId !== accountId ||
+        !tokenHashEquals(session.tokenHash, presentedHash) ||
+        session.revokedAt !== undefined ||
+        new Date(session.expiresAt) <= now) {
+      throw new IdentityError("SESSION_REVOKED");
+    }
+    const account = await this.requireAccount(session.accountId);
+    if (account.status === "closed") throw new IdentityError("ACCOUNT_CLOSED");
+    // Under one second left there is no cookie to issue (2.2):
+    // fail rather than mint a zero-Max-Age cookie.
+    const remainingMs = new Date(session.expiresAt).getTime() - now.getTime();
+    if (remainingMs < 1000) throw new IdentityError("SESSION_REVOKED");
+    const token = newOpaqueToken();
+    const nowIso = this.iso(now);
+    const rotated = await this.repo.rotateSessionToken(
+      session.id, presentedHash, hashToken(token), nowIso);
+    if (!rotated) throw new IdentityError("SESSION_REVOKED");
+    // lastRotatedAt as stored: clamped into [createdAt, expiresAt]
+    // under clock skew, matching both repository adapters.
+    const lastRotatedAt =
+      nowIso < session.createdAt ? session.createdAt
+      : nowIso > session.expiresAt ? session.expiresAt
+      : nowIso;
+    await this.emitSessionEvent({
+      outcome: "session_refreshed",
+      accountId: session.accountId,
+      sessionId: session.id,
+      deviceLabel: this.sanitizeDeviceLabel(session.deviceLabel),
+    });
+    return {
+      sessionId: session.id,
+      sessionToken: token,
+      expiresAt: session.expiresAt,
+      lastRotatedAt,
+      // Floored: the cookie must never outlive the session (2.2).
+      sessionCookieMaxAgeSeconds: Math.floor(remainingMs / 1000),
+    };
+  }
+
+  async listSessions(
+    accountId: string,
+    options?: { currentSessionId?: string | null; includeEnded?: boolean },
+  ): Promise<SessionView[]> {
     await this.requireAccount(accountId);
+    const nowMs = this.now().getTime();
+    const includeEnded = options?.includeEnded ?? true;
     const sessions = await this.repo.listSessions(accountId);
     return sessions
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .filter((s) => includeEnded ||
+        (s.revokedAt === undefined && Date.parse(s.expiresAt) > nowMs))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) ||
+        b.id.localeCompare(a.id))
       .map((s) => ({
         id: s.id,
         deviceLabel: s.deviceLabel,
         createdAt: s.createdAt,
         expiresAt: s.expiresAt,
+        lastRotatedAt: s.lastRotatedAt ?? s.createdAt,
+        current: options?.currentSessionId != null &&
+          s.id === options.currentSessionId,
         revoked: s.revokedAt !== undefined,
       }));
   }
 
-  async revokeSession(accountId: string, sessionId: string): Promise<void> {
-    // Atomic revoke (session design 2.5). Another account's
-    // session id looks exactly like a missing one; an own session
-    // already revoked is a successful no-op (idempotent revoke).
+  /** Bind/clear the tenant context on the account's own live session
+   * (session design 2.7); false for revoked/expired/other's. */
+  async setSessionTenant(
+    accountId: string,
+    sessionId: string,
+    tenantId: string | null,
+  ): Promise<boolean> {
+    return this.repo.setSessionTenant(
+      accountId, sessionId, tenantId, this.iso(this.now()));
+  }
+
+  /**
+   * Revoke one of the account's own sessions (session design
+   * 2.5/2.8). `reason` names the path that asked — logout,
+   * device_list (the default: the device-list route is the
+   * plain caller) or fixation (login presenting an old cookie)
+   * — and rides the audit event. Callers on the logout and
+   * fixation paths must pass their reason explicitly, or the
+   * event honestly records the default they asked for. Another
+   * account's session id looks exactly like a missing one
+   * (SESSION_REVOKED, no event); an own session already revoked
+   * is a successful no-op and emits no second event — the audit
+   * hook fires only for the call that actually killed it.
+   */
+  async revokeSession(
+    accountId: string,
+    sessionId: string,
+    reason: SessionRevokeReason = "device_list",
+  ): Promise<void> {
+    if (reason !== "logout" && reason !== "device_list" &&
+        reason !== "fixation") {
+      throw new TypeError(
+        `revokeSession reason must be logout, device_list or fixation, got ${String(reason)}`);
+    }
     const outcome = await this.repo.revokeSessionById(
       accountId, sessionId, this.iso(this.now()));
     if (outcome === "not_found") throw new IdentityError("SESSION_REVOKED");
+    if (outcome === "revoked") {
+      await this.emitSessionEvent({
+        outcome: "session_revoked",
+        reason,
+        accountId,
+        sessionId,
+        deviceLabel: await this.sessionDeviceLabel(accountId, sessionId),
+      });
+    }
   }
 
+  /**
+   * Revoke every not-yet-revoked session of the account in one
+   * atomic repository step (session design 2.5), optionally
+   * sparing `exceptSessionId` (the revoke-all route's
+   * keepCurrent). `reason` distinguishes that route
+   * (revoke_all, the default) from password recovery and
+   * account closure, which pass theirs explicitly. Returns how
+   * many this call revoked; the audit event fires only when at
+   * least one session actually died, carrying that count — a
+   * sweep that killed nothing is not recorded as a revocation.
+   */
   async revokeAllSessions(
     accountId: string,
     exceptSessionId?: string | null,
+    reason: Extract<SessionRevokeReason, "revoke_all" | "recovery" | "closure"> = "revoke_all",
   ): Promise<number> {
-    // One atomic step in the repository (session design 2.5):
-    // recovery/closure can never leave a partial revoke behind.
-    return this.repo.revokeAllSessions(
+    if (reason !== "revoke_all" && reason !== "recovery" &&
+        reason !== "closure") {
+      throw new TypeError(
+        `revokeAllSessions reason must be revoke_all, recovery or closure, got ${String(reason)}`);
+    }
+    const revokedCount = await this.repo.revokeAllSessions(
       accountId, this.iso(this.now()), exceptSessionId ?? null);
+    if (revokedCount > 0) {
+      await this.emitSessionEvent({
+        outcome: "sessions_revoked_all",
+        reason,
+        accountId,
+        revokedCount,
+      });
+    }
+    return revokedCount;
   }
 
   /**
@@ -1681,7 +1934,7 @@ export class IdentityService {
     await this.repo.updatePasswordHash(fresh.id, passwordHash, nowIso);
     await this.repo.clearLoginFailures(fresh.id, nowIso);
     await this.repo.invalidateRecoveryTokens(fresh.id, nowIso);
-    await this.revokeAllSessions(fresh.id);
+    await this.revokeAllSessions(fresh.id, null, "recovery");
     await this.repo.revokeAllTrustedDevices(fresh.id, nowIso);
     await this.repo.invalidateMfaChallenges(fresh.id, nowIso);
     return { accountId: fresh.id };
@@ -1822,16 +2075,16 @@ export class IdentityService {
   }
 
   private async stampStepUp(accountId: string, sessionId: string): Promise<string> {
-    const sessions = await this.repo.listSessions(accountId);
-    const session = sessions.find((s) => s.id === sessionId);
-    if (!session || session.revokedAt !== undefined ||
-        new Date(session.expiresAt) <= this.now()) {
-      throw new IdentityError("SESSION_REVOKED");
-    }
+    // Atomic stamp (session design 2.5): stepUpVerifiedAt and
+    // lastActivityAt move together, only forward, only on the
+    // account's own live session — no session copy is written
+    // back, so a session that died after the proof was checked
+    // cannot be stamped back to life. False is the same bare
+    // SESSION_REVOKED as any other dead session.
     const nowIso = this.iso(this.now());
-    session.stepUpVerifiedAt = nowIso;
-    session.lastActivityAt = nowIso;
-    await this.repo.updateSession(session);
+    const stamped = await this.repo.stampSessionStepUp(
+      accountId, sessionId, nowIso);
+    if (!stamped) throw new IdentityError("SESSION_REVOKED");
     return nowIso;
   }
 
@@ -2101,7 +2354,7 @@ export class IdentityService {
   async exportAccountData(accountId: string): Promise<Record<string, unknown>> {
     const profile = await this.getPrivateProfile(accountId);
     const contacts = await this.repo.listContacts(accountId);
-    const sessions = await this.listSessions(accountId);
+    const sessions = await this.listSessions(accountId, { includeEnded: true });
     return {
       exportedAt: this.iso(this.now()),
       mfa: await this.getMfaStatus(accountId),
@@ -2127,7 +2380,7 @@ export class IdentityService {
     const nowIso = this.iso(this.now());
     await this.repo.supersedeEmailVerifications(accountId, nowIso);
     await this.repo.invalidateRecoveryTokens(accountId, nowIso);
-    await this.revokeAllSessions(accountId);
+    await this.revokeAllSessions(accountId, null, "closure");
     // No trusted device survives closure (login design 7.1).
     await this.repo.revokeAllTrustedDevices(accountId, nowIso);
     await this.repo.deleteMfaCredential(accountId);

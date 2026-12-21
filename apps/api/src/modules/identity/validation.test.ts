@@ -5,7 +5,10 @@ import {
   normalizeEmail,
   normalizeHandle,
   parseDeviceLabel,
+  parseKeepCurrent,
+  parsePresentedSessionToken,
   parseRememberMe,
+  SESSION_TOKEN_MAX_LENGTH,
   requireString,
   requireTermsAccepted,
   validateAvatarUrl,
@@ -244,5 +247,30 @@ test("deviceLabel: string passes through, anything else is unknown", () => {
   assert.equal(parseDeviceLabel(""), "");
   for (const raw of [42, null, undefined, {}, [], true]) {
     assert.equal(parseDeviceLabel(raw), "unknown", `parseDeviceLabel(${JSON.stringify(raw)})`);
+  }
+});
+
+test("keepCurrent: only literal boolean true keeps the session (session design 2.6)", () => {
+  assert.equal(parseKeepCurrent(true), true);
+  // Everything else revokes all, current included — never an error,
+  // so a malformed choice cannot leave sessions alive.
+  for (const raw of [false, "true", "false", 1, 0, null, undefined, {}, [], [true]]) {
+    assert.equal(parseKeepCurrent(raw), false, `parseKeepCurrent(${JSON.stringify(raw)})`);
+  }
+});
+
+test("presented session token: shape gate at 512, value unchanged (session design 2.1)", () => {
+  assert.equal(SESSION_TOKEN_MAX_LENGTH, 512);
+  assert.equal(parsePresentedSessionToken("abc123"), "abc123");
+  // No trimming or case folding: the cookie value either is the
+  // issued token or it is not.
+  assert.equal(parsePresentedSessionToken("  AbC  "), "  AbC  ");
+  assert.equal(parsePresentedSessionToken("x".repeat(512))?.length, 512);
+  for (const raw of ["", "x".repeat(513), "x".repeat(100_000), null, undefined, 42, {}, []]) {
+    assert.equal(
+      parsePresentedSessionToken(raw),
+      null,
+      `parsePresentedSessionToken(${typeof raw === "string" ? `len ${raw.length}` : JSON.stringify(raw)})`,
+    );
   }
 });

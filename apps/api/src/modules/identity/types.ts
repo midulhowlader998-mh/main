@@ -445,16 +445,26 @@ export interface IdentityRepository {
     endedBeforeIso?: string,
   ): Promise<InsertSessionResult>;
   /**
-   * Persist a session copy the service mutated (activity/step-up
-   * stamps). Reconciled in both adapters so a stale copy can never
-   * revive a dead session: an already-revoked row keeps its
-   * original revokedAt, tenant binding/rotation survive a copy
-   * that predates them, activity/step-up stamps only move
-   * forward, and a tokenHash held by another session is
-   * IDENTITY_DUPLICATE storing nothing. Revocation itself goes
-   * through the atomic methods below, not this copy path.
+   * Stamp last activity on the account's own LIVE session only
+   * (session design 2.5). There is deliberately no generic
+   * updateSession copy path: a stale copy must never revive a
+   * dead session or rewrite its fields. Only lastActivityAt
+   * moves, and only forward — an earlier nowIso leaves a later
+   * stored stamp standing. Revoked, expired (at nowIso), missing
+   * or another account's session returns false and changes
+   * nothing. PostgreSQL: one conditional UPDATE ... RETURNING;
+   * in-memory: check-and-stamp in one synchronous step.
    */
-  updateSession(session: Session): Promise<void>;
+  stampSessionActivity(accountId: string, sessionId: string, nowIso: string): Promise<boolean>;
+  /**
+   * Stamp a step-up proof on the account's own LIVE session only
+   * (session design 2.5): stepUpVerifiedAt and lastActivityAt
+   * move together, each only forward. Revoked, expired (at
+   * nowIso), missing or another account's session returns false
+   * and changes nothing — a dead session is never stamped back
+   * to life. Same atomicity contract as stampSessionActivity.
+   */
+  stampSessionStepUp(accountId: string, sessionId: string, nowIso: string): Promise<boolean>;
   /**
    * Atomic token rotation (session design 2.2): only a live
    * session whose stored hash still equals `oldTokenHash`
@@ -803,6 +813,48 @@ export interface LoginEvent {
   deviceLabel: string;
 }
 
+/** Why a session (or every session) was revoked (session design 2.8). */
+export type SessionRevokeReason =
+  | "logout"
+  | "device_list"
+  | "revoke_all"
+  | "cap_pruned"
+  | "fixation"
+  | "recovery"
+  | "closure";
+
+/**
+ * One session event for the audit hook (session design 2.8).
+ * Carries only the outcome, the account id, the session id and
+ * the sanitized device label — plus the revoked count for a
+ * bulk revoke. Never a token, token hash, email or IP. A bulk
+ * revoke has no single session, so sessionId/deviceLabel are
+ * absent there (not fabricated) and revokedCount states how
+ * many sessions that one call actually killed. Events fire
+ * only for work that actually happened: an already_revoked
+ * repeat, a failed refresh and a failed revoke emit nothing.
+ */
+export type SessionEvent =
+  | {
+      outcome: "session_refreshed";
+      accountId: string;
+      sessionId: string;
+      deviceLabel: string;
+    }
+  | {
+      outcome: "session_revoked";
+      reason: SessionRevokeReason;
+      accountId: string;
+      sessionId: string;
+      deviceLabel: string;
+    }
+  | {
+      outcome: "sessions_revoked_all";
+      reason: Extract<SessionRevokeReason, "revoke_all" | "recovery" | "closure">;
+      accountId: string;
+      revokedCount: number;
+    };
+
 /**
  * Terms registry port (Wave 23 wiring of the Wave 22 registry in
  * apps/api/src/server/terms-registry.js). Structural, so the module
@@ -918,6 +970,24 @@ export interface IdentityDeps {
    * failure surfaces here (logs / monitoring), never in the response.
    */
   onLoginEventError?: (error: unknown, event: LoginEvent) => void;
+  /**
+   * Optional audit hook (session design 2.8): called once per
+   * session event that actually happened (refresh, single
+   * revoke with its reason, bulk revoke with its count). May be
+   * async; it is awaited, but a failure never changes the
+   * answer — it surfaces through onSessionEventError instead,
+   * never as an unhandled rejection. Absent hook: behaviour
+   * unchanged. The hook existing is not itself an audit record;
+   * durable audit storage is the coordinator's wiring.
+   */
+  onSessionEvent?: (event: SessionEvent) => void | Promise<void>;
+  /**
+   * Internal observation path for onSessionEvent failures,
+   * mirroring onLoginEventError: the session answer is already
+   * decided, so the failure surfaces here (logs / monitoring),
+   * never in the response.
+   */
+  onSessionEventError?: (error: unknown, event: SessionEvent) => void;
   /** Deferred resend/recovery mail queue; in-memory when not injected. */
   mailQueue?: IdentityMailQueue;
   /**

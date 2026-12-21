@@ -132,7 +132,7 @@ test("route table: verify + resend exist and are public", () => {
 test("every route declares a rate-limit policy (counted)", () => {
   const { service } = makeFakeService();
   const routes = identityRoutes(service);
-  assert.equal(routes.length, 33);
+  assert.equal(routes.length, 36);
   let declared = 0;
   for (const route of routes) {
     assert.ok(route.rateLimit, `${route.method} ${route.path} declares rateLimit`);
@@ -145,15 +145,13 @@ test("every route declares a rate-limit policy (counted)", () => {
     declared++;
   }
   assert.equal(declared, routes.length);
-  // 36 default policies for 33 routes (SEC-30 MFA/step-up added 5+5;
+  // 36 default policies for 36 routes (SEC-30 MFA/step-up added 5+5;
   // Wave 23 added login/mfa, terms x3, kill-switch x2 = 6+6;
-  // Wave 26 added terms admin x3 = 3+3):
-  // the three session routes
-  // (GET /auth/session, POST /auth/session/refresh,
-  // POST /auth/sessions/revoke-all, session design 2.2/2.3/2.6) have
-  // their policies pre-declared in DEFAULT_IDENTITY_RATE_LIMITS ahead
-  // of their handlers. Counted exactly both ways, and every live
-  // route must have a default — a new route or policy without its
+  // Wave 26 added terms admin x3 = 3+3; session steps 0011-0015
+  // added GET /auth/session, POST /auth/session/refresh and
+  // POST /auth/sessions/revoke-all = 3+3, session design
+  // 2.2/2.3/2.6). Counted exactly both ways, and every live route
+  // must have a default — a new route or policy without its
   // counterpart fails here.
   assert.equal(Object.keys(DEFAULT_IDENTITY_RATE_LIMITS).length, 36);
   for (const route of routes) {
@@ -818,5 +816,477 @@ test("login: declared rate limit is the IP bucket only, counted (2.2)", () => {
     route.rateLimit.buckets.filter((bucket) => bucket.key === "email").length,
     0,
     "no email bucket: it would punish the mailbox owner, not the attacker",
+  );
+});
+
+// ---- Session routes (steps 0011-0015, design 2.2/2.3/2.6) --------
+// Same fake-service discipline: these prove the route contract
+// (shapes, cookie instructions, what reaches the core), not core
+// rotation/revocation, which is Developer 1's identity.test.ts.
+
+const SESSION_NOW = Date.now();
+const isoAt = (offsetMs: number) => new Date(SESSION_NOW + offsetMs).toISOString();
+
+function sessionRecord(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "sess-current",
+    deviceLabel: "Chrome · Android",
+    createdAt: isoAt(-60_000),
+    expiresAt: isoAt(3_600_000),
+    lastRotatedAt: isoAt(-30_000),
+    revoked: false,
+    // Secrets/internal fields a core mistake might attach: none may
+    // ever leave a session view (design 2.3).
+    token: "raw-secret-token",
+    tokenHash: "a".repeat(64),
+    tenantId: "tenant-secret",
+    ip: "203.0.113.9",
+    accountId: "acct-1",
+    ...overrides,
+  };
+}
+
+function authedCtx(
+  body: Record<string, unknown> = {},
+  extra: Partial<RouteContext> = {},
+): RouteContext {
+  return {
+    ...ctx(body),
+    accountId: "acct-1",
+    sessionId: "sess-current",
+    ...extra,
+  };
+}
+
+async function expectBareSessionRevoked(promise: Promise<unknown>): Promise<void> {
+  await assert.rejects(promise, (error: unknown) => {
+    assert.ok(error instanceof IdentityError);
+    assert.equal(error.code, "SESSION_REVOKED");
+    assert.equal(error.details, undefined, "no detail says which failure it was");
+    assert.ok(error.message.length > 0 && error.messageBn.length > 0);
+    return true;
+  });
+}
+
+test("session routes exist, authenticated, declared limits counted (2.2/2.3/2.6)", () => {
+  const { service } = makeFakeService();
+  const routes = identityRoutes(service);
+  const expected: Array<[string, string, unknown]> = [
+    ["GET", "/api/v1/auth/session", [
+      { key: "ip", limit: 60, windowMs: 60_000 },
+      { key: "account", limit: 60, windowMs: 60_000 },
+    ]],
+    // Refresh: ip + account buckets (design 2.2).
+    ["POST", "/api/v1/auth/session/refresh", [
+      { key: "ip", limit: 30, windowMs: 60_000 },
+      { key: "account", limit: 30, windowMs: 60_000 },
+    ]],
+    ["GET", "/api/v1/auth/sessions", [
+      { key: "ip", limit: 60, windowMs: 60_000 },
+      { key: "account", limit: 60, windowMs: 60_000 },
+    ]],
+    ["POST", "/api/v1/auth/sessions/revoke-all", [
+      { key: "ip", limit: 20, windowMs: 3_600_000 },
+      { key: "account", limit: 10, windowMs: 3_600_000 },
+    ]],
+    ["DELETE", "/api/v1/auth/sessions/:id", [
+      { key: "ip", limit: 60, windowMs: 60_000 },
+      { key: "account", limit: 60, windowMs: 60_000 },
+    ]],
+  ];
+  for (const [method, path, buckets] of expected) {
+    const route = findRoute(routes, method, path);
+    assert.equal(route.permission, "authenticated", `${method} ${path}`);
+    assert.deepEqual(route.rateLimit, { onLimitStatus: 429, buckets }, `${method} ${path}`);
+  }
+  // Revoke-all is stricter than logout on BOTH buckets, compared as
+  // allowed requests per hour (design 2.6).
+  const perHour = (method: string, path: string) =>
+    findRoute(routes, method, path).rateLimit.buckets.map(
+      (b) => [b.key, (b.limit * 3_600_000) / b.windowMs] as const,
+    );
+  const logout = new Map(perHour("POST", "/api/v1/auth/logout"));
+  for (const [key, rate] of perHour("POST", "/api/v1/auth/sessions/revoke-all")) {
+    assert.ok(rate < logout.get(key)!, `revoke-all ${key} ${rate}/h < logout ${logout.get(key)}/h`);
+  }
+});
+
+test("GET /auth/session: exact 6-field view, current true, secrets dropped (2.3)", async () => {
+  const calls: unknown[][] = [];
+  const { service } = makeFakeService({
+    listSessions: async (...args: unknown[]) => {
+      calls.push(args);
+      return [
+        // Core wrongly marks another device current and this one not:
+        // the route recomputes from the presented session id.
+        sessionRecord({ id: "sess-other", current: true }),
+        sessionRecord({ current: false }),
+      ];
+    },
+  });
+  const route = findRoute(identityRoutes(service), "GET", "/api/v1/auth/session");
+  const result = await route.handler(authedCtx());
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body, {
+    session: {
+      id: "sess-current",
+      deviceLabel: "Chrome · Android",
+      createdAt: isoAt(-60_000),
+      expiresAt: isoAt(3_600_000),
+      lastRotatedAt: isoAt(-30_000),
+      current: true,
+    },
+  });
+  assert.deepEqual(calls, [[
+    "acct-1",
+    { currentSessionId: "sess-current", includeEnded: false },
+  ]]);
+  const wire = JSON.stringify(result.body);
+  for (const secret of ["raw-secret-token", "a".repeat(64), "tenant-secret", "203.0.113.9"]) {
+    assert.ok(!wire.includes(secret), `view must not contain ${secret}`);
+  }
+});
+
+test("GET /auth/sessions: live only, current recomputed, 7 fields, no secrets (2.3)", async () => {
+  const { service } = makeFakeService({
+    listSessions: async () => [
+      sessionRecord({ current: false }),
+      sessionRecord({ id: "sess-revoked", revoked: true }),
+      sessionRecord({ id: "sess-other", current: true, lastRotatedAt: undefined }),
+      sessionRecord({ id: "sess-expired", expiresAt: isoAt(-1_000) }),
+      sessionRecord({ id: "sess-newer", createdAt: isoAt(-1_000) }),
+    ],
+  });
+  const route = findRoute(identityRoutes(service), "GET", "/api/v1/auth/sessions");
+  const result = await route.handler(authedCtx());
+  assert.equal(result.status, 200);
+  const sessions = (result.body as { sessions: Array<Record<string, unknown>> }).sessions;
+  // Newest first; the two same-moment records tie-break by id
+  // descending (sess-other before sess-current), whatever order
+  // the core returned them in.
+  assert.deepEqual(
+    sessions.map((s) => s.id),
+    ["sess-newer", "sess-other", "sess-current"],
+  );
+  assert.deepEqual(sessions.map((s) => s.current), [false, false, true]);
+  for (const view of sessions) {
+    assert.deepEqual(Object.keys(view).sort(), [
+      "createdAt", "current", "deviceLabel", "expiresAt",
+      "id", "lastRotatedAt", "revoked",
+    ]);
+    assert.equal(view.revoked, false);
+  }
+  // A pre-rotation record shows createdAt as lastRotatedAt, never a
+  // fabricated newer moment.
+  assert.equal(sessions[1]!.lastRotatedAt, sessions[1]!.createdAt);
+  const wire = JSON.stringify(result.body);
+  for (const secret of ["raw-secret-token", "tokenHash", "tenantId", "203.0.113.9", "\"ip\""]) {
+    assert.ok(!wire.includes(secret), `list must not contain ${secret}`);
+  }
+});
+
+test("session views: dead/absent current and missing ctx are bare SESSION_REVOKED", async () => {
+  let listCalls = 0;
+  const { service } = makeFakeService({
+    listSessions: async () => {
+      listCalls++;
+      return [sessionRecord({ id: "sess-other" })];
+    },
+  });
+  const routes = identityRoutes(service);
+  // Presented session not among the live ones: dead, one generic code.
+  await expectBareSessionRevoked(
+    findRoute(routes, "GET", "/api/v1/auth/session").handler(authedCtx()),
+  );
+  // No session id / no account: refused before the core is asked.
+  const before = listCalls;
+  await expectBareSessionRevoked(
+    findRoute(routes, "GET", "/api/v1/auth/sessions").handler(
+      authedCtx({}, { sessionId: null }),
+    ),
+  );
+  await expectBareSessionRevoked(
+    findRoute(routes, "GET", "/api/v1/auth/session").handler(
+      authedCtx({}, { accountId: undefined }),
+    ),
+  );
+  assert.equal(listCalls, before);
+  // Core dead-session codes with details leave as bare SESSION_REVOKED;
+  // an unrelated store failure propagates honestly, not disguised.
+  for (const code of ["ACCOUNT_CLOSED", "ACCOUNT_NOT_FOUND", "VALIDATION_ERROR"] as const) {
+    const failing = makeFakeService({
+      listSessions: async () => {
+        throw new IdentityError(code, { reason: "must-not-leave" });
+      },
+    }).service;
+    await expectBareSessionRevoked(
+      findRoute(identityRoutes(failing), "GET", "/api/v1/auth/sessions")
+        .handler(authedCtx()),
+    );
+  }
+  const broken = makeFakeService({
+    listSessions: async () => {
+      throw new Error("store unavailable");
+    },
+  }).service;
+  await assert.rejects(
+    findRoute(identityRoutes(broken), "GET", "/api/v1/auth/sessions")
+      .handler(authedCtx()),
+    /store unavailable/,
+  );
+});
+
+test("DELETE session: current clears cookie, other device leaves it, no trusted clear (2.6)", async () => {
+  const calls: unknown[][] = [];
+  const { service } = makeFakeService({
+    revokeSession: async (...args: unknown[]) => {
+      calls.push(args);
+    },
+  });
+  const route = findRoute(
+    identityRoutes(service), "DELETE", "/api/v1/auth/sessions/:id",
+  );
+  const own = await route.handler(authedCtx({}, { params: { id: "sess-current" } }));
+  assert.equal(own.status, 200);
+  assert.deepEqual(own.body, { revoked: true, current: true });
+  assert.equal(own.clearSessionCookie, true);
+  assert.ok(!("clearTrustedDeviceCookie" in own));
+
+  const other = await route.handler(authedCtx({}, { params: { id: "sess-other" } }));
+  assert.deepEqual(other.body, { revoked: true, current: false });
+  assert.ok(!("clearSessionCookie" in other), "cookie untouched: no instruction");
+  assert.ok(!("clearTrustedDeviceCookie" in other));
+  assert.deepEqual(calls, [["acct-1", "sess-current"], ["acct-1", "sess-other"]]);
+
+  // Empty id refused without asking the core; a missing/other
+  // account's id (core SESSION_REVOKED with detail) leaves bare.
+  await expectBareSessionRevoked(route.handler(authedCtx({}, { params: {} })));
+  assert.equal(calls.length, 2);
+  const missing = makeFakeService({
+    revokeSession: async () => {
+      throw new IdentityError("SESSION_REVOKED", { owner: "someone-else" });
+    },
+  }).service;
+  await expectBareSessionRevoked(
+    findRoute(identityRoutes(missing), "DELETE", "/api/v1/auth/sessions/:id")
+      .handler(authedCtx({}, { params: { id: "sess-foreign" } })),
+  );
+});
+
+test("revoke-all: only literal true keeps current; cookie clears only when it dies (2.6)", async () => {
+  const cases: Array<[unknown, boolean]> = [
+    [true, true],
+    [false, false],
+    ["true", false],
+    [1, false],
+    [null, false],
+    [undefined, false],
+    [{}, false],
+    [[true], false],
+  ];
+  for (const [keepCurrent, kept] of cases) {
+    const calls: unknown[][] = [];
+    const { service } = makeFakeService({
+      revokeAllSessions: async (...args: unknown[]) => {
+        calls.push(args);
+        return kept ? 2 : 3;
+      },
+    });
+    const route = findRoute(
+      identityRoutes(service), "POST", "/api/v1/auth/sessions/revoke-all",
+    );
+    const body: Record<string, unknown> = {};
+    if (keepCurrent !== undefined) body.keepCurrent = keepCurrent;
+    const result = await route.handler(authedCtx(body));
+    assert.equal(result.status, 200);
+    assert.deepEqual(
+      result.body,
+      { revokedCount: kept ? 2 : 3, keptCurrent: kept },
+      `keepCurrent=${JSON.stringify(keepCurrent)}`,
+    );
+    // The excepted id reaches the core as the second argument itself
+    // (the core's signature), present only when keeping current.
+    assert.deepEqual(calls, [["acct-1", kept ? "sess-current" : undefined]]);
+    if (kept) {
+      assert.ok(!("clearSessionCookie" in result), "kept current: cookie untouched");
+    } else {
+      assert.equal(result.clearSessionCookie, true, "current died: cookie clears");
+    }
+    assert.ok(!("clearTrustedDeviceCookie" in result));
+  }
+  // A wrapped { revokedCount } core answer is read the same way.
+  const wrapped = makeFakeService({
+    revokeAllSessions: async () => ({ revokedCount: 4 }),
+  }).service;
+  const result = await findRoute(
+    identityRoutes(wrapped), "POST", "/api/v1/auth/sessions/revoke-all",
+  ).handler(authedCtx({ keepCurrent: true }));
+  assert.deepEqual(result.body, { revokedCount: 4, keptCurrent: true });
+});
+
+test("refresh: token only from ctx, body token ignored, new token cookie-only (2.2)", async () => {
+  const calls: unknown[][] = [];
+  const expiresAt = isoAt(3_600_000);
+  const { service } = makeFakeService({
+    refreshSession: async (...args: unknown[]) => {
+      calls.push(args);
+      return {
+        sessionId: "sess-current",
+        sessionToken: "fresh-rotated-token",
+        expiresAt,
+        lastRotatedAt: isoAt(0),
+      };
+    },
+  });
+  const route = findRoute(
+    identityRoutes(service), "POST", "/api/v1/auth/session/refresh",
+  );
+  const result = await route.handler(authedCtx(
+    { token: "body-token-must-be-ignored", sessionToken: "also-ignored" },
+    { sessionToken: "cookie-token" },
+  ));
+  assert.equal(result.status, 200);
+  assert.deepEqual(calls, [["acct-1", "sess-current", "cookie-token"]]);
+  assert.ok(!JSON.stringify(calls).includes("ignored"));
+  assert.deepEqual(result.body, {
+    sessionId: "sess-current",
+    expiresAt,
+    lastRotatedAt: isoAt(0),
+  });
+  assert.equal(result.setSessionToken, "fresh-rotated-token");
+  assert.ok(!JSON.stringify(result.body).includes("fresh-rotated-token"));
+  assert.ok(!("clearSessionCookie" in result));
+  assert.ok(!("setTrustedDeviceToken" in result), "refresh issues no trusted device");
+  // Max-Age is the remaining lifetime floored: never above it.
+  assert.ok(
+    result.sessionCookieMaxAgeSeconds !== undefined &&
+      result.sessionCookieMaxAgeSeconds <= 3600 &&
+      result.sessionCookieMaxAgeSeconds >= 3598,
+    `Max-Age ${result.sessionCookieMaxAgeSeconds} within remaining 3600s`,
+  );
+});
+
+test("refresh: malformed ctx token refused unread; body token never rescues it (2.1/2.2)", async () => {
+  let refreshCalls = 0;
+  const { service } = makeFakeService({
+    refreshSession: async () => {
+      refreshCalls++;
+      throw new Error("must not be called");
+    },
+  });
+  const route = findRoute(
+    identityRoutes(service), "POST", "/api/v1/auth/session/refresh",
+  );
+  for (const sessionToken of [null, undefined, "", "x".repeat(513), 42]) {
+    await expectBareSessionRevoked(route.handler(authedCtx(
+      { token: "body-token" },
+      { sessionToken: sessionToken as string | null },
+    )));
+  }
+  assert.equal(refreshCalls, 0);
+});
+
+test("refresh: failure is bare SESSION_REVOKED with no cookie instruction (2.2)", async () => {
+  // Losing a parallel refresh (or any dead token) must not clear the
+  // shared cookie jar: the handler throws, so no RouteResult — and
+  // therefore no clearSessionCookie — exists for the server to apply.
+  const { service } = makeFakeService({
+    refreshSession: async () => {
+      throw new IdentityError("SESSION_REVOKED", { reason: "lost-race" });
+    },
+  });
+  const route = findRoute(
+    identityRoutes(service), "POST", "/api/v1/auth/session/refresh",
+  );
+  await expectBareSessionRevoked(
+    route.handler(authedCtx({}, { sessionToken: "cookie-token" })),
+  );
+  // Under one second of life left: no zero Max-Age cookie is issued.
+  const dying = makeFakeService({
+    refreshSession: async () => ({
+      sessionId: "sess-current",
+      sessionToken: "fresh-token",
+      expiresAt: new Date(Date.now() + 500).toISOString(),
+      lastRotatedAt: new Date().toISOString(),
+    }),
+  }).service;
+  await expectBareSessionRevoked(
+    findRoute(identityRoutes(dying), "POST", "/api/v1/auth/session/refresh")
+      .handler(authedCtx({}, { sessionToken: "cookie-token" })),
+  );
+  // A core-reported Max-Age larger than the remaining life is capped
+  // at the remaining life; a smaller one is honoured.
+  for (const [reported, low, high] of [[999_999, 3598, 3600], [120, 120, 120]] as const) {
+    const capped = makeFakeService({
+      refreshSession: async () => ({
+        sessionId: "sess-current",
+        sessionToken: "fresh-token",
+        expiresAt: isoAt(3_600_000),
+        lastRotatedAt: isoAt(0),
+        sessionCookieMaxAgeSeconds: reported,
+      }),
+    }).service;
+    const result = await findRoute(
+      identityRoutes(capped), "POST", "/api/v1/auth/session/refresh",
+    ).handler(authedCtx({}, { sessionToken: "cookie-token" }));
+    assert.ok(
+      result.sessionCookieMaxAgeSeconds !== undefined &&
+        result.sessionCookieMaxAgeSeconds >= low &&
+        result.sessionCookieMaxAgeSeconds <= high,
+      `reported ${reported} -> Max-Age ${result.sessionCookieMaxAgeSeconds}`,
+    );
+  }
+  // A result naming a different session is a contract breach, not a
+  // cookie to set.
+  const mismatched = makeFakeService({
+    refreshSession: async () => ({
+      sessionId: "sess-someone-else",
+      sessionToken: "fresh-token",
+      expiresAt: isoAt(3_600_000),
+      lastRotatedAt: isoAt(0),
+    }),
+  }).service;
+  await assert.rejects(
+    findRoute(identityRoutes(mismatched), "POST", "/api/v1/auth/session/refresh")
+      .handler(authedCtx({}, { sessionToken: "cookie-token" })),
+    /contract breach/,
+  );
+  // A core without refreshSession fails honestly as a contract
+  // breach — never a fabricated rotation, never SESSION_REVOKED.
+  const noCore = makeFakeService().service;
+  await assert.rejects(
+    findRoute(identityRoutes(noCore), "POST", "/api/v1/auth/session/refresh")
+      .handler(authedCtx({}, { sessionToken: "cookie-token" })),
+    /contract breach: core provides no refreshSession/,
+  );
+});
+
+test("trusted-device cookie: recovery + closure clear it, logout keeps it (2.6)", async () => {
+  const { service } = makeFakeService({
+    consumeRecovery: async () => ({ accountId: "acct-1" }),
+    requestClosure: async () => ({ closed: true }),
+    revokeSession: async () => {},
+  });
+  const routes = identityRoutes(service);
+  const recovery = await findRoute(routes, "POST", "/api/v1/auth/recovery/consume")
+    .handler(ctx({ token: "recovery-token", newPassword: "correct horse battery" }));
+  assert.equal(recovery.status, 200);
+  assert.equal(recovery.clearSessionCookie, true);
+  assert.equal(recovery.clearTrustedDeviceCookie, true);
+
+  const closure = await findRoute(routes, "POST", "/api/v1/identity/closure")
+    .handler(authedCtx());
+  assert.equal(closure.status, 200);
+  assert.equal(closure.clearSessionCookie, true);
+  assert.equal(closure.clearTrustedDeviceCookie, true);
+
+  const logout = await findRoute(routes, "POST", "/api/v1/auth/logout")
+    .handler(authedCtx());
+  assert.equal(logout.status, 200);
+  assert.deepEqual(logout.body, { loggedOut: true });
+  assert.equal(logout.clearSessionCookie, true);
+  assert.ok(
+    !("clearTrustedDeviceCookie" in logout),
+    "ordinary logout keeps the lock-exemption cookie",
   );
 });
