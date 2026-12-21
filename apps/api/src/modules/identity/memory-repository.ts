@@ -338,46 +338,56 @@ export class InMemoryIdentityRepository implements IdentityRepository {
     };
   }
   /**
-   * Persist a session copy the service mutated (today: revokedAt on
-   * revoke/logout/recovery/closure), matching the port's
-   * updateSession and the PostgreSQL adapter's upsert. Two safety
-   * rules the raw upsert lacks, identical in spirit to
-   * revokeSessionById/insertSession above: a session already revoked
-   * keeps its original revokedAt — a stale copy can never revive it
-   * or rewrite when it died — and a tokenHash already held by
-   * another session is IDENTITY_DUPLICATE, storing nothing. Tenant
-   * binding and rotation stamp survive a copy that predates them.
-   * Check-and-store has no await, so it lands in one event-loop turn.
+   * Activity / step-up stamps (session design 2.5): the generic
+   * updateSession copy path is gone, so a stale copy can never
+   * revive a dead session or rewrite its fields. Each stamp lands
+   * only on the account's own live session (not revoked, unexpired
+   * at nowIso); missing, another account's, revoked and expired
+   * sessions all return false and change nothing — a dead session
+   * is never stamped back to life. Activity moves only
+   * lastActivityAt; step-up moves stepUpVerifiedAt and
+   * lastActivityAt together. Stamps never move backwards: an
+   * earlier nowIso leaves the stored stamp standing (the call
+   * still reports true, the session is live and matched).
+   * Check-and-stamp has no await, so it lands in one event-loop
+   * turn, identical in meaning to the PostgreSQL adapter's single
+   * conditional UPDATE ... RETURNING.
    */
-  async updateSession(session: Session): Promise<void> {
-    for (const other of this.sessions.values()) {
-      if (other.id !== session.id && other.tokenHash === session.tokenHash) {
-        throw new IdentityError("IDENTITY_DUPLICATE", { field: "session" });
-      }
+  async stampSessionActivity(
+    accountId: string,
+    sessionId: string,
+    nowIso: string,
+  ): Promise<boolean> {
+    return this.stampSession(accountId, sessionId, nowIso, false);
+  }
+  async stampSessionStepUp(
+    accountId: string,
+    sessionId: string,
+    nowIso: string,
+  ): Promise<boolean> {
+    return this.stampSession(accountId, sessionId, nowIso, true);
+  }
+  private stampSession(
+    accountId: string,
+    sessionId: string,
+    nowIso: string,
+    stepUp: boolean,
+  ): boolean {
+    const now = new Date(nowIso).getTime();
+    const session = this.sessions.get(sessionId);
+    if (
+      !session ||
+      session.accountId !== accountId ||
+      session.revokedAt !== undefined ||
+      !(new Date(session.expiresAt).getTime() > now)
+    ) {
+      return false;
     }
-    const existing = this.sessions.get(session.id);
-    const stored = structuredClone(session);
-    if (existing) {
-      if (existing.revokedAt !== undefined) stored.revokedAt = existing.revokedAt;
-      stored.tenantId = stored.tenantId ?? existing.tenantId ?? null;
-      stored.lastRotatedAt = stored.lastRotatedAt ?? existing.lastRotatedAt ?? null;
-      // Activity/step-up stamps only move forward (SEC-30): a stale
-      // copy must neither revive idle time nor clear a step-up.
-      stored.lastActivityAt =
-        [stored.lastActivityAt, existing.lastActivityAt, existing.createdAt]
-          .filter((v): v is string => typeof v === "string")
-          .sort().at(-1) ?? null;
-      stored.stepUpVerifiedAt =
-        [stored.stepUpVerifiedAt, existing.stepUpVerifiedAt]
-          .filter((v): v is string => typeof v === "string")
-          .sort().at(-1) ?? null;
-    } else {
-      stored.tenantId = stored.tenantId ?? null;
-      stored.lastRotatedAt = stored.lastRotatedAt ?? null;
-      stored.lastActivityAt = stored.lastActivityAt ?? stored.createdAt;
-      stored.stepUpVerifiedAt = stored.stepUpVerifiedAt ?? null;
-    }
-    this.sessions.set(stored.id, stored);
+    const forward = (current: string | null | undefined) =>
+      current == null || now > new Date(current).getTime() ? nowIso : current;
+    session.lastActivityAt = forward(session.lastActivityAt);
+    if (stepUp) session.stepUpVerifiedAt = forward(session.stepUpVerifiedAt);
+    return true;
   }
   /**
    * Atomic token rotation (session design 2.2): check and swap in one

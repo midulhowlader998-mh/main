@@ -2564,3 +2564,288 @@ test("SEC-03 step-up: password and backup-code proofs stamp the session", async 
     service.stepUp(accountId, login.sessionId, { backupCode: codes[0] }),
     "BACKUP_CODE_USED");
 });
+
+test("session audit hook: refresh and single revokes carry outcome/reason, no secrets, no event for repeats or failures", async () => {
+  const events: unknown[] = [];
+  const { repo, service } = makeService({
+    onSessionEvent: (event) => {
+      events.push(event);
+    },
+  });
+  await service.register(valid);
+  await service.register({ ...valid, email: "other@example.com", handle: "other_h" });
+  const accountId = await registeredId(repo);
+  const otherId = await registeredId(repo, "other@example.com");
+  const phone = await loginOk(service, valid.email, valid.password, "ph\u0000one");
+  const tablet = await loginOk(service, valid.email, valid.password, "tablet");
+  const old = await loginOk(service, valid.email, valid.password, "old browser");
+  const other = await loginOk(service, "other@example.com", valid.password, "other phone");
+  assert.equal(events.length, 0, "login itself is not a session event");
+
+  // Refresh rotates the token of the same session; expiry stands.
+  const refreshed = await service.refreshSession(accountId, phone.sessionId, phone.sessionToken);
+  assert.equal(refreshed.sessionId, phone.sessionId);
+  assert.equal(refreshed.expiresAt, phone.expiresAt);
+  assert.notEqual(refreshed.sessionToken, phone.sessionToken);
+  await expectCode(service.authenticate(phone.sessionToken), "SESSION_REVOKED");
+  assert.equal((await service.authenticate(refreshed.sessionToken)).sessionId, phone.sessionId);
+
+  // Failed refreshes emit nothing: spent token, wrong account,
+  // wrong session id, malformed token.
+  await expectCode(
+    service.refreshSession(accountId, phone.sessionId, phone.sessionToken),
+    "SESSION_REVOKED");
+  await expectCode(
+    service.refreshSession(otherId, phone.sessionId, refreshed.sessionToken),
+    "SESSION_REVOKED");
+  await expectCode(
+    service.refreshSession(accountId, tablet.sessionId, refreshed.sessionToken),
+    "SESSION_REVOKED");
+  await expectCode(
+    service.refreshSession(accountId, phone.sessionId, ""),
+    "SESSION_REVOKED");
+  assert.equal(events.length, 1);
+
+  // Parallel refresh of one token: exactly one winner, one event.
+  const race = await Promise.allSettled([
+    service.refreshSession(accountId, tablet.sessionId, tablet.sessionToken),
+    service.refreshSession(accountId, tablet.sessionId, tablet.sessionToken),
+  ]);
+  assert.equal(race.filter((r) => r.status === "fulfilled").length, 1);
+  assert.equal(race.filter((r) => r.status === "rejected").length, 1);
+  assert.equal(events.length, 2);
+
+  // Device-list revoke (default reason), then the idempotent
+  // repeat and two failures: only the killing call emits.
+  await service.revokeSession(accountId, tablet.sessionId);
+  await service.revokeSession(accountId, tablet.sessionId);
+  await expectCode(service.revokeSession(accountId, "no-such-session"), "SESSION_REVOKED");
+  await expectCode(service.revokeSession(accountId, other.sessionId), "SESSION_REVOKED");
+  assert.equal(events.length, 3);
+  // The other account's session was not touched.
+  assert.equal((await service.authenticate(other.sessionToken)).accountId, otherId);
+
+  await service.revokeSession(accountId, old.sessionId, "fixation");
+  await service.revokeSession(accountId, phone.sessionId, "logout");
+
+  assert.deepEqual(events, [
+    {
+      outcome: "session_refreshed", accountId,
+      sessionId: phone.sessionId, deviceLabel: "phone",
+    },
+    {
+      outcome: "session_refreshed", accountId,
+      sessionId: tablet.sessionId, deviceLabel: "tablet",
+    },
+    {
+      outcome: "session_revoked", reason: "device_list", accountId,
+      sessionId: tablet.sessionId, deviceLabel: "tablet",
+    },
+    {
+      outcome: "session_revoked", reason: "fixation", accountId,
+      sessionId: old.sessionId, deviceLabel: "old browser",
+    },
+    {
+      outcome: "session_revoked", reason: "logout", accountId,
+      sessionId: phone.sessionId, deviceLabel: "phone",
+    },
+  ]);
+  const serialized = JSON.stringify(events);
+  for (const secret of [
+    valid.password, phone.sessionToken, refreshed.sessionToken,
+    tablet.sessionToken, hashToken(refreshed.sessionToken),
+    "midul@example.com", "other@example.com",
+  ]) {
+    assert.ok(!serialized.includes(secret), "session event leaked a secret");
+  }
+});
+
+test("session audit hook: cap prune, revoke-all, recovery and closure report reason and count", async () => {
+  const events: unknown[] = [];
+  const { sent, mailer } = capturingMailer();
+  const { repo, service } = makeService({
+    mailer,
+    config: { maxSessionsPerAccount: 2 },
+    onSessionEvent: (event) => {
+      events.push(event);
+    },
+  });
+  await service.register(valid);
+  const accountId = await registeredId(repo);
+  const first = await loginOk(service, valid.email, valid.password, "first");
+  const second = await loginOk(service, valid.email, valid.password, "second");
+  const third = await loginOk(service, valid.email, valid.password, "third");
+  // The third login pruned the oldest live session, and only it.
+  assert.deepEqual(events, [{
+    outcome: "session_revoked", reason: "cap_pruned", accountId,
+    sessionId: first.sessionId, deviceLabel: "first",
+  }]);
+  await expectCode(service.authenticate(first.sessionToken), "SESSION_REVOKED");
+
+  // Revoke-all sparing the current session kills exactly one.
+  assert.equal(await service.revokeAllSessions(accountId, third.sessionId), 1);
+  await expectCode(service.authenticate(second.sessionToken), "SESSION_REVOKED");
+  assert.equal((await service.authenticate(third.sessionToken)).sessionId, third.sessionId);
+  // A sweep that kills nothing emits nothing.
+  assert.equal(await service.revokeAllSessions(accountId, third.sessionId), 0);
+  assert.equal(events.length, 2);
+
+  // Recovery kills the remaining session, reason recovery.
+  await service.requestRecovery(valid.email);
+  await service.drainMailQueue();
+  await service.consumeRecovery(sent.recovery[0]!.token, "a brand new password");
+  await expectCode(service.authenticate(third.sessionToken), "SESSION_REVOKED");
+
+  // Closure kills the fresh session, reason closure.
+  const fresh = await loginOk(service, valid.email, "a brand new password", "fresh");
+  await service.requestClosure(accountId);
+  await expectCode(service.authenticate(fresh.sessionToken), "SESSION_REVOKED");
+
+  assert.deepEqual(events.slice(1), [
+    { outcome: "sessions_revoked_all", reason: "revoke_all", accountId, revokedCount: 1 },
+    { outcome: "sessions_revoked_all", reason: "recovery", accountId, revokedCount: 1 },
+    { outcome: "sessions_revoked_all", reason: "closure", accountId, revokedCount: 1 },
+  ]);
+  const serialized = JSON.stringify(events);
+  for (const secret of [
+    valid.password, "a brand new password",
+    first.sessionToken, second.sessionToken, third.sessionToken, fresh.sessionToken,
+    hashToken(third.sessionToken), "midul@example.com",
+  ]) {
+    assert.ok(!serialized.includes(secret), "session event leaked a secret");
+  }
+});
+
+test("session audit hook: a failing hook never changes the answer; failure is observed", async () => {
+  const observed: { error: unknown; event: unknown }[] = [];
+  let calls = 0;
+  const { repo, service } = makeService({
+    onSessionEvent: () => {
+      calls++;
+      if (calls === 1) throw new Error("audit down");
+      return Promise.reject(new Error("audit down async"));
+    },
+    onSessionEventError: (error, event) => {
+      observed.push({ error, event });
+    },
+  });
+  await service.register(valid);
+  const accountId = await registeredId(repo);
+  const login = await loginOk(service, valid.email, valid.password, "phone");
+  const other = await loginOk(service, valid.email, valid.password, "tablet");
+
+  // Sync failure on refresh: the rotation still stands.
+  const refreshed = await service.refreshSession(accountId, login.sessionId, login.sessionToken);
+  assert.ok(refreshed.sessionToken);
+  assert.equal((await service.authenticate(refreshed.sessionToken)).sessionId, login.sessionId);
+  // Async failure on revoke: the revoke still stands, and the
+  // rejection reaches the observer instead of escaping unhandled.
+  await service.revokeSession(accountId, other.sessionId);
+  await expectCode(service.authenticate(other.sessionToken), "SESSION_REVOKED");
+  assert.equal(calls, 2);
+  assert.equal(observed.length, 2);
+  assert.ok(observed[0]!.error instanceof Error);
+  assert.ok(observed[1]!.error instanceof Error);
+  assert.deepEqual(
+    observed.map((o) => (o.event as { outcome: string }).outcome),
+    ["session_refreshed", "session_revoked"],
+  );
+
+  // Even a throwing observation path cannot rewrite the answer.
+  const broken = makeService({
+    onSessionEvent: () => {
+      throw new Error("audit down");
+    },
+    onSessionEventError: () => {
+      throw new Error("observer down");
+    },
+  });
+  await broken.service.register(valid);
+  const brokenId = await registeredId(broken.repo);
+  const brokenLogin = await loginOk(broken.service, valid.email, valid.password);
+  const brokenRefreshed = await broken.service.refreshSession(
+    brokenId, brokenLogin.sessionId, brokenLogin.sessionToken);
+  assert.ok(brokenRefreshed.sessionToken);
+  await broken.service.revokeSession(brokenId, brokenLogin.sessionId, "logout");
+  await expectCode(
+    broken.service.authenticate(brokenRefreshed.sessionToken), "SESSION_REVOKED");
+});
+
+test("session stamps: activity moves only lastActivityAt, step-up moves both, dead sessions refuse", async () => {
+  let clock = new Date(NOW);
+  const { repo, service } = makeService({ now: () => new Date(clock) });
+  await service.register(valid);
+  const accountId = await registeredId(repo);
+  const login = await loginOk(service, valid.email, valid.password, "phone");
+  const stored = async () =>
+    (await repo.listSessions(accountId)).find((s) => s.id === login.sessionId)!;
+  assert.equal((await stored()).lastActivityAt, NOW.toISOString());
+  assert.equal((await stored()).stepUpVerifiedAt, NOW.toISOString());
+
+  // Activity stamp (authenticate past the one-minute throttle):
+  // lastActivityAt advances, stepUpVerifiedAt stands.
+  clock = new Date(clock.getTime() + 61_000);
+  await service.authenticate(login.sessionToken);
+  assert.equal((await stored()).lastActivityAt, clock.toISOString());
+  assert.equal((await stored()).stepUpVerifiedAt, NOW.toISOString());
+
+  // Step-up stamp: both advance together.
+  clock = new Date(clock.getTime() + 61_000);
+  const stepped = await service.stepUp(
+    accountId, login.sessionId, { password: valid.password });
+  assert.equal(stepped.stepUpVerifiedAt, clock.toISOString());
+  assert.equal((await stored()).stepUpVerifiedAt, clock.toISOString());
+  assert.equal((await stored()).lastActivityAt, clock.toISOString());
+
+  // Stamps never move backwards under a skewed clock.
+  const peak = clock.toISOString();
+  clock = new Date(clock.getTime() - 30_000);
+  await service.stepUp(accountId, login.sessionId, { password: valid.password });
+  assert.equal((await stored()).stepUpVerifiedAt, peak);
+  assert.equal((await stored()).lastActivityAt, peak);
+  clock = new Date(clock.getTime() + 30_000);
+
+  // Missing and another account's session ids refuse like a dead one.
+  await expectCode(
+    service.stepUp(accountId, "no-such-session", { password: valid.password }),
+    "SESSION_REVOKED");
+  await service.register({ ...valid, email: "other@example.com", handle: "other_h" });
+  const otherId = await registeredId(repo, "other@example.com");
+  const other = await loginOk(service, "other@example.com", valid.password);
+  await expectCode(
+    service.stepUp(accountId, other.sessionId, { password: valid.password }),
+    "SESSION_REVOKED");
+  assert.equal(
+    (await repo.listSessions(otherId))[0]!.stepUpVerifiedAt, clock.toISOString());
+
+  // A revoked session cannot be stamped back to life.
+  await service.revokeSession(accountId, login.sessionId, "logout");
+  await expectCode(
+    service.stepUp(accountId, login.sessionId, { password: valid.password }),
+    "SESSION_REVOKED");
+  await expectCode(service.authenticate(login.sessionToken), "SESSION_REVOKED");
+  assert.equal((await stored()).stepUpVerifiedAt, peak);
+});
+
+test("session stamps: a session that dies before the activity stamp fails authenticate", async () => {
+  let clock = new Date(NOW);
+  const repo = new InMemoryIdentityRepository();
+  const { service } = makeService({ repo, now: () => new Date(clock) });
+  await service.register(valid);
+  const accountId = await registeredId(repo);
+  const login = await loginOk(service, valid.email, valid.password, "phone");
+
+  // Simulate the race the atomic stamp exists for: the session is
+  // revoked after authenticate's lookup, before its stamp lands.
+  const stamp = repo.stampSessionActivity.bind(repo);
+  repo.stampSessionActivity = async (acct, sessionId, nowIso) => {
+    await repo.revokeSessionById(acct, sessionId, nowIso);
+    return stamp(acct, sessionId, nowIso);
+  };
+  clock = new Date(clock.getTime() + 61_000);
+  await expectCode(service.authenticate(login.sessionToken), "SESSION_REVOKED");
+  const stored = (await repo.listSessions(accountId))
+    .find((s) => s.id === login.sessionId)!;
+  assert.ok(stored.revokedAt !== undefined);
+  assert.equal(stored.lastActivityAt, NOW.toISOString(), "dead session was not stamped");
+});

@@ -89,6 +89,21 @@ without MFA password step-up remains. Backup-code issue/reissue
 needs password + factor when MFA is active. Disable already needed
 password + factor.
 
+**Session stamps (session design 2.5).** There is no generic
+`updateSession` copy path in either repository adapter, so a stale
+session copy can never revive a dead session. Activity and step-up
+persist only through `stampSessionActivity(accountId, sessionId,
+nowIso)` and `stampSessionStepUp(accountId, sessionId, nowIso)`:
+each stamps only the account's own live session (not revoked,
+unexpired) and returns `false` — changing nothing — for a missing,
+another account's, revoked or expired session. Activity moves only
+`lastActivityAt`; step-up moves `stepUpVerifiedAt` and
+`lastActivityAt` together; stamps never move backwards
+(`GREATEST` in PostgreSQL, the identical comparison in memory,
+columns from migration `0004`). Session insert is a plain insert in
+both adapters: a duplicate id or token hash is `IDENTITY_DUPLICATE`,
+never an upsert.
+
 **Kill switch (Wave 23).** Identity was the last module without one.
 Flags `module` (all identity mutations), `registration`, `recovery`
 (recovery + resend mail), toggled via `GET/POST

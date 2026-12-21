@@ -15,7 +15,7 @@
 | `identity_accounts` | হিসাব: স্বাভাবিক ইমেইল/ফোন/হ্যান্ডল, scrypt পাসওয়ার্ড-হ্যাশ, অবস্থা (`pending_verification` / `active` / `closed`), `email_verified`, যাচাই-স্তর, জন্মতারিখ, `terms_version`, লগইন লক-তথ্য (নিচের অংশ) |
 | `identity_profiles` | প্রদর্শন-নাম, bio, locale (`bn`/`en`), `avatar_url` (null অথবা credential-ছাড়া https, সর্বোচ্চ ২০৪৮ অক্ষর) |
 | `identity_contacts` | যোগাযোগ-চ্যানেল (`email`/`phone`, স্বাভাবিক মান, verified চিহ্ন) |
-| `identity_sessions` | session টোকেনের শুধু SHA-256 হ্যাশ, `device_label` (সর্বোচ্চ ১২০ অক্ষর), মেয়াদ, বাতিল-চিহ্ন |
+| `identity_sessions` | session টোকেনের শুধু SHA-256 হ্যাশ, `device_label` (সর্বোচ্চ ১২০ অক্ষর), মেয়াদ, বাতিল-চিহ্ন, ভাড়াটে-প্রসঙ্গ বাঁধন (`tenant_id`, `0003`), শেষ-নবায়ন (`last_rotated_at`, `0003`), শেষ-কার্যকলাপ ও step-up ছাপ (`last_activity_at`/`step_up_verified_at`, `0004`) |
 | `identity_trusted_devices` | বিশ্বস্ত যন্ত্রের টোকেনের শুধু SHA-256 হ্যাশ, `device_label` (সর্বোচ্চ ১২০ অক্ষর), মেয়াদ, শেষ-ব্যবহার ও বাতিল-চিহ্ন (নিচের অংশ) |
 | `identity_email_verifications` | যাচাই টোকেনের শুধু হ্যাশ, কোন ইমেইলে গেছে, মেয়াদ, `used_at`, `superseded_at` |
 | `identity_recovery_tokens` | recovery টোকেনের শুধু হ্যাশ, মেয়াদ, `used_at`, `invalidated_at` |
@@ -83,6 +83,24 @@ down migration-এ আলাদা করে কলাম ফেলার দর
   সবচেয়ে পুরোনো বাতিল; পাসওয়ার্ড পুনরুদ্ধার ও হিসাব বন্ধে সব
   বিশ্বস্ত যন্ত্র বাতিল।
 
+## সেশন বাঁধন ও ছাপ (`0003`/`0004`, সেশন নকশা ২.৫/২.৭/২.১১)
+
+- `0003_identity_session_binding` যোগ করে `tenant_id` (nullable;
+  থাকলে দৈর্ঘ্য ১–১২৮) ও `last_rotated_at` (nullable; থাকলে তৈরির
+  আগে নয়, মেয়াদের পরে নয়)। down দুটি কলামই ফেলে দেয় — বাঁধন ও
+  নবায়ন-ছাপ সেই সঙ্গে মুছে যায়, তাই জীবন্ত সেশনের উপর down
+  চালানো যাবে না সেই ক্ষতি মেনে না নিয়ে। `tenant_id` মালিকানা
+  নয়, শুধু প্রসঙ্গ-বাঁধন; সদস্যপদের সত্য tenant মডিউলেই থাকে।
+- `0004_sec30_mfa_session_idle` যোগ করে `last_activity_at` ও
+  `step_up_verified_at` (দুটোই nullable timestamptz; পুরোনো সারিতে
+  কার্যকলাপ তৈরির মুহূর্ত থেকে গোনা)। down দুটি কলামই ফেলে দেয়।
+- ছাপ বসে শুধু শর্তযুক্ত পদ্ধতিতে
+  (`stampSessionActivity`/`stampSessionStepUp`): নিজের জীবন্ত
+  সেশনেই (বাতিল নয়, মেয়াদ বাকি), ছাপ কখনো পেছনে যায় না
+  (`GREATEST`); সাধারণ `updateSession` অনুলিপি-পথ দুই সংগ্রহেই
+  নেই, তাই পুরোনো অনুলিপি লিখে মৃত সেশন ফেরানো যায় না। নতুন
+  migration লাগেনি — কলাম দুটি `0004`-এই ছিল।
+
 ## বাঁধনসমূহ
 
 - Unique সূচক ১৩টি (`0001` ও `0002` মিলিয়ে নিট গণনা): স্বাভাবিক
@@ -110,9 +128,10 @@ down migration-এ আলাদা করে কলাম ফেলার দর
 
 ## RLS কেন নেই
 
-identity platform-স্তরের: এক ব্যক্তি, এক আজীবন হিসাব; এখানে `tenant_id`
-নেই (প্রতিষ্ঠান-সদস্যপদ tenant/rbac-এর বিষয়), তাই tenant-ভিত্তিক RLS
-প্রযোজ্য নয়। হিসাব-ভিত্তিক policy-ও বসানো হয়নি, কারণ নিবন্ধন ও লগইনের
+identity platform-স্তরের: এক ব্যক্তি, এক আজীবন হিসাব;
+`identity_sessions.tenant_id` (`0003`) শুধু সেশনের প্রসঙ্গ-বাঁধন,
+মালিকানা নয় (প্রতিষ্ঠান-সদস্যপদ tenant/rbac-এর বিষয়, প্রতি
+অনুরোধে আবার যাচাই হয়), তাই tenant-ভিত্তিক RLS এখানে বসে না। হিসাব-ভিত্তিক policy-ও বসানো হয়নি, কারণ নিবন্ধন ও লগইনের
 খোঁজ হিসাব-প্রসঙ্গ তৈরি হওয়ার আগেই হয় — policy থাকলে সেই প্রবাহই
 ভাঙত। এই টেবিলগুলোতে পৌঁছানো যাবে শুধু identity service-এর পথে,
 ব্যবহারকারীর API থেকে সরাসরি নয়; সেটি কার্যকর করার database role
@@ -125,8 +144,8 @@ identity platform-স্তরের: এক ব্যক্তি, এক আ�
 
 - মডিউল মোট ৩৯টি; migration ডিরেক্টরি আছে ৩৯টিতেই।
 - লোড হয়েছে ৬৬টি migration, প্রতিটির down ফাইলসহ (৬৬/৬৬); ব্যর্থ
-  ০টি। identity-র দুটি: `0001_identity` ও `0002_identity_pg_adapter`,
-  দুটোই downসহ।
+  ০টি। identity-র এখন ছয়টি (`0001`–`0006`), ছয়টিই downসহ —
+  loader দিয়ে সরাসরি এই ডিরেক্টরি পড়ে গোনা (৬/৬)।
 - identity `0001` up-এ `CREATE TABLE` ৯টি, down-এ `DROP TABLE` ৯টি —
   নামের সেট মিলিয়ে দেখা হয়েছে, বাদ পড়া ০টি, অতিরিক্ত ০টি;
   `identity_trusted_devices` down-এ সবার আগে, `identity_accounts`

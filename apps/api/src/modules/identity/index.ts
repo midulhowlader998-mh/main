@@ -58,6 +58,8 @@ export type {
   RecoveryToken,
   RegistrationBundle,
   Session,
+  SessionEvent,
+  SessionRevokeReason,
   TermsAcceptanceRecord,
   TermsConsentKind,
   TermsRegistryPort,
