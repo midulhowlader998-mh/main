@@ -1,0 +1,10 @@
+BEGIN;
+DROP TABLE IF EXISTS course_catalog_idempotency;
+DROP TABLE IF EXISTS course_catalog_audit;
+DROP TABLE IF EXISTS course_catalog_versions;
+DROP TABLE IF EXISTS course_catalog_publication_reviews;
+DROP TABLE IF EXISTS course_catalog_enrollments;
+DROP TABLE IF EXISTS course_catalog_module_lessons;
+DROP TABLE IF EXISTS course_catalog_modules;
+DROP TABLE IF EXISTS course_catalog_courses;
+COMMIT;

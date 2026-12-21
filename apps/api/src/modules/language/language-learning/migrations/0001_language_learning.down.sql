@@ -1,0 +1,11 @@
+BEGIN;
+DROP TABLE IF EXISTS language_learning_idempotency;
+DROP TABLE IF EXISTS language_learning_audit;
+DROP TABLE IF EXISTS language_learning_vocab_attempts;
+DROP TABLE IF EXISTS language_learning_pronunciation_attempts;
+DROP TABLE IF EXISTS language_learning_progress;
+DROP TABLE IF EXISTS language_learning_enrollments;
+DROP TABLE IF EXISTS language_learning_lessons;
+DROP TABLE IF EXISTS language_learning_units;
+DROP TABLE IF EXISTS language_learning_paths;
+COMMIT;

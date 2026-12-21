@@ -1,0 +1,12 @@
+BEGIN;
+DROP TABLE IF EXISTS course_assessment_idempotency;
+DROP TABLE IF EXISTS course_assessment_audit;
+DROP TABLE IF EXISTS course_assessment_marking_history;
+DROP TABLE IF EXISTS course_assessment_marks;
+DROP TABLE IF EXISTS course_assessment_results;
+DROP TABLE IF EXISTS course_assessment_attempt_answers;
+DROP TABLE IF EXISTS course_assessment_attempts;
+DROP TABLE IF EXISTS course_assessment_marking_rubrics;
+DROP TABLE IF EXISTS course_assessment_questions;
+DROP TABLE IF EXISTS course_assessment_assessments;
+COMMIT;
