@@ -142,7 +142,7 @@ test("391-415 routes mounted once with exact gates; anonymous refused", async ()
       assert.ok(!summary.wired.includes(phantom), phantom);
     assert.deepEqual(summary.noEntry, []);
     assert.equal(summary.discovered, 49); // no new top-level module
-    assert.equal(app.router.size, 1657); // 1569 + 88
+    assert.equal(app.router.size, 1757); // +100 steps 416-440, 1569 + 88
     const deletes = ALL.filter(([m]) => m === "DELETE")
       .map(([, p]) => p).sort();
     assert.deepEqual(deletes, [
@@ -171,7 +171,7 @@ test("391-415 routes mounted once with exact gates; anonymous refused", async ()
         entitlementPort: false, internalAudit: true,
         auditChain: false });
     assert.deepEqual(app.services.creatorProfileWiring.portsBound,
-      { audit: true, works: true, reviews: false, sales: true,
+      { audit: true, works: true, reviews: true, sales: true,
         verification: false });
     assert.deepEqual(app.services.publishingWiring.portsBound,
       { audit: true, entitlements: false, fileDelivery: false });
@@ -416,9 +416,12 @@ test("391-415 chain: real catalog rows, honest blocked money", async () => {
     assert.equal(res.data.data.works.length, 1);
     assert.equal(res.data.data.works[0].slug, "bangla-ebook-391");
     assert.equal(res.data.data.completedOrders, 0);
-    assert.equal(res.data.data.reviewSummary, null);
+    // Steps 426-430 review store now bound: counted summary,
+    // average null when no published review exists.
+    assert.deepEqual(res.data.data.reviewSummary,
+      { count: 0, average: null });
     assert.ok(!JSON.stringify(res.json).includes("followerCount"));
-    assert.equal(res.data.portsBound.reviews, false);
+    assert.equal(res.data.portsBound.reviews, true);
     assert.equal(res.data.portsBound.verification, false);
     res = await staff.client.post(
       "/api/v1/me/creator-profile/verification",

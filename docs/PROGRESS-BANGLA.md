@@ -762,11 +762,67 @@ QA Engineer → Security চক্র; সমস্যা পেলে Architect
   মোবাইল পর্দা, স্থায়ী সংগ্রহ। কোনোটিই পাস বলে চালানো
   হয়নি। গ্রাহক ০, আয় ০, পাইলট ০।
 
+## ধাপ ৪১৬–৪৪০-এর গোনা প্রমাণ
+
+- পাঁচ বিষয় সমান্তরাল চক্র, সংঘর্ষ নেই: আয় খাতা
+  `earning/earning-ledger` ৩৩/৩৩, ক্রিয়েটর পেআউট
+  `creator/creator-payout` ৪২/৪২, রিভিউ `creator/review`
+  ৩০/৩০, ফ্রিল্যান্স কাজ `freelance/freelance-work`
+  ৩৬/৩৬, প্রস্তাব `freelance/proposal` ১৯/১৯ — মোট
+  ১৬০/১৬০, Coordinator নিজে চালিয়ে যাচাই।
+  স্থিতিশীলতা যাচাইয়ের পর merge।
+- Coordinator ১০০টি route জীবন্ত পথে বসিয়েছেন (আয় খাতা
+  ১৮, পেআউট ২১, রিভিউ ২৪, ফ্রিল্যান্স কাজ ২৪, প্রস্তাব
+  ১৩), প্রতিটি ঠিক একবার, নতুন RBAC code ছাড়া; মডিউল
+  নাম earning/creator/freelance (ভুয়া নাম নেই), catalog
+  ৪৯-ই থাকে। Router ১৬৫৭ → ১৭৫৭। স্থির segment `:id`-এর
+  আগে, ফ্রিল্যান্স কাজ + প্রস্তাব marketplace-এর পরে —
+  jobs board/employers/my-* literal ছায়ামুক্ত।
+- ভূমিকা tenant membership থেকে প্রতি অনুরোধে; manager-এর
+  আসল শিক্ষক-প্রমাণ থাকলে teacher। বয়স-দাবি child-safety
+  store থেকে (অজানা বয়স প্রাপ্তবয়স্ক যাচাই নয়); ops-এর
+  tenant তথ্য নেই। আয় খাতার internal posting ও ops
+  adjustment এবং রিভিউর purchase-refunded সব
+  ব্যবহারকারীকে বাতিল করে; `review_moderator`
+  self-registered অ্যাকাউন্টে বাঁধা নয়। পেআউটে
+  institution_admin/owner নিজ tenant-এ ops (চার-চোখ
+  অটল), ফ্রিল্যান্সে owner অন্যের কাজ মডারেশন করেন।
+- বাঁধা বনাম আটকানো সৎ: চারটির audit chain বাঁধা,
+  প্রস্তাবের jobPort আসল freelance-work store-এ,
+  ফ্রিল্যান্সের proposalStats জীবন্ত প্রস্তাব গুনে,
+  প্রোফাইলের reviewSummary প্রকাশিত রিভিউ গুনে (না
+  থাকলে ০/null); পেআউটের KYC/ledger/provider বাঁধা নয়
+  (সৎ ৫০৩, ব্যালান্স null, কখনো paid নয়), রিভিউর
+  purchase verification/reputation বাঁধা নয় (সৎ ৫০৩,
+  গড় null), ফ্রিল্যান্সের payment verification/escrow/
+  completion/consent বাঁধা নয় (সৎ ৫০৩, কাজ খসড়াতেই),
+  প্রস্তাবের escrow/reputation/portfolio বাঁধা নয় (গ্রহণ
+  সৎ ৫০৩, চুক্তি নয়)।
+- pg-proof পুনঃগণনা: scope ১০৬ → ১১১ (১১০ মডিউল scope +
+  platform; নতুন earning-earning-ledger,
+  creator-creator-payout, creator-review,
+  freelance-freelance-work, freelance-proposal), migration
+  ১৮৮ → ১৯৩, প্রতিটির down আছে (আসল PostgreSQL প্রয়োগ
+  প্রমাণিত নয়)।
+- গোনা ফল: merge regression আসল HTTP-তে ২/২, syntax
+  ১৩৭১/১৩৭১, OpenAPI ১৭৫৭ operation (৬৬৯ আসল schema,
+  ১০৮৮ envelope-only), ১৫৩৯ path, ৪৯ মডিউল, drift নেই;
+  পুরো রিপো ৪৪৩৪/৪৪৩৪ পাস, ব্যর্থ ০, typecheck ত্রুটি ০।
+  বিস্তারিত `docs/qa/steps-0416-0440-merge-qa.md`।
+- আটকানো: আসল PostgreSQL migration/RLS ও জীবন্ত pg-proof,
+  KYC/পরিচয় যাচাই, পেআউটের খাতা-hold ও লাইসেন্সপ্রাপ্ত
+  প্রদানকারী, রিভিউর ক্রয়-যাচাই/reputation ও মডারেটর
+  grant, ফ্রিল্যান্সের পরিশোধ-যাচাই/এসক্রো/সমাপ্তি/সম্মতি
+  ও প্রাপ্তবয়স্ক যাচাইয়ের উৎস, প্রস্তাবের এসক্রো/
+  reputation/portfolio, ওয়েব/মোবাইল পর্দা, স্থায়ী
+  সংগ্রহ। কোনোটিই পাস বলে চালানো হয়নি। গ্রাহক ০, আয়
+  ০, পাইলট ০।
+
 ## পরের ধাপ
 
-ধাপ ৪১৬ থেকে সমান্তরাল ৫ বিষয় (২৫ ধাপ): আয় খাতা
-(৪১৬–৪২০), ক্রিয়েটর পেআউট (৪২১–৪২৫), রিভিউ (৪২৬–৪৩০),
-ফ্রিল্যান্স কাজ (৪৩১–৪৩৫), প্রস্তাব (৪৩৬–৪৪০) —
+ধাপ ৪৪১ থেকে সমান্তরাল ৫ বিষয় (২৫ ধাপ): এসক্রো অবস্থা
+(৪৪১–৪৪৫), বিরোধ (৪৪৬–৪৫০), সুনাম সংযোগ (৪৫১–৪৫৫),
+পোর্টফোলিও (৪৫৬–৪৬০), ব্যক্তিগত প্রজেক্ট (৪৬১–৪৬৫) —
 পরস্পর-ছোঁয়াহীন ফাইল, যৌথ ফাইল Coordinator-এর, প্রতি
 বিষয়ে Architect → Developer → QA → Security, সংঘর্ষে থামা,
-মান আগে। বাকি ধাপ ৪১৬–১০০০, বাকি ১১৭ বিষয়।
+মান আগে। বাকি ধাপ ৪৪১–১০০০, বাকি ১১২ বিষয়।

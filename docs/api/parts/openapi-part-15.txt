@@ -1,3 +1,1241 @@
+        "summary": "GET /api/v1/lesson-experiences/:id/preview",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "learning"
+        ],
+        "x-module": "learning",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/lesson-experiences/{id}/progress": {
+      "post": {
+        "operationId": "learning_post_api_v1_lesson_experiences_by_id_progress",
+        "summary": "POST /api/v1/lesson-experiences/:id/progress",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "learning"
+        ],
+        "x-module": "learning",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/lesson-experiences/{id}/publish": {
+      "post": {
+        "operationId": "learning_post_api_v1_lesson_experiences_by_id_publish",
+        "summary": "POST /api/v1/lesson-experiences/:id/publish",
+        "description": "Verified session plus the RBAC grant `tenant.resource.publish` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "learning"
+        ],
+        "x-module": "learning",
+        "x-permission": "tenant.resource.publish",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/lesson-experiences/{id}/revision": {
+      "post": {
+        "operationId": "learning_post_api_v1_lesson_experiences_by_id_revision",
+        "summary": "POST /api/v1/lesson-experiences/:id/revision",
+        "description": "Verified session plus the RBAC grant `tenant.resource.update` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "learning"
+        ],
+        "x-module": "learning",
+        "x-permission": "tenant.resource.update",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/lesson-experiences/{id}/screen": {
+      "get": {
+        "operationId": "learning_get_api_v1_lesson_experiences_by_id_screen",
+        "summary": "GET /api/v1/lesson-experiences/:id/screen",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "learning"
+        ],
+        "x-module": "learning",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/lesson-experiences/{id}/versions": {
+      "get": {
+        "operationId": "learning_get_api_v1_lesson_experiences_by_id_versions",
+        "summary": "GET /api/v1/lesson-experiences/:id/versions",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "learning"
+        ],
+        "x-module": "learning",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/mail/outbox": {
+      "get": {
+        "operationId": "notifications_get_api_v1_mail_outbox",
+        "summary": "Masked mail outbox rows in scope (platform ops or tenant admin)",
+        "description": "Any verified session.",
+        "tags": [
+          "notifications"
+        ],
+        "x-module": "notifications",
+        "x-permission": "authenticated",
+        "x-schema-status": "documented",
+        "responses": {
+          "200": {
+            "description": "Newest first masked rows; subject/body/vars/secrets are never included.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "scope",
+                        "locale",
+                        "provider",
+                        "summary",
+                        "total",
+                        "limit",
+                        "offset",
+                        "items",
+                        "emptyMessage"
+                      ],
+                      "properties": {
+                        "scope": {
+                          "type": "string",
+                          "enum": [
+                            "platform",
+                            "tenant"
+                          ]
+                        },
+                        "locale": {
+                          "type": "string",
+                          "enum": [
+                            "bn",
+                            "en"
+                          ]
+                        },
+                        "provider": {
+                          "type": "object",
+                          "required": [
+                            "state",
+                            "provider",
+                            "killSwitch",
+                            "proof",
+                            "warnings"
+                          ],
+                          "properties": {
+                            "state": {
+                              "type": "string",
+                              "enum": [
+                                "not_configured",
+                                "configured_unverified",
+                                "proven"
+                              ],
+                              "description": "Configured alone is never proven; proven needs real provider-acceptance or SMTP-verify evidence."
+                            },
+                            "provider": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "killSwitch": {
+                              "type": "boolean"
+                            },
+                            "proof": {
+                              "type": [
+                                "object",
+                                "null"
+                              ],
+                              "properties": {
+                                "at": {
+                                  "type": "string"
+                                },
+                                "evidence": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "at",
+                                "evidence"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "warnings": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "summary": {
+                          "type": "object",
+                          "required": [
+                            "total",
+                            "byStatus",
+                            "backlog",
+                            "inconsistent",
+                            "oldestQueuedAt",
+                            "oldestQueuedAgeSeconds"
+                          ],
+                          "properties": {
+                            "total": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "byStatus": {
+                              "type": "object",
+                              "description": "Zero-filled counts for every mail status, so a missing status is visibly 0, never hidden. sent = provider accepted; delivered only on a matching provider receipt; no_provider mail was NOT sent.",
+                              "additionalProperties": {
+                                "type": "integer",
+                                "minimum": 0
+                              }
+                            },
+                            "backlog": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "inconsistent": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "description": "Rows whose evidence contradicts their status (shown as unknown)."
+                            },
+                            "oldestQueuedAt": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "oldestQueuedAgeSeconds": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ],
+                              "minimum": 0
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "total": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "limit": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 100
+                        },
+                        "offset": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "deliveryId",
+                              "notificationId",
+                              "tenantId",
+                              "templateId",
+                              "category",
+                              "recipient",
+                              "status",
+                              "displayState",
+                              "inconsistent",
+                              "evidenceProblems",
+                              "label",
+                              "reason",
+                              "reasonLabel",
+                              "errorClass",
+                              "attempts",
+                              "nextAttemptAt",
+                              "provider",
+                              "providerMessageIdMasked",
+                              "sentAt",
+                              "deliveredAt",
+                              "createdAt",
+                              "updatedAt"
+                            ],
+                            "properties": {
+                              "deliveryId": {
+                                "type": "string"
+                              },
+                              "notificationId": {
+                                "type": "string"
+                              },
+                              "tenantId": {
+                                "type": "string"
+                              },
+                              "templateId": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "category": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "recipient": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "description": "Masked recipient; the full address never leaves."
+                              },
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "queued",
+                                  "sending",
+                                  "sent",
+                                  "delivered",
+                                  "bounced",
+                                  "suppressed",
+                                  "no_provider",
+                                  "failed",
+                                  "cancelled"
+                                ]
+                              },
+                              "displayState": {
+                                "type": "string",
+                                "enum": [
+                                  "queued",
+                                  "sending",
+                                  "sent",
+                                  "delivered",
+                                  "bounced",
+                                  "suppressed",
+                                  "no_provider",
+                                  "failed",
+                                  "cancelled",
+                                  "unknown"
+                                ],
+                                "description": "unknown when the row's evidence contradicts its status."
+                              },
+                              "inconsistent": {
+                                "type": "boolean"
+                              },
+                              "evidenceProblems": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "label": {
+                                "type": "string"
+                              },
+                              "reason": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "reasonLabel": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "errorClass": {
+                                "type": "string",
+                                "description": "Coarse error class only; raw provider errors never leave."
+                              },
+                              "attempts": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "nextAttemptAt": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "provider": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "providerMessageIdMasked": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "sentAt": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "deliveredAt": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "createdAt": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "updatedAt": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "emptyMessage": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Honest empty-state wording when total is 0, else null."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400 INVALID_REQUEST (limit/offset/status) or INVALID_LOCALE.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "403 FORBIDDEN — neither platform mail ops nor a tenant admin.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "parameters": [
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "description": "Label locale; default bn. Anything else is 400 INVALID_LOCALE.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "bn",
+                "en"
+              ]
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "Optional delivery-status filter; unknown values are 400 INVALID_REQUEST.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "queued",
+                "sending",
+                "sent",
+                "delivered",
+                "bounced",
+                "suppressed",
+                "no_provider",
+                "failed",
+                "cancelled"
+              ]
+            }
+          },
+          {
+            "name": "templateId",
+            "in": "query",
+            "required": false,
+            "description": "Optional template filter.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tenantId",
+            "in": "query",
+            "required": false,
+            "description": "Platform scope only: filter to one tenant. Ignored in tenant scope — body/query can never widen scope.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Integer 1-100, default 50; otherwise 400 INVALID_REQUEST.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Integer >= 0, default 0; otherwise 400 INVALID_REQUEST.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/mail/outbox/{deliveryId}": {
+      "get": {
+        "operationId": "notifications_get_api_v1_mail_outbox_by_deliveryId",
+        "summary": "One masked mail outbox row in scope",
+        "description": "Any verified session.",
+        "tags": [
+          "notifications"
+        ],
+        "x-module": "notifications",
+        "x-permission": "authenticated",
+        "x-schema-status": "documented",
+        "parameters": [
+          {
+            "name": "deliveryId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "description": "Label locale; default bn. Anything else is 400 INVALID_LOCALE.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "bn",
+                "en"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The masked row.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "locale",
+                        "mail"
+                      ],
+                      "properties": {
+                        "locale": {
+                          "type": "string",
+                          "enum": [
+                            "bn",
+                            "en"
+                          ]
+                        },
+                        "mail": {
+                          "type": "object",
+                          "required": [
+                            "deliveryId",
+                            "notificationId",
+                            "tenantId",
+                            "templateId",
+                            "category",
+                            "recipient",
+                            "status",
+                            "displayState",
+                            "inconsistent",
+                            "evidenceProblems",
+                            "label",
+                            "reason",
+                            "reasonLabel",
+                            "errorClass",
+                            "attempts",
+                            "nextAttemptAt",
+                            "provider",
+                            "providerMessageIdMasked",
+                            "sentAt",
+                            "deliveredAt",
+                            "createdAt",
+                            "updatedAt"
+                          ],
+                          "properties": {
+                            "deliveryId": {
+                              "type": "string"
+                            },
+                            "notificationId": {
+                              "type": "string"
+                            },
+                            "tenantId": {
+                              "type": "string"
+                            },
+                            "templateId": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "category": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "recipient": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "description": "Masked recipient; the full address never leaves."
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "queued",
+                                "sending",
+                                "sent",
+                                "delivered",
+                                "bounced",
+                                "suppressed",
+                                "no_provider",
+                                "failed",
+                                "cancelled"
+                              ]
+                            },
+                            "displayState": {
+                              "type": "string",
+                              "enum": [
+                                "queued",
+                                "sending",
+                                "sent",
+                                "delivered",
+                                "bounced",
+                                "suppressed",
+                                "no_provider",
+                                "failed",
+                                "cancelled",
+                                "unknown"
+                              ],
+                              "description": "unknown when the row's evidence contradicts its status."
+                            },
+                            "inconsistent": {
+                              "type": "boolean"
+                            },
+                            "evidenceProblems": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "label": {
+                              "type": "string"
+                            },
+                            "reason": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "reasonLabel": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "errorClass": {
+                              "type": "string",
+                              "description": "Coarse error class only; raw provider errors never leave."
+                            },
+                            "attempts": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "nextAttemptAt": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "provider": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "providerMessageIdMasked": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "sentAt": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "deliveredAt": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "createdAt": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "updatedAt": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            }
+                          },
+                          "additionalProperties": false
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400 INVALID_LOCALE.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "403 FORBIDDEN — neither platform mail ops nor a tenant admin.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404 NOT_FOUND — unknown id, or another tenant's delivery (indistinguishable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/v1/mail/recover-stuck": {
+      "post": {
+        "operationId": "notifications_post_api_v1_mail_recover_stuck",
+        "summary": "Recover deliveries stuck in sending (platform ops)",
+        "description": "Verified session plus the RBAC grant `platform.system.configure` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "notifications"
+        ],
+        "x-module": "notifications",
+        "x-permission": "platform.system.configure",
+        "x-schema-status": "documented",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Stuck sending rows return to queued for a real retry; sent stays 0 — recovery never fabricates a send.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "olderThanMs": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Stuck threshold in ms; default 900000 (15 minutes)."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Recovered count; nothing was sent by this call.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "recovered",
+                        "sent",
+                        "note"
+                      ],
+                      "properties": {
+                        "recovered": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "sent": {
+                          "const": 0
+                        },
+                        "note": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "403 FORBIDDEN — platform mail ops only.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/v1/mail/requeue-no-provider": {
+      "post": {
+        "operationId": "notifications_post_api_v1_mail_requeue_no_provider",
+        "summary": "Requeue no_provider mail after a provider is configured (platform ops)",
+        "description": "Verified session plus the RBAC grant `platform.system.configure` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "notifications"
+        ],
+        "x-module": "notifications",
+        "x-permission": "platform.system.configure",
+        "x-schema-status": "documented",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "No body fields are read. Without a configured provider this is an honest 503 NO_PROVIDER and nothing changes; requeueing is not sending.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "How many deliveries were requeued for real sending.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "requeued",
+                        "sent",
+                        "note"
+                      ],
+                      "properties": {
+                        "requeued": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "sent": {
+                          "const": 0
+                        },
+                        "note": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "403 FORBIDDEN — platform mail ops only.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "description": "503 NO_PROVIDER — no mail provider configured; mail was NOT sent and stays no_provider.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mail/status": {
+      "get": {
+        "operationId": "notifications_get_api_v1_mail_status",
         "summary": "Mail provider + outbox honest state (platform ops or tenant admin)",
         "description": "Any verified session.",
         "tags": [
@@ -521,6 +1759,516 @@
         "x-permission": "tenant.resource.read",
         "x-schema-status": "envelope-only",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/me/earnings": {
+      "get": {
+        "operationId": "earning_get_api_v1_me_earnings",
+        "summary": "GET /api/v1/me/earnings",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "earning"
+        ],
+        "x-module": "earning",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/me/earnings/entries": {
+      "get": {
+        "operationId": "earning_get_api_v1_me_earnings_entries",
+        "summary": "GET /api/v1/me/earnings/entries",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "earning"
+        ],
+        "x-module": "earning",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/me/earnings/export": {
+      "get": {
+        "operationId": "earning_get_api_v1_me_earnings_export",
+        "summary": "GET /api/v1/me/earnings/export",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "earning"
+        ],
+        "x-module": "earning",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/me/earnings/screen": {
+      "get": {
+        "operationId": "earning_get_api_v1_me_earnings_screen",
+        "summary": "GET /api/v1/me/earnings/screen",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "earning"
+        ],
+        "x-module": "earning",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/me/payout-alerts": {
+      "get": {
+        "operationId": "creator_get_api_v1_me_payout_alerts",
+        "summary": "GET /api/v1/me/payout-alerts",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "creator"
+        ],
+        "x-module": "creator",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/me/payout-balance": {
+      "get": {
+        "operationId": "creator_get_api_v1_me_payout_balance",
+        "summary": "GET /api/v1/me/payout-balance",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "creator"
+        ],
+        "x-module": "creator",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/me/payout-methods": {
+      "get": {
+        "operationId": "creator_get_api_v1_me_payout_methods",
+        "summary": "GET /api/v1/me/payout-methods",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "creator"
+        ],
+        "x-module": "creator",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      },
+      "post": {
+        "operationId": "creator_post_api_v1_me_payout_methods",
+        "summary": "POST /api/v1/me/payout-methods",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "creator"
+        ],
+        "x-module": "creator",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/me/payout-methods/{id}/disable": {
+      "post": {
+        "operationId": "creator_post_api_v1_me_payout_methods_by_id_disable",
+        "summary": "POST /api/v1/me/payout-methods/:id/disable",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "creator"
+        ],
+        "x-module": "creator",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/me/payouts": {
+      "get": {
+        "operationId": "creator_get_api_v1_me_payouts",
+        "summary": "GET /api/v1/me/payouts",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "creator"
+        ],
+        "x-module": "creator",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      },
+      "post": {
+        "operationId": "creator_post_api_v1_me_payouts",
+        "summary": "POST /api/v1/me/payouts",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "creator"
+        ],
+        "x-module": "creator",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/me/payouts/screen": {
+      "get": {
+        "operationId": "creator_get_api_v1_me_payouts_screen",
+        "summary": "GET /api/v1/me/payouts/screen",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "creator"
+        ],
+        "x-module": "creator",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/me/payouts/{id}": {
+      "get": {
+        "operationId": "creator_get_api_v1_me_payouts_by_id",
+        "summary": "GET /api/v1/me/payouts/:id",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "creator"
+        ],
+        "x-module": "creator",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/me/payouts/{id}/cancel": {
+      "post": {
+        "operationId": "creator_post_api_v1_me_payouts_by_id_cancel",
+        "summary": "POST /api/v1/me/payouts/:id/cancel",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "creator"
+        ],
+        "x-module": "creator",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "$ref": "#/components/parameters/CsrfToken"
           }
@@ -7467,1640 +9215,3 @@
           "description": "Only limit is read. Kill-switched channels are skipped and counted, quiet-hours deliveries deferred and counted; nothing is fake-sent.",
           "content": {
             "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "limit": {
-                    "type": "number",
-                    "description": "Optional batch cap, read with Number(), floored, default 100, clamped to 1-1000; a non-numeric value falls back to 100. Never an error."
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "What this run actually did.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "summary"
-                      ],
-                      "properties": {
-                        "summary": {
-                          "type": "object",
-                          "required": [
-                            "considered",
-                            "sent",
-                            "delivered",
-                            "failed",
-                            "retried",
-                            "noProvider",
-                            "skippedKillSwitch",
-                            "deferredQuietHours",
-                            "suppressed"
-                          ],
-                          "properties": {
-                            "considered": {
-                              "type": "integer",
-                              "minimum": 0
-                            },
-                            "sent": {
-                              "type": "integer",
-                              "minimum": 0,
-                              "description": "Accepted by an external provider; not delivered."
-                            },
-                            "delivered": {
-                              "type": "integer",
-                              "minimum": 0,
-                              "description": "In-app inbox writes completed."
-                            },
-                            "failed": {
-                              "type": "integer",
-                              "minimum": 0
-                            },
-                            "retried": {
-                              "type": "integer",
-                              "minimum": 0
-                            },
-                            "noProvider": {
-                              "type": "integer",
-                              "minimum": 0,
-                              "description": "External channel with no provider configured; NOT sent."
-                            },
-                            "skippedKillSwitch": {
-                              "type": "integer",
-                              "minimum": 0
-                            },
-                            "deferredQuietHours": {
-                              "type": "integer",
-                              "minimum": 0
-                            },
-                            "suppressed": {
-                              "type": "integer",
-                              "minimum": 0,
-                              "description": "Opted out between enqueue and dispatch; not sent."
-                            }
-                          },
-                          "additionalProperties": false
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      }
-    },
-    "/api/v1/notifications/stats": {
-      "get": {
-        "operationId": "notifications_get_api_v1_notifications_stats",
-        "summary": "Platform-wide notification/delivery counts (ops)",
-        "description": "Verified session plus the RBAC grant `platform.system.configure` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "notifications"
-        ],
-        "x-module": "notifications",
-        "x-permission": "platform.system.configure",
-        "x-schema-status": "documented",
-        "responses": {
-          "200": {
-            "description": "Store totals; byStatus counts deliveries per status (only statuses present appear).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "stats"
-                      ],
-                      "properties": {
-                        "stats": {
-                          "type": "object",
-                          "required": [
-                            "notifications",
-                            "deliveries",
-                            "attempts",
-                            "byStatus"
-                          ],
-                          "properties": {
-                            "notifications": {
-                              "type": "integer",
-                              "minimum": 0
-                            },
-                            "deliveries": {
-                              "type": "integer",
-                              "minimum": 0
-                            },
-                            "attempts": {
-                              "type": "integer",
-                              "minimum": 0
-                            },
-                            "byStatus": {
-                              "type": "object",
-                              "additionalProperties": {
-                                "type": "integer",
-                                "minimum": 0
-                              }
-                            }
-                          },
-                          "additionalProperties": false
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      }
-    },
-    "/api/v1/notifications/{id}": {
-      "get": {
-        "operationId": "notifications_get_api_v1_notifications_by_id",
-        "summary": "Get one notification with its deliveries (moderator+, own tenant)",
-        "description": "Verified session plus the RBAC grant `tenant.content.moderate` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "notifications"
-        ],
-        "x-module": "notifications",
-        "x-permission": "tenant.content.moderate",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The notification record and every delivery row.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "notification",
-                        "deliveries"
-                      ],
-                      "properties": {
-                        "notification": {
-                          "type": "object",
-                          "required": [
-                            "id",
-                            "tenantId",
-                            "userId",
-                            "senderId",
-                            "templateId",
-                            "category",
-                            "locale",
-                            "vars",
-                            "rendered",
-                            "idempotencyKey",
-                            "dedupeKey",
-                            "priority",
-                            "action",
-                            "createdAt"
-                          ],
-                          "properties": {
-                            "id": {
-                              "type": "string"
-                            },
-                            "tenantId": {
-                              "type": "string"
-                            },
-                            "userId": {
-                              "type": "string"
-                            },
-                            "senderId": {
-                              "type": [
-                                "string",
-                                "null"
-                              ],
-                              "description": "Session account, forced server-side on HTTP enqueue."
-                            },
-                            "templateId": {
-                              "type": "string"
-                            },
-                            "category": {
-                              "type": "string",
-                              "enum": [
-                                "security",
-                                "transactional",
-                                "learning",
-                                "social",
-                                "marketing"
-                              ]
-                            },
-                            "locale": {
-                              "type": "string",
-                              "enum": [
-                                "bn",
-                                "en"
-                              ]
-                            },
-                            "vars": {
-                              "type": "object",
-                              "additionalProperties": {
-                                "type": [
-                                  "string",
-                                  "number",
-                                  "boolean"
-                                ]
-                              }
-                            },
-                            "rendered": {
-                              "type": "object",
-                              "required": [
-                                "templateId",
-                                "category",
-                                "locale",
-                                "subject",
-                                "body",
-                                "bodyHtml",
-                                "sms",
-                                "pushTitle",
-                                "pushBody"
-                              ],
-                              "properties": {
-                                "templateId": {
-                                  "type": "string"
-                                },
-                                "category": {
-                                  "type": "string",
-                                  "enum": [
-                                    "security",
-                                    "transactional",
-                                    "learning",
-                                    "social",
-                                    "marketing"
-                                  ]
-                                },
-                                "locale": {
-                                  "type": "string",
-                                  "enum": [
-                                    "bn",
-                                    "en"
-                                  ]
-                                },
-                                "subject": {
-                                  "type": "string"
-                                },
-                                "body": {
-                                  "type": "string"
-                                },
-                                "bodyHtml": {
-                                  "type": "string"
-                                },
-                                "sms": {
-                                  "type": "string"
-                                },
-                                "pushTitle": {
-                                  "type": "string"
-                                },
-                                "pushBody": {
-                                  "type": "string"
-                                }
-                              },
-                              "additionalProperties": false
-                            },
-                            "idempotencyKey": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "dedupeKey": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "priority": {
-                              "type": "integer",
-                              "description": "Higher is processed first."
-                            },
-                            "action": {
-                              "type": [
-                                "object",
-                                "null"
-                              ],
-                              "properties": {
-                                "type": {
-                                  "type": "string"
-                                },
-                                "id": {
-                                  "type": [
-                                    "string",
-                                    "null"
-                                  ]
-                                },
-                                "path": {
-                                  "type": "string",
-                                  "description": "Internal absolute path only; external or protocol-relative URLs are refused at enqueue (400 ACTION_INVALID)."
-                                }
-                              },
-                              "required": [
-                                "type",
-                                "id",
-                                "path"
-                              ],
-                              "additionalProperties": false
-                            },
-                            "createdAt": {
-                              "type": "string",
-                              "format": "date-time"
-                            }
-                          },
-                          "additionalProperties": false
-                        },
-                        "deliveries": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "required": [
-                              "id",
-                              "notificationId",
-                              "tenantId",
-                              "userId",
-                              "channel",
-                              "status",
-                              "reason",
-                              "destination",
-                              "attempts",
-                              "nextAttemptAt",
-                              "provider",
-                              "providerMessageId",
-                              "sentAt",
-                              "deliveredAt",
-                              "readAt",
-                              "lastError",
-                              "createdAt",
-                              "updatedAt"
-                            ],
-                            "properties": {
-                              "id": {
-                                "type": "string"
-                              },
-                              "notificationId": {
-                                "type": "string"
-                              },
-                              "tenantId": {
-                                "type": "string"
-                              },
-                              "userId": {
-                                "type": "string"
-                              },
-                              "channel": {
-                                "type": "string",
-                                "enum": [
-                                  "in_app",
-                                  "email",
-                                  "sms",
-                                  "push"
-                                ]
-                              },
-                              "status": {
-                                "type": "string",
-                                "enum": [
-                                  "queued",
-                                  "sending",
-                                  "sent",
-                                  "delivered",
-                                  "bounced",
-                                  "suppressed",
-                                  "no_provider",
-                                  "failed",
-                                  "cancelled"
-                                ],
-                                "description": "External \"delivered\" is set only by a matching provider receipt; provider acceptance is \"sent\", nothing more. in_app \"delivered\" means the inbox write happened."
-                              },
-                              "reason": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "description": "e.g. channel_opt_out, category_opt_out, quiet_hours, missing_destination, no_provider_configured, retry_scheduled, cancelled_by_caller."
-                              },
-                              "destination": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "description": "Recipient userId for in_app; the external address for host enqueues."
-                              },
-                              "attempts": {
-                                "type": "integer",
-                                "minimum": 0
-                              },
-                              "nextAttemptAt": {
-                                "type": "string",
-                                "format": "date-time"
-                              },
-                              "provider": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "providerMessageId": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "sentAt": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "format": "date-time"
-                              },
-                              "deliveredAt": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "format": "date-time"
-                              },
-                              "readAt": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "format": "date-time"
-                              },
-                              "lastError": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "createdAt": {
-                                "type": "string",
-                                "format": "date-time"
-                              },
-                              "updatedAt": {
-                                "type": "string",
-                                "format": "date-time"
-                              }
-                            },
-                            "additionalProperties": false
-                          }
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "description": "403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "404 NOT_FOUND — unknown id, or a notification from another tenant (indistinguishable).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      }
-    },
-    "/api/v1/notifications/{id}/cancel": {
-      "post": {
-        "operationId": "notifications_post_api_v1_notifications_by_id_cancel",
-        "summary": "Cancel queued deliveries of a notification (moderator+, own tenant)",
-        "description": "Verified session plus the RBAC grant `tenant.content.moderate` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "notifications"
-        ],
-        "x-module": "notifications",
-        "x-permission": "tenant.content.moderate",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "description": "No body fields are read.",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {}
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "The view after cancelling, with how many deliveries were cancelled.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "notification",
-                        "deliveries",
-                        "cancelled"
-                      ],
-                      "properties": {
-                        "notification": {
-                          "type": "object",
-                          "required": [
-                            "id",
-                            "tenantId",
-                            "userId",
-                            "senderId",
-                            "templateId",
-                            "category",
-                            "locale",
-                            "vars",
-                            "rendered",
-                            "idempotencyKey",
-                            "dedupeKey",
-                            "priority",
-                            "action",
-                            "createdAt"
-                          ],
-                          "properties": {
-                            "id": {
-                              "type": "string"
-                            },
-                            "tenantId": {
-                              "type": "string"
-                            },
-                            "userId": {
-                              "type": "string"
-                            },
-                            "senderId": {
-                              "type": [
-                                "string",
-                                "null"
-                              ],
-                              "description": "Session account, forced server-side on HTTP enqueue."
-                            },
-                            "templateId": {
-                              "type": "string"
-                            },
-                            "category": {
-                              "type": "string",
-                              "enum": [
-                                "security",
-                                "transactional",
-                                "learning",
-                                "social",
-                                "marketing"
-                              ]
-                            },
-                            "locale": {
-                              "type": "string",
-                              "enum": [
-                                "bn",
-                                "en"
-                              ]
-                            },
-                            "vars": {
-                              "type": "object",
-                              "additionalProperties": {
-                                "type": [
-                                  "string",
-                                  "number",
-                                  "boolean"
-                                ]
-                              }
-                            },
-                            "rendered": {
-                              "type": "object",
-                              "required": [
-                                "templateId",
-                                "category",
-                                "locale",
-                                "subject",
-                                "body",
-                                "bodyHtml",
-                                "sms",
-                                "pushTitle",
-                                "pushBody"
-                              ],
-                              "properties": {
-                                "templateId": {
-                                  "type": "string"
-                                },
-                                "category": {
-                                  "type": "string",
-                                  "enum": [
-                                    "security",
-                                    "transactional",
-                                    "learning",
-                                    "social",
-                                    "marketing"
-                                  ]
-                                },
-                                "locale": {
-                                  "type": "string",
-                                  "enum": [
-                                    "bn",
-                                    "en"
-                                  ]
-                                },
-                                "subject": {
-                                  "type": "string"
-                                },
-                                "body": {
-                                  "type": "string"
-                                },
-                                "bodyHtml": {
-                                  "type": "string"
-                                },
-                                "sms": {
-                                  "type": "string"
-                                },
-                                "pushTitle": {
-                                  "type": "string"
-                                },
-                                "pushBody": {
-                                  "type": "string"
-                                }
-                              },
-                              "additionalProperties": false
-                            },
-                            "idempotencyKey": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "dedupeKey": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "priority": {
-                              "type": "integer",
-                              "description": "Higher is processed first."
-                            },
-                            "action": {
-                              "type": [
-                                "object",
-                                "null"
-                              ],
-                              "properties": {
-                                "type": {
-                                  "type": "string"
-                                },
-                                "id": {
-                                  "type": [
-                                    "string",
-                                    "null"
-                                  ]
-                                },
-                                "path": {
-                                  "type": "string",
-                                  "description": "Internal absolute path only; external or protocol-relative URLs are refused at enqueue (400 ACTION_INVALID)."
-                                }
-                              },
-                              "required": [
-                                "type",
-                                "id",
-                                "path"
-                              ],
-                              "additionalProperties": false
-                            },
-                            "createdAt": {
-                              "type": "string",
-                              "format": "date-time"
-                            }
-                          },
-                          "additionalProperties": false
-                        },
-                        "deliveries": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "required": [
-                              "id",
-                              "notificationId",
-                              "tenantId",
-                              "userId",
-                              "channel",
-                              "status",
-                              "reason",
-                              "destination",
-                              "attempts",
-                              "nextAttemptAt",
-                              "provider",
-                              "providerMessageId",
-                              "sentAt",
-                              "deliveredAt",
-                              "readAt",
-                              "lastError",
-                              "createdAt",
-                              "updatedAt"
-                            ],
-                            "properties": {
-                              "id": {
-                                "type": "string"
-                              },
-                              "notificationId": {
-                                "type": "string"
-                              },
-                              "tenantId": {
-                                "type": "string"
-                              },
-                              "userId": {
-                                "type": "string"
-                              },
-                              "channel": {
-                                "type": "string",
-                                "enum": [
-                                  "in_app",
-                                  "email",
-                                  "sms",
-                                  "push"
-                                ]
-                              },
-                              "status": {
-                                "type": "string",
-                                "enum": [
-                                  "queued",
-                                  "sending",
-                                  "sent",
-                                  "delivered",
-                                  "bounced",
-                                  "suppressed",
-                                  "no_provider",
-                                  "failed",
-                                  "cancelled"
-                                ],
-                                "description": "External \"delivered\" is set only by a matching provider receipt; provider acceptance is \"sent\", nothing more. in_app \"delivered\" means the inbox write happened."
-                              },
-                              "reason": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "description": "e.g. channel_opt_out, category_opt_out, quiet_hours, missing_destination, no_provider_configured, retry_scheduled, cancelled_by_caller."
-                              },
-                              "destination": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "description": "Recipient userId for in_app; the external address for host enqueues."
-                              },
-                              "attempts": {
-                                "type": "integer",
-                                "minimum": 0
-                              },
-                              "nextAttemptAt": {
-                                "type": "string",
-                                "format": "date-time"
-                              },
-                              "provider": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "providerMessageId": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "sentAt": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "format": "date-time"
-                              },
-                              "deliveredAt": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "format": "date-time"
-                              },
-                              "readAt": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "format": "date-time"
-                              },
-                              "lastError": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "createdAt": {
-                                "type": "string",
-                                "format": "date-time"
-                              },
-                              "updatedAt": {
-                                "type": "string",
-                                "format": "date-time"
-                              }
-                            },
-                            "additionalProperties": false
-                          }
-                        },
-                        "cancelled": {
-                          "type": "integer",
-                          "minimum": 1
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "description": "403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "404 NOT_FOUND — unknown id, or another tenant's notification.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "409 NOT_CANCELLABLE — no queued/no_provider delivery remains (already delivered/suppressed/failed/cancelled).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      }
-    },
-    "/api/v1/openapi.json": {
-      "get": {
-        "operationId": "server_get_api_v1_openapi_json",
-        "summary": "GET /api/v1/openapi.json",
-        "description": "Verified session plus the RBAC grant `platform.audit.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "server"
-        ],
-        "x-module": "server",
-        "x-permission": "platform.audit.read",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/ops/creator-profiles/{id}/audit": {
-      "get": {
-        "operationId": "creator_get_api_v1_ops_creator_profiles_by_id_audit",
-        "summary": "GET /api/v1/ops/creator-profiles/:id/audit",
-        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "creator"
-        ],
-        "x-module": "creator",
-        "x-permission": "tenant.resource.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/ops/creator-profiles/{id}/receipt-identity": {
-      "get": {
-        "operationId": "creator_get_api_v1_ops_creator_profiles_by_id_receipt_identity",
-        "summary": "GET /api/v1/ops/creator-profiles/:id/receipt-identity",
-        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "creator"
-        ],
-        "x-module": "creator",
-        "x-permission": "tenant.resource.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/ops/creator-profiles/{id}/reinstate": {
-      "post": {
-        "operationId": "creator_post_api_v1_ops_creator_profiles_by_id_reinstate",
-        "summary": "POST /api/v1/ops/creator-profiles/:id/reinstate",
-        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "creator"
-        ],
-        "x-module": "creator",
-        "x-permission": "tenant.resource.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/ops/creator-profiles/{id}/suspend": {
-      "post": {
-        "operationId": "creator_post_api_v1_ops_creator_profiles_by_id_suspend",
-        "summary": "POST /api/v1/ops/creator-profiles/:id/suspend",
-        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "creator"
-        ],
-        "x-module": "creator",
-        "x-permission": "tenant.resource.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/ops/creator-profiles/{id}/verification/{verificationId}/decision": {
-      "post": {
-        "operationId": "creator_post_api_v1_ops_creator_profiles_by_id_verification_by_verificationId_decision",
-        "summary": "POST /api/v1/ops/creator-profiles/:id/verification/:verificationId/decision",
-        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "creator"
-        ],
-        "x-module": "creator",
-        "x-permission": "tenant.resource.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "verificationId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/ops/creator-profiles/{id}/verification/{verificationId}/revoke": {
-      "post": {
-        "operationId": "creator_post_api_v1_ops_creator_profiles_by_id_verification_by_verificationId_revoke",
-        "summary": "POST /api/v1/ops/creator-profiles/:id/verification/:verificationId/revoke",
-        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "creator"
-        ],
-        "x-module": "creator",
-        "x-permission": "tenant.resource.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "verificationId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/orders": {
-      "get": {
-        "operationId": "shop_get_api_v1_orders",
-        "summary": "GET /api/v1/orders",
-        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "shop"
-        ],
-        "x-module": "shop",
-        "x-permission": "tenant.resource.read",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      },
-      "post": {
-        "operationId": "shop_post_api_v1_orders",
-        "summary": "POST /api/v1/orders",
-        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "shop"
-        ],
-        "x-module": "shop",
-        "x-permission": "tenant.resource.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/orders/me": {
-      "get": {
-        "operationId": "shop_get_api_v1_orders_me",
-        "summary": "GET /api/v1/orders/me",
-        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "shop"
-        ],
-        "x-module": "shop",
-        "x-permission": "tenant.resource.read",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/orders/me/screen": {
-      "get": {
-        "operationId": "shop_get_api_v1_orders_me_screen",
-        "summary": "GET /api/v1/orders/me/screen",
-        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "shop"
-        ],
-        "x-module": "shop",
-        "x-permission": "tenant.resource.read",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/orders/sold": {
-      "get": {
-        "operationId": "shop_get_api_v1_orders_sold",
-        "summary": "GET /api/v1/orders/sold",
-        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "shop"
-        ],
-        "x-module": "shop",
-        "x-permission": "tenant.resource.read",
-        "x-schema-status": "envelope-only",
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/orders/{id}": {
-      "get": {
-        "operationId": "shop_get_api_v1_orders_by_id",
-        "summary": "GET /api/v1/orders/:id",
-        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "shop"
-        ],
-        "x-module": "shop",
-        "x-permission": "tenant.resource.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/orders/{id}/access": {
-      "get": {
-        "operationId": "shop_get_api_v1_orders_by_id_access",
-        "summary": "GET /api/v1/orders/:id/access",
-        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "shop"
-        ],
-        "x-module": "shop",
-        "x-permission": "tenant.resource.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/orders/{id}/audit": {
-      "get": {
-        "operationId": "shop_get_api_v1_orders_by_id_audit",
-        "summary": "GET /api/v1/orders/:id/audit",
-        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "shop"
-        ],
-        "x-module": "shop",
-        "x-permission": "tenant.resource.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {

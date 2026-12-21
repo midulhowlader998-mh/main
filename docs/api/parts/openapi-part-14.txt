@@ -1,3 +1,1178 @@
+            "description": "Default published. Any other value needs a content-admin membership (owner/admin/manager), else 403 ADMIN_REQUIRED; an unknown status then simply matches nothing.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Integer 1-100, default 50; non-integer query is 400 INVALID_QUERY, out of range 400 VALIDATION.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Integer 0-1000000, default 0.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "operationId": "language_post_api_v1_language_frames",
+        "summary": "Create a draft sentence frame (content admin)",
+        "description": "Verified session plus the RBAC grant `tenant.resource.create` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "language"
+        ],
+        "x-module": "language",
+        "x-permission": "tenant.resource.create",
+        "x-schema-status": "documented",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "languageCode",
+                  "pattern",
+                  "slots",
+                  "cefr",
+                  "source"
+                ],
+                "properties": {
+                  "languageCode": {
+                    "type": "string",
+                    "pattern": "^[a-z]{2,3}(-[A-Za-z]{2,4}){0,2}$",
+                    "description": "BCP-47-ish tag (en, bn, en-GB, zh-Hans); normalised (primary lower, region upper, script title-case). Invalid is 400 VALIDATION."
+                  },
+                  "pattern": {
+                    "type": "string",
+                    "maxLength": 300,
+                    "description": "Trimmed, 1-300 chars, at least one {slot}."
+                  },
+                  "glossBn": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 300,
+                    "description": "Optional; absent/null/empty becomes null."
+                  },
+                  "slots": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "object",
+                      "required": [
+                        "promptBn",
+                        "options"
+                      ],
+                      "properties": {
+                        "promptBn": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "maxLength": 200
+                        },
+                        "options": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "value",
+                              "glossBn"
+                            ],
+                            "properties": {
+                              "value": {
+                                "type": "string",
+                                "maxLength": 120
+                              },
+                              "glossBn": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "maxLength": 200
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "minItems": 2,
+                          "description": "At least 2 unique (normalised) fillers."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "description": "Every pattern slot declared with >= 2 unique options; no unused declarations."
+                  },
+                  "transforms": {
+                    "type": [
+                      "array",
+                      "null"
+                    ],
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "kind",
+                        "pattern"
+                      ],
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "question",
+                            "negative",
+                            "past",
+                            "future",
+                            "plural",
+                            "polite",
+                            "other"
+                          ]
+                        },
+                        "pattern": {
+                          "type": "string",
+                          "maxLength": 300
+                        },
+                        "instructionBn": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "maxLength": 300
+                        },
+                        "instructionEn": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "maxLength": 300
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "description": "Absent/null means []; kinds unique, patterns use only declared slots."
+                  },
+                  "alternatives": {
+                    "type": [
+                      "array",
+                      "null"
+                    ],
+                    "items": {
+                      "type": "string",
+                      "maxLength": 300
+                    },
+                    "description": "Absent/null means []; accepted alternative sentences or slot patterns."
+                  },
+                  "cefr": {
+                    "type": "string",
+                    "enum": [
+                      "A1",
+                      "A2",
+                      "B1",
+                      "B2",
+                      "C1",
+                      "C2"
+                    ]
+                  },
+                  "source": {
+                    "type": "string",
+                    "maxLength": 500,
+                    "description": "Mandatory provenance (pack imports may supply it at pack level)."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Draft frame; publish it before learners can drill it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "tenantId",
+                        "languageCode",
+                        "cefr",
+                        "source",
+                        "pattern",
+                        "glossBn",
+                        "slots",
+                        "transforms",
+                        "alternatives",
+                        "status",
+                        "createdBy",
+                        "createdAt",
+                        "updatedAt",
+                        "version"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "tenantId": {
+                          "type": "string"
+                        },
+                        "languageCode": {
+                          "type": "string"
+                        },
+                        "cefr": {
+                          "type": "string",
+                          "enum": [
+                            "A1",
+                            "A2",
+                            "B1",
+                            "B2",
+                            "C1",
+                            "C2"
+                          ]
+                        },
+                        "source": {
+                          "type": "string",
+                          "maxLength": 500
+                        },
+                        "pattern": {
+                          "type": "string",
+                          "maxLength": 300,
+                          "description": "Sentence pattern with at least one {slot}."
+                        },
+                        "glossBn": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "maxLength": 300
+                        },
+                        "slots": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": "object",
+                            "required": [
+                              "promptBn",
+                              "options"
+                            ],
+                            "properties": {
+                              "promptBn": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "maxLength": 200
+                              },
+                              "options": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "required": [
+                                    "value",
+                                    "glossBn"
+                                  ],
+                                  "properties": {
+                                    "value": {
+                                      "type": "string",
+                                      "maxLength": 120
+                                    },
+                                    "glossBn": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ],
+                                      "maxLength": 200
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "minItems": 2,
+                                "description": "At least 2 unique (normalised) fillers."
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "description": "Exactly the slots used in pattern; unused declarations are refused."
+                        },
+                        "transforms": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "kind",
+                              "pattern",
+                              "instructionBn",
+                              "instructionEn"
+                            ],
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "question",
+                                  "negative",
+                                  "past",
+                                  "future",
+                                  "plural",
+                                  "polite",
+                                  "other"
+                                ]
+                              },
+                              "pattern": {
+                                "type": "string",
+                                "maxLength": 300
+                              },
+                              "instructionBn": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "maxLength": 300
+                              },
+                              "instructionEn": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "maxLength": 300
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "description": "Kinds unique per frame; patterns use only declared slots."
+                        },
+                        "alternatives": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 300
+                          }
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "draft",
+                            "published",
+                            "archived"
+                          ]
+                        },
+                        "createdBy": {
+                          "type": "string"
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "version": {
+                          "type": "integer",
+                          "minimum": 1
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400 VALIDATION — pattern/slots/transforms rules, cefr or missing provenance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "403 ADMIN_REQUIRED — content writes need owner/admin/manager membership; a member/viewer is a learner here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "description": "503 MODULE_DISABLED — language contentImport (or module) kill-switch off; reads stay available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/language/frames/{id}/archive": {
+      "post": {
+        "operationId": "language_post_api_v1_language_frames_by_id_archive",
+        "summary": "Publish/archive a frame (content admin)",
+        "description": "Verified session plus the RBAC grant `tenant.resource.publish` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "language"
+        ],
+        "x-module": "language",
+        "x-permission": "tenant.resource.publish",
+        "x-schema-status": "documented",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "No body fields are read; an empty JSON object (or empty body) is the whole request and unknown fields are ignored.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated frame; repeating the same transition is allowed and bumps version.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "tenantId",
+                        "languageCode",
+                        "cefr",
+                        "source",
+                        "pattern",
+                        "glossBn",
+                        "slots",
+                        "transforms",
+                        "alternatives",
+                        "status",
+                        "createdBy",
+                        "createdAt",
+                        "updatedAt",
+                        "version"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "tenantId": {
+                          "type": "string"
+                        },
+                        "languageCode": {
+                          "type": "string"
+                        },
+                        "cefr": {
+                          "type": "string",
+                          "enum": [
+                            "A1",
+                            "A2",
+                            "B1",
+                            "B2",
+                            "C1",
+                            "C2"
+                          ]
+                        },
+                        "source": {
+                          "type": "string",
+                          "maxLength": 500
+                        },
+                        "pattern": {
+                          "type": "string",
+                          "maxLength": 300,
+                          "description": "Sentence pattern with at least one {slot}."
+                        },
+                        "glossBn": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "maxLength": 300
+                        },
+                        "slots": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": "object",
+                            "required": [
+                              "promptBn",
+                              "options"
+                            ],
+                            "properties": {
+                              "promptBn": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "maxLength": 200
+                              },
+                              "options": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "required": [
+                                    "value",
+                                    "glossBn"
+                                  ],
+                                  "properties": {
+                                    "value": {
+                                      "type": "string",
+                                      "maxLength": 120
+                                    },
+                                    "glossBn": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ],
+                                      "maxLength": 200
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "minItems": 2,
+                                "description": "At least 2 unique (normalised) fillers."
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "description": "Exactly the slots used in pattern; unused declarations are refused."
+                        },
+                        "transforms": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "kind",
+                              "pattern",
+                              "instructionBn",
+                              "instructionEn"
+                            ],
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "question",
+                                  "negative",
+                                  "past",
+                                  "future",
+                                  "plural",
+                                  "polite",
+                                  "other"
+                                ]
+                              },
+                              "pattern": {
+                                "type": "string",
+                                "maxLength": 300
+                              },
+                              "instructionBn": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "maxLength": 300
+                              },
+                              "instructionEn": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "maxLength": 300
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "description": "Kinds unique per frame; patterns use only declared slots."
+                        },
+                        "alternatives": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 300
+                          }
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "draft",
+                            "published",
+                            "archived"
+                          ]
+                        },
+                        "createdBy": {
+                          "type": "string"
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "version": {
+                          "type": "integer",
+                          "minimum": 1
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "403 ADMIN_REQUIRED — content writes need owner/admin/manager membership; a member/viewer is a learner here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404 NOT_FOUND — unknown or another tenant's frame.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409 INVALID_STATE — an archived frame cannot be published.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "description": "503 MODULE_DISABLED — language contentImport (or module) kill-switch off; reads stay available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/language/frames/{id}/publish": {
+      "post": {
+        "operationId": "language_post_api_v1_language_frames_by_id_publish",
+        "summary": "Publish/archive a frame (content admin)",
+        "description": "Verified session plus the RBAC grant `tenant.resource.publish` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "language"
+        ],
+        "x-module": "language",
+        "x-permission": "tenant.resource.publish",
+        "x-schema-status": "documented",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "No body fields are read; an empty JSON object (or empty body) is the whole request and unknown fields are ignored.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated frame; repeating the same transition is allowed and bumps version.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "tenantId",
+                        "languageCode",
+                        "cefr",
+                        "source",
+                        "pattern",
+                        "glossBn",
+                        "slots",
+                        "transforms",
+                        "alternatives",
+                        "status",
+                        "createdBy",
+                        "createdAt",
+                        "updatedAt",
+                        "version"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "tenantId": {
+                          "type": "string"
+                        },
+                        "languageCode": {
+                          "type": "string"
+                        },
+                        "cefr": {
+                          "type": "string",
+                          "enum": [
+                            "A1",
+                            "A2",
+                            "B1",
+                            "B2",
+                            "C1",
+                            "C2"
+                          ]
+                        },
+                        "source": {
+                          "type": "string",
+                          "maxLength": 500
+                        },
+                        "pattern": {
+                          "type": "string",
+                          "maxLength": 300,
+                          "description": "Sentence pattern with at least one {slot}."
+                        },
+                        "glossBn": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "maxLength": 300
+                        },
+                        "slots": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": "object",
+                            "required": [
+                              "promptBn",
+                              "options"
+                            ],
+                            "properties": {
+                              "promptBn": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "maxLength": 200
+                              },
+                              "options": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "required": [
+                                    "value",
+                                    "glossBn"
+                                  ],
+                                  "properties": {
+                                    "value": {
+                                      "type": "string",
+                                      "maxLength": 120
+                                    },
+                                    "glossBn": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ],
+                                      "maxLength": 200
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "minItems": 2,
+                                "description": "At least 2 unique (normalised) fillers."
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "description": "Exactly the slots used in pattern; unused declarations are refused."
+                        },
+                        "transforms": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "kind",
+                              "pattern",
+                              "instructionBn",
+                              "instructionEn"
+                            ],
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "question",
+                                  "negative",
+                                  "past",
+                                  "future",
+                                  "plural",
+                                  "polite",
+                                  "other"
+                                ]
+                              },
+                              "pattern": {
+                                "type": "string",
+                                "maxLength": 300
+                              },
+                              "instructionBn": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "maxLength": 300
+                              },
+                              "instructionEn": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "maxLength": 300
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "description": "Kinds unique per frame; patterns use only declared slots."
+                        },
+                        "alternatives": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 300
+                          }
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "draft",
+                            "published",
+                            "archived"
+                          ]
+                        },
+                        "createdBy": {
+                          "type": "string"
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "version": {
+                          "type": "integer",
+                          "minimum": 1
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "403 ADMIN_REQUIRED — content writes need owner/admin/manager membership; a member/viewer is a learner here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404 NOT_FOUND — unknown or another tenant's frame.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409 INVALID_STATE — an archived frame cannot be published.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "description": "503 MODULE_DISABLED — language contentImport (or module) kill-switch off; reads stay available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/language/health": {
+      "get": {
+        "operationId": "language_get_api_v1_language_health",
+        "summary": "Language module health and kill-switch flags (public)",
+        "description": "Public: no session required.",
+        "tags": [
+          "language"
+        ],
+        "x-module": "language",
+        "x-permission": "public",
+        "x-schema-status": "documented",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Module flag state; no content or learner data.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "module",
+                        "enabled",
+                        "flags"
+                      ],
+                      "properties": {
+                        "module": {
+                          "type": "string",
+                          "const": "language"
+                        },
+                        "enabled": {
+                          "type": "boolean",
+                          "description": "The module flag only; sub-flags are in flags."
+                        },
+                        "flags": {
+                          "type": "object",
+                          "required": [
+                            "module",
+                            "reviews",
+                            "drills",
+                            "contentImport"
+                          ],
+                          "properties": {
+                            "module": {
+                              "type": "boolean"
+                            },
+                            "reviews": {
+                              "type": "boolean"
+                            },
+                            "drills": {
+                              "type": "boolean"
+                            },
+                            "contentImport": {
+                              "type": "boolean"
+                            }
+                          },
+                          "additionalProperties": false
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/v1/language/kill-switch": {
+      "get": {
+        "operationId": "language_get_api_v1_language_kill_switch",
+        "summary": "Language kill-switch snapshot (ops)",
+        "description": "Verified session plus the RBAC grant `platform.audit.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "language"
+        ],
+        "x-module": "language",
+        "x-permission": "platform.audit.read",
+        "x-schema-status": "documented",
+        "responses": {
+          "200": {
+            "description": "Flags and history; reads stay available while off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "flags",
+                        "history"
+                      ],
+                      "properties": {
+                        "flags": {
+                          "type": "object",
+                          "required": [
+                            "module",
+                            "reviews",
+                            "drills",
+                            "contentImport"
                           ],
                           "properties": {
                             "module": {
@@ -9345,1241 +10520,3 @@
     "/api/v1/lesson-experiences/{id}/preview": {
       "get": {
         "operationId": "learning_get_api_v1_lesson_experiences_by_id_preview",
-        "summary": "GET /api/v1/lesson-experiences/:id/preview",
-        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "learning"
-        ],
-        "x-module": "learning",
-        "x-permission": "tenant.resource.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/lesson-experiences/{id}/progress": {
-      "post": {
-        "operationId": "learning_post_api_v1_lesson_experiences_by_id_progress",
-        "summary": "POST /api/v1/lesson-experiences/:id/progress",
-        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "learning"
-        ],
-        "x-module": "learning",
-        "x-permission": "tenant.resource.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/lesson-experiences/{id}/publish": {
-      "post": {
-        "operationId": "learning_post_api_v1_lesson_experiences_by_id_publish",
-        "summary": "POST /api/v1/lesson-experiences/:id/publish",
-        "description": "Verified session plus the RBAC grant `tenant.resource.publish` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "learning"
-        ],
-        "x-module": "learning",
-        "x-permission": "tenant.resource.publish",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/lesson-experiences/{id}/revision": {
-      "post": {
-        "operationId": "learning_post_api_v1_lesson_experiences_by_id_revision",
-        "summary": "POST /api/v1/lesson-experiences/:id/revision",
-        "description": "Verified session plus the RBAC grant `tenant.resource.update` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "learning"
-        ],
-        "x-module": "learning",
-        "x-permission": "tenant.resource.update",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/lesson-experiences/{id}/screen": {
-      "get": {
-        "operationId": "learning_get_api_v1_lesson_experiences_by_id_screen",
-        "summary": "GET /api/v1/lesson-experiences/:id/screen",
-        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "learning"
-        ],
-        "x-module": "learning",
-        "x-permission": "tenant.resource.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/lesson-experiences/{id}/versions": {
-      "get": {
-        "operationId": "learning_get_api_v1_lesson_experiences_by_id_versions",
-        "summary": "GET /api/v1/lesson-experiences/:id/versions",
-        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "learning"
-        ],
-        "x-module": "learning",
-        "x-permission": "tenant.resource.read",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/mail/outbox": {
-      "get": {
-        "operationId": "notifications_get_api_v1_mail_outbox",
-        "summary": "Masked mail outbox rows in scope (platform ops or tenant admin)",
-        "description": "Any verified session.",
-        "tags": [
-          "notifications"
-        ],
-        "x-module": "notifications",
-        "x-permission": "authenticated",
-        "x-schema-status": "documented",
-        "responses": {
-          "200": {
-            "description": "Newest first masked rows; subject/body/vars/secrets are never included.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "scope",
-                        "locale",
-                        "provider",
-                        "summary",
-                        "total",
-                        "limit",
-                        "offset",
-                        "items",
-                        "emptyMessage"
-                      ],
-                      "properties": {
-                        "scope": {
-                          "type": "string",
-                          "enum": [
-                            "platform",
-                            "tenant"
-                          ]
-                        },
-                        "locale": {
-                          "type": "string",
-                          "enum": [
-                            "bn",
-                            "en"
-                          ]
-                        },
-                        "provider": {
-                          "type": "object",
-                          "required": [
-                            "state",
-                            "provider",
-                            "killSwitch",
-                            "proof",
-                            "warnings"
-                          ],
-                          "properties": {
-                            "state": {
-                              "type": "string",
-                              "enum": [
-                                "not_configured",
-                                "configured_unverified",
-                                "proven"
-                              ],
-                              "description": "Configured alone is never proven; proven needs real provider-acceptance or SMTP-verify evidence."
-                            },
-                            "provider": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "killSwitch": {
-                              "type": "boolean"
-                            },
-                            "proof": {
-                              "type": [
-                                "object",
-                                "null"
-                              ],
-                              "properties": {
-                                "at": {
-                                  "type": "string"
-                                },
-                                "evidence": {
-                                  "type": "string"
-                                }
-                              },
-                              "required": [
-                                "at",
-                                "evidence"
-                              ],
-                              "additionalProperties": false
-                            },
-                            "warnings": {
-                              "type": "array",
-                              "items": {
-                                "type": "string"
-                              }
-                            }
-                          },
-                          "additionalProperties": false
-                        },
-                        "summary": {
-                          "type": "object",
-                          "required": [
-                            "total",
-                            "byStatus",
-                            "backlog",
-                            "inconsistent",
-                            "oldestQueuedAt",
-                            "oldestQueuedAgeSeconds"
-                          ],
-                          "properties": {
-                            "total": {
-                              "type": "integer",
-                              "minimum": 0
-                            },
-                            "byStatus": {
-                              "type": "object",
-                              "description": "Zero-filled counts for every mail status, so a missing status is visibly 0, never hidden. sent = provider accepted; delivered only on a matching provider receipt; no_provider mail was NOT sent.",
-                              "additionalProperties": {
-                                "type": "integer",
-                                "minimum": 0
-                              }
-                            },
-                            "backlog": {
-                              "type": "integer",
-                              "minimum": 0
-                            },
-                            "inconsistent": {
-                              "type": "integer",
-                              "minimum": 0,
-                              "description": "Rows whose evidence contradicts their status (shown as unknown)."
-                            },
-                            "oldestQueuedAt": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "oldestQueuedAgeSeconds": {
-                              "type": [
-                                "integer",
-                                "null"
-                              ],
-                              "minimum": 0
-                            }
-                          },
-                          "additionalProperties": false
-                        },
-                        "total": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "limit": {
-                          "type": "integer",
-                          "minimum": 1,
-                          "maximum": 100
-                        },
-                        "offset": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "items": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "required": [
-                              "deliveryId",
-                              "notificationId",
-                              "tenantId",
-                              "templateId",
-                              "category",
-                              "recipient",
-                              "status",
-                              "displayState",
-                              "inconsistent",
-                              "evidenceProblems",
-                              "label",
-                              "reason",
-                              "reasonLabel",
-                              "errorClass",
-                              "attempts",
-                              "nextAttemptAt",
-                              "provider",
-                              "providerMessageIdMasked",
-                              "sentAt",
-                              "deliveredAt",
-                              "createdAt",
-                              "updatedAt"
-                            ],
-                            "properties": {
-                              "deliveryId": {
-                                "type": "string"
-                              },
-                              "notificationId": {
-                                "type": "string"
-                              },
-                              "tenantId": {
-                                "type": "string"
-                              },
-                              "templateId": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "category": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "recipient": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ],
-                                "description": "Masked recipient; the full address never leaves."
-                              },
-                              "status": {
-                                "type": "string",
-                                "enum": [
-                                  "queued",
-                                  "sending",
-                                  "sent",
-                                  "delivered",
-                                  "bounced",
-                                  "suppressed",
-                                  "no_provider",
-                                  "failed",
-                                  "cancelled"
-                                ]
-                              },
-                              "displayState": {
-                                "type": "string",
-                                "enum": [
-                                  "queued",
-                                  "sending",
-                                  "sent",
-                                  "delivered",
-                                  "bounced",
-                                  "suppressed",
-                                  "no_provider",
-                                  "failed",
-                                  "cancelled",
-                                  "unknown"
-                                ],
-                                "description": "unknown when the row's evidence contradicts its status."
-                              },
-                              "inconsistent": {
-                                "type": "boolean"
-                              },
-                              "evidenceProblems": {
-                                "type": "array",
-                                "items": {
-                                  "type": "string"
-                                }
-                              },
-                              "label": {
-                                "type": "string"
-                              },
-                              "reason": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "reasonLabel": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "errorClass": {
-                                "type": "string",
-                                "description": "Coarse error class only; raw provider errors never leave."
-                              },
-                              "attempts": {
-                                "type": "integer",
-                                "minimum": 0
-                              },
-                              "nextAttemptAt": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "provider": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "providerMessageIdMasked": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "sentAt": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "deliveredAt": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "createdAt": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "updatedAt": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              }
-                            },
-                            "additionalProperties": false
-                          }
-                        },
-                        "emptyMessage": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "description": "Honest empty-state wording when total is 0, else null."
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "400 INVALID_REQUEST (limit/offset/status) or INVALID_LOCALE.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "description": "403 FORBIDDEN — neither platform mail ops nor a tenant admin.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        },
-        "parameters": [
-          {
-            "name": "locale",
-            "in": "query",
-            "required": false,
-            "description": "Label locale; default bn. Anything else is 400 INVALID_LOCALE.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "bn",
-                "en"
-              ]
-            }
-          },
-          {
-            "name": "status",
-            "in": "query",
-            "required": false,
-            "description": "Optional delivery-status filter; unknown values are 400 INVALID_REQUEST.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "queued",
-                "sending",
-                "sent",
-                "delivered",
-                "bounced",
-                "suppressed",
-                "no_provider",
-                "failed",
-                "cancelled"
-              ]
-            }
-          },
-          {
-            "name": "templateId",
-            "in": "query",
-            "required": false,
-            "description": "Optional template filter.",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "tenantId",
-            "in": "query",
-            "required": false,
-            "description": "Platform scope only: filter to one tenant. Ignored in tenant scope — body/query can never widen scope.",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "description": "Integer 1-100, default 50; otherwise 400 INVALID_REQUEST.",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "offset",
-            "in": "query",
-            "required": false,
-            "description": "Integer >= 0, default 0; otherwise 400 INVALID_REQUEST.",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ]
-      }
-    },
-    "/api/v1/mail/outbox/{deliveryId}": {
-      "get": {
-        "operationId": "notifications_get_api_v1_mail_outbox_by_deliveryId",
-        "summary": "One masked mail outbox row in scope",
-        "description": "Any verified session.",
-        "tags": [
-          "notifications"
-        ],
-        "x-module": "notifications",
-        "x-permission": "authenticated",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "name": "deliveryId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "locale",
-            "in": "query",
-            "required": false,
-            "description": "Label locale; default bn. Anything else is 400 INVALID_LOCALE.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "bn",
-                "en"
-              ]
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The masked row.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "locale",
-                        "mail"
-                      ],
-                      "properties": {
-                        "locale": {
-                          "type": "string",
-                          "enum": [
-                            "bn",
-                            "en"
-                          ]
-                        },
-                        "mail": {
-                          "type": "object",
-                          "required": [
-                            "deliveryId",
-                            "notificationId",
-                            "tenantId",
-                            "templateId",
-                            "category",
-                            "recipient",
-                            "status",
-                            "displayState",
-                            "inconsistent",
-                            "evidenceProblems",
-                            "label",
-                            "reason",
-                            "reasonLabel",
-                            "errorClass",
-                            "attempts",
-                            "nextAttemptAt",
-                            "provider",
-                            "providerMessageIdMasked",
-                            "sentAt",
-                            "deliveredAt",
-                            "createdAt",
-                            "updatedAt"
-                          ],
-                          "properties": {
-                            "deliveryId": {
-                              "type": "string"
-                            },
-                            "notificationId": {
-                              "type": "string"
-                            },
-                            "tenantId": {
-                              "type": "string"
-                            },
-                            "templateId": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "category": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "recipient": {
-                              "type": [
-                                "string",
-                                "null"
-                              ],
-                              "description": "Masked recipient; the full address never leaves."
-                            },
-                            "status": {
-                              "type": "string",
-                              "enum": [
-                                "queued",
-                                "sending",
-                                "sent",
-                                "delivered",
-                                "bounced",
-                                "suppressed",
-                                "no_provider",
-                                "failed",
-                                "cancelled"
-                              ]
-                            },
-                            "displayState": {
-                              "type": "string",
-                              "enum": [
-                                "queued",
-                                "sending",
-                                "sent",
-                                "delivered",
-                                "bounced",
-                                "suppressed",
-                                "no_provider",
-                                "failed",
-                                "cancelled",
-                                "unknown"
-                              ],
-                              "description": "unknown when the row's evidence contradicts its status."
-                            },
-                            "inconsistent": {
-                              "type": "boolean"
-                            },
-                            "evidenceProblems": {
-                              "type": "array",
-                              "items": {
-                                "type": "string"
-                              }
-                            },
-                            "label": {
-                              "type": "string"
-                            },
-                            "reason": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "reasonLabel": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "errorClass": {
-                              "type": "string",
-                              "description": "Coarse error class only; raw provider errors never leave."
-                            },
-                            "attempts": {
-                              "type": "integer",
-                              "minimum": 0
-                            },
-                            "nextAttemptAt": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "provider": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "providerMessageIdMasked": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "sentAt": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "deliveredAt": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "createdAt": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "updatedAt": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            }
-                          },
-                          "additionalProperties": false
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "400 INVALID_LOCALE.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "description": "403 FORBIDDEN — neither platform mail ops nor a tenant admin.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "404 NOT_FOUND — unknown id, or another tenant's delivery (indistinguishable).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      }
-    },
-    "/api/v1/mail/recover-stuck": {
-      "post": {
-        "operationId": "notifications_post_api_v1_mail_recover_stuck",
-        "summary": "Recover deliveries stuck in sending (platform ops)",
-        "description": "Verified session plus the RBAC grant `platform.system.configure` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "notifications"
-        ],
-        "x-module": "notifications",
-        "x-permission": "platform.system.configure",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "description": "Stuck sending rows return to queued for a real retry; sent stays 0 — recovery never fabricates a send.",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "olderThanMs": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "description": "Stuck threshold in ms; default 900000 (15 minutes)."
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Recovered count; nothing was sent by this call.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "recovered",
-                        "sent",
-                        "note"
-                      ],
-                      "properties": {
-                        "recovered": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "sent": {
-                          "const": 0
-                        },
-                        "note": {
-                          "type": "string"
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "description": "403 FORBIDDEN — platform mail ops only.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      }
-    },
-    "/api/v1/mail/requeue-no-provider": {
-      "post": {
-        "operationId": "notifications_post_api_v1_mail_requeue_no_provider",
-        "summary": "Requeue no_provider mail after a provider is configured (platform ops)",
-        "description": "Verified session plus the RBAC grant `platform.system.configure` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "notifications"
-        ],
-        "x-module": "notifications",
-        "x-permission": "platform.system.configure",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "description": "No body fields are read. Without a configured provider this is an honest 503 NO_PROVIDER and nothing changes; requeueing is not sending.",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {}
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "How many deliveries were requeued for real sending.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "requeued",
-                        "sent",
-                        "note"
-                      ],
-                      "properties": {
-                        "requeued": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "sent": {
-                          "const": 0
-                        },
-                        "note": {
-                          "type": "string"
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "description": "403 FORBIDDEN — platform mail ops only.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "503": {
-            "description": "503 NO_PROVIDER — no mail provider configured; mail was NOT sent and stays no_provider.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/mail/status": {
-      "get": {
-        "operationId": "notifications_get_api_v1_mail_status",

@@ -448,6 +448,35 @@
  * stay unbound by default (pending_payment, honest 503 —
  * never fake success, a granted entitlement, a fabricated
  * rating/badge or an invented file link).
+ *
+ * Steps 416-440 (wiring-steps-0416-0440.js): earning ledger,
+ * creator payout, review, freelance work and proposal mount
+ * 100 operations under earning/creator/freelance (catalog
+ * stays 49), router 1657 -> 1757; all five teams finished
+ * with no collision (module tests 160/160). Membership roles
+ * + teacher proof as in steps 241-265; age claims bind from
+ * the child-safety store; ops read-all is not bound over
+ * tenant routes. Earning-ledger internal posting
+ * (ledger_system) and ops adjustments, and review
+ * purchase-refunded (system), refuse every user — money is
+ * never posted or adjusted by a user claim; review_moderator
+ * is not bound to self-registered accounts. Payout
+ * institution_admin/owner act as ops inside their tenant
+ * and the owner moderates others' jobs, per each module's
+ * own table (four-eyes/self-moderation rules stay inside).
+ * Audits bind to the tenant audit chain; proposal jobPort
+ * binds to the freelance-work store, freelance proposal
+ * stats count live proposals through the proposal service,
+ * and the creator-profile review summary counts published
+ * review rows. Creator-payout KYC/ledger/provider, review
+ * purchase-verification/reputation, freelance payment-
+ * verification/escrow/completion/consent and proposal
+ * escrow/reputation/portfolio stay unbound by default
+ * (honest 503, balance null-unknown, aggregate average
+ * null — never fake success, a paid payout, an escrow hold
+ * or an invented rating). Freelance work + proposal
+ * register after the marketplace modules so
+ * GET /api/v1/jobs/:id never shadows the jobs literals.
  */
 import { createApp } from "./app.js";
 import { sessionTokenFromHeaders } from "./session.js";
@@ -622,6 +651,13 @@ import {
   createCreatorProfileWiring, CREATOR_PROFILE_ROUTE_PERMISSIONS,
   createPublishingWiring, PUBLISHING_ROUTE_PERMISSIONS,
 } from "./wiring-steps-0391-0415.js";
+import {
+  createEarningLedgerWiring, EARNING_LEDGER_ROUTE_PERMISSIONS,
+  createCreatorPayoutWiring, CREATOR_PAYOUT_ROUTE_PERMISSIONS,
+  createReviewWiring, REVIEW_ROUTE_PERMISSIONS,
+  createFreelanceWorkWiring, FREELANCE_WORK_ROUTE_PERMISSIONS,
+  createProposalWiring, PROPOSAL_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0416-0440.js";
 
 export { PASSKEY_RATE_LIMITS } from "./passkey-wiring.js";
 
@@ -676,6 +712,11 @@ export {
   REFUND_FLOW_ROUTE_PERMISSIONS,
   CREATOR_PROFILE_ROUTE_PERMISSIONS,
   PUBLISHING_ROUTE_PERMISSIONS,
+  EARNING_LEDGER_ROUTE_PERMISSIONS,
+  CREATOR_PAYOUT_ROUTE_PERMISSIONS,
+  REVIEW_ROUTE_PERMISSIONS,
+  FREELANCE_WORK_ROUTE_PERMISSIONS,
+  PROPOSAL_ROUTE_PERMISSIONS,
 };
 export {
   COMMUNITY_ROUTE_PERMISSIONS, CHAT_ROUTE_PERMISSIONS,
@@ -1061,6 +1102,26 @@ export async function createWiredApp({
   refundFlowDeps = {},
   creatorProfileDeps = {},
   publishingDeps = {},
+  // Steps 416-440 host seams: earningLedgerDeps { service,
+  // auditSink }, creatorPayoutDeps { service, auditSink,
+  // identity, ledger, provider, notifier }, reviewDeps
+  // { service, auditSink, purchasePort, entitlements,
+  // reputationPort }, freelanceWorkDeps { service, auditSink,
+  // paymentVerification, escrow, completion, proposalStats,
+  // proposerConsent }, proposalDeps { service, jobPort,
+  // escrowPort, reputationPort, portfolioPort }. Audit +
+  // proposal jobPort + freelance proposal stats + creator-
+  // profile review summary defaults bind to the real tenant
+  // audit chain and freelance-work/proposal/review stores;
+  // KYC, payout ledger/provider, purchase verification,
+  // reputation, payment verification, escrow, completion,
+  // consent and portfolio ports stay unbound by default
+  // (honest blocked states, never paid/held/verified).
+  earningLedgerDeps = {},
+  creatorPayoutDeps = {},
+  reviewDeps = {},
+  freelanceWorkDeps = {},
+  proposalDeps = {},
   persistent = false,
   // Wave 17: { env } | { pool } | { adapter } — see postgres-wiring.js.
   // null (default) keeps the in-memory path exactly as before;
@@ -3627,6 +3688,10 @@ export async function createWiredApp({
   // from recorded rows. reviews/verification: host-only,
   // unbound by default (reviewSummary null, badge honest
   // 503, never a fabricated rating or badge).
+  // Steps 426-430 review service is constructed below; the
+  // profile review-summary port late-binds through this ref
+  // and counts published review rows for the seller.
+  let review426Ref = null;
   const creatorProfile406 = createCreatorProfileWiring({
     ...creatorProfileDeps,
     ...(creatorProfileDeps.now ? {} : { now: () => nowMs() }),
@@ -3653,6 +3718,19 @@ export async function createWiredApp({
                 titleBn: src.titleBn, titleEn: src.titleEn };
             }),
       } }),
+    ...(creatorProfileDeps.reviews ? {} : {
+      reviews: {
+        reviewSummary: ({ tenantId, ownerId }) => {
+          const rows = (review426Ref?.service.state.reviews ?? [])
+            .filter((r) => r.tenantId === tenantId &&
+              r.sellerId === ownerId && r.status === "published");
+          return { count: rows.length,
+            average: rows.length
+              ? rows.reduce((sum, r) => sum + r.rating, 0) /
+                rows.length
+              : null };
+        },
+      } }),
     ...(creatorProfileDeps.sales ? {} : {
       sales: {
         completedOrderCount: ({ tenantId, ownerId }) =>
@@ -3669,6 +3747,121 @@ export async function createWiredApp({
           : r)(ctx)),
       ...ageClaimsFor(ctx) }),
   });
+  // ---- steps 416-440 construction ----
+  // Earning ledger: own-ledger reads only for tenant users.
+  // Internal posting (ledger_system) and ops adjustments /
+  // reconcile need platform ops, which no tenant user is —
+  // those routes refuse every signed-in user, so money is
+  // never posted or adjusted by a user claim.
+  const earningLedger416 = createEarningLedgerWiring({
+    ...earningLedgerDeps,
+    ...(earningLedgerDeps.now ? {} : { now: () => nowMs() }),
+    ...(earningLedgerDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("earning_ledger", "id") }),
+    resolveActor: steps341Actor((r) =>
+      r === "admin" ? "institution_admin"
+        : r === "owner" ? "owner" : "creator"),
+  });
+  // Creator payout identity/KYC, ledger hold and licensed
+  // provider: host-only, unbound by default (method add and
+  // payout request honest 503 KYC_UNAVAILABLE, balance
+  // null-unknown, nothing is ever marked paid).
+  // institution_admin/owner act as ops inside their tenant
+  // per the module table; four-eyes stays in the module.
+  const creatorPayout421 = createCreatorPayoutWiring({
+    ...creatorPayoutDeps,
+    ...(creatorPayoutDeps.now ? {} : { now: () => nowMs() }),
+    ...(creatorPayoutDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("creator_payout", "entityId") }),
+    resolveActor: async (ctx) => ({
+      ...(await steps341Actor((r) =>
+        r === "admin" ? "institution_admin"
+          : r === "owner" ? "owner" : "creator")(ctx)),
+      ...ageClaimsFor(ctx) }),
+  });
+  // Review purchase verification + reputation: host-only,
+  // unbound by default (creation honest 503, aggregate
+  // count 0 / average null, reputation outbox pending).
+  // review_moderator is not bound to self-registered
+  // accounts and purchase-refunded is system-only, so both
+  // refuse tenant users.
+  const review426 = createReviewWiring({
+    ...reviewDeps,
+    ...(reviewDeps.now ? {} : { now: () => nowMs() }),
+    ...(reviewDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("review", "reviewId", "review") }),
+    resolveActor: steps341Actor((r) =>
+      r === "admin" ? "institution_admin"
+        : r === "owner" ? "owner"
+        : r === "staff" || r === "teacher" ? "creator" : r),
+  });
+  review426Ref = review426;
+  // Proposal before freelance work: freelance proposal stats
+  // count live proposals through the proposal service, and
+  // the proposal jobPort reads the freelance-work store
+  // (late ref). Escrow/reputation/portfolio: host-only,
+  // unbound by default (acceptance honest 503, no contract,
+  // reputation null, proof unverified_no_port).
+  let freelanceWork431Ref = null;
+  const proposal436 = createProposalWiring({
+    ...proposalDeps,
+    ...(proposalDeps.jobPort ? {} : {
+      jobPort: {
+        getJob: ({ tenantId, jobId }) => {
+          const j = freelanceWork431Ref?.service.state.jobs
+            .find((x) => x.tenantId === tenantId && x.id === jobId);
+          if (!j) return null;
+          const total = j.budgetType === "fixed"
+            ? j.budgetMinor
+            : (j.hourlyRateMinor !== null && j.maxHours !== null
+              ? j.hourlyRateMinor * j.maxHours : null);
+          return { id: j.id, tenantId: j.tenantId,
+            ownerId: j.clientId, status: j.status,
+            currency: j.currency, budgetMinor: total,
+            expiresAt: j.proposalDeadline, singleHire: true };
+        },
+      } }),
+    resolveActor: steps341Actor((r) => r),
+  });
+  // Freelance payment verification / escrow / completion /
+  // proposer consent: host-only, unbound by default (publish
+  // / start / complete honest 503, job stays draft, never
+  // escrow-funded or hired). adultVerified only from a
+  // recorded age of 18+ in the child-safety store; unknown
+  // age is not adult verification. The owner moderates
+  // others' jobs per the module table (self-moderation
+  // refused in the module).
+  const freelanceWork431 = createFreelanceWorkWiring({
+    ...freelanceWorkDeps,
+    ...(freelanceWorkDeps.now ? {} : { now: () => nowMs() }),
+    ...(freelanceWorkDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("freelance_job", "jobId",
+        "freelance") }),
+    ...(freelanceWorkDeps.proposalStats ? {} : {
+      proposalStats: {
+        stats: async ({ tenantId, jobId }) => {
+          const job = freelanceWork431Ref?.service.state.jobs
+            .find((x) => x.tenantId === tenantId && x.id === jobId);
+          if (!job) return { count: 0, proposerIds: [] };
+          const rows = await proposal436.service.listForJob({
+            tenantId, actorId: job.clientId, jobId });
+          const live = rows.filter((r) =>
+            r.state === "submitted" || r.state === "in_discussion");
+          return { count: live.length,
+            proposerIds: [...new Set(
+              live.map((r) => r.proposerId))] };
+        },
+      } }),
+    resolveActor: async (ctx) => {
+      const actor = await steps341Actor((r) =>
+        r === "admin" ? "institution_admin"
+          : r === "owner" ? "owner" : "client")(ctx);
+      const age = ageClaimsFor(ctx);
+      return { ...actor, ...age,
+        adultVerified: age.ageYears !== null && age.ageYears >= 18 };
+    },
+  });
+  freelanceWork431Ref = freelanceWork431;
   const app = await createApp({
     hostGuard: (ctx) => hostGuardRef ? hostGuardRef(ctx) : undefined,
     modulesDir,
@@ -4802,6 +4995,16 @@ export async function createWiredApp({
     { name: "creator", routes: creatorProfile406.routes });
   app.registry.registerModule(
     { name: "creator", routes: publishing411.routes });
+  // ---- steps 416-440: earning ledger, creator payout,
+  // review (freelance work + proposal register after the
+  // marketplace modules below, so GET /api/v1/jobs/:id never
+  // shadows the jobs board/employers/my-* literals) ----
+  app.registry.registerModule(
+    { name: "earning", routes: earningLedger416.routes });
+  app.registry.registerModule(
+    { name: "creator", routes: creatorPayout421.routes });
+  app.registry.registerModule(
+    { name: "creator", routes: review426.routes });
   const comms = registerCommsModules(app, {
     tenant, rbac, now, communityDeps, chatDeps, supportDeps, notificationsDeps,
   });
@@ -4846,6 +5049,12 @@ export async function createWiredApp({
     rbac, now,
     shopDeps, freelanceDeps, creatorDeps, portfolioDeps, jobsDeps, bookingDeps,
   });
+  // ---- steps 431-440: freelance work, proposal (after
+  // marketplace/jobs literals; see above) ----
+  app.registry.registerModule(
+    { name: "freelance", routes: freelanceWork431.routes });
+  app.registry.registerModule(
+    { name: "freelance", routes: proposal436.routes });
   const aiEarning = registerAiEarningModules(app, {
     identity, rbac, now, aiDeps, earningDeps,
   });
@@ -5053,6 +5262,16 @@ export async function createWiredApp({
       creatorProfileWiring: creatorProfile406,
       publishing411: publishing411.service,
       publishingWiring: publishing411,
+      earningLedger416: earningLedger416.service,
+      earningLedgerWiring: earningLedger416,
+      creatorPayout421: creatorPayout421.service,
+      creatorPayoutWiring: creatorPayout421,
+      review426: review426.service,
+      reviewWiring: review426,
+      freelanceWork431: freelanceWork431.service,
+      freelanceWorkWiring: freelanceWork431,
+      proposal436: proposal436.service,
+      proposalWiring: proposal436,
       ...education, ...marketplace, ...aiEarning, ...infra, ...growth,
     },
     persistence: persistent ? "injected" : pg ? "postgres-partial" : "in-memory",

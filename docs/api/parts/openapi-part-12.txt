@@ -9926,6 +9926,316 @@
         }
       }
     },
+    "/api/v1/internal/earnings/payout-debits": {
+      "post": {
+        "operationId": "earning_post_api_v1_internal_earnings_payout_debits",
+        "summary": "POST /api/v1/internal/earnings/payout-debits",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "earning"
+        ],
+        "x-module": "earning",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/internal/earnings/refunds": {
+      "post": {
+        "operationId": "earning_post_api_v1_internal_earnings_refunds",
+        "summary": "POST /api/v1/internal/earnings/refunds",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "earning"
+        ],
+        "x-module": "earning",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/internal/earnings/releases": {
+      "post": {
+        "operationId": "earning_post_api_v1_internal_earnings_releases",
+        "summary": "POST /api/v1/internal/earnings/releases",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "earning"
+        ],
+        "x-module": "earning",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/internal/earnings/sales": {
+      "post": {
+        "operationId": "earning_post_api_v1_internal_earnings_sales",
+        "summary": "POST /api/v1/internal/earnings/sales",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "earning"
+        ],
+        "x-module": "earning",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/internal/earnings/transactions": {
+      "post": {
+        "operationId": "earning_post_api_v1_internal_earnings_transactions",
+        "summary": "POST /api/v1/internal/earnings/transactions",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "earning"
+        ],
+        "x-module": "earning",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/jobs": {
+      "get": {
+        "operationId": "freelance_get_api_v1_jobs",
+        "summary": "GET /api/v1/jobs",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "freelance"
+        ],
+        "x-module": "freelance",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      },
+      "post": {
+        "operationId": "freelance_post_api_v1_jobs",
+        "summary": "POST /api/v1/jobs",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "freelance"
+        ],
+        "x-module": "freelance",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
     "/api/v1/jobs/admin/audit": {
       "get": {
         "operationId": "jobs_get_api_v1_jobs_admin_audit",
@@ -10068,287 +10378,3 @@
             "$ref": "#/components/responses/InternalError"
           },
           "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/jobs/applications/{id}/notes": {
-      "post": {
-        "operationId": "jobs_post_api_v1_jobs_applications_by_id_notes",
-        "summary": "POST /api/v1/jobs/applications/:id/notes",
-        "description": "Any verified session.",
-        "tags": [
-          "jobs"
-        ],
-        "x-module": "jobs",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/JsonObjectBody"
-        },
-        "responses": {
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/jobs/applications/{id}/transition": {
-      "post": {
-        "operationId": "jobs_post_api_v1_jobs_applications_by_id_transition",
-        "summary": "Move an application along the hiring pipeline",
-        "description": "Any verified session.",
-        "tags": [
-          "jobs"
-        ],
-        "x-module": "jobs",
-        "x-permission": "authenticated",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "to"
-                ],
-                "properties": {
-                  "to": {
-                    "type": "string",
-                    "enum": [
-                      "submitted",
-                      "screening",
-                      "shortlisted",
-                      "interview",
-                      "offer",
-                      "hired",
-                      "rejected",
-                      "withdrawn"
-                    ],
-                    "description": "Trimmed and lowercased. Pipeline: submitted -> screening/shortlisted/rejected, screening -> shortlisted/interview/rejected, shortlisted -> interview/offer/rejected, interview -> offer/rejected, offer -> hired/rejected. \"withdrawn\" here is 400 VALIDATION (applicant-only), \"submitted\" is never a legal target."
-                  },
-                  "rejectionReason": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "enum": [
-                      "not_qualified",
-                      "experience_mismatch",
-                      "skills_mismatch",
-                      "salary_expectation",
-                      "position_filled",
-                      "no_response",
-                      "other",
-                      null
-                    ],
-                    "description": "Required (trimmed/lowercased) when to is \"rejected\"; ignored for other targets."
-                  },
-                  "rejectionNote": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "maxLength": 1000,
-                    "description": "Optional with a rejection (absent/null means none, otherwise trimmed non-empty); ignored for other targets. It is visible in the applicant view."
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "The application in the employer view with its new status and history entry.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "id",
-                        "jobId",
-                        "employerId",
-                        "applicantId",
-                        "coverLetter",
-                        "resumeRef",
-                        "resumeUrl",
-                        "portfolioUrl",
-                        "answers",
-                        "expectedSalaryMinor",
-                        "expectedSalaryCurrency",
-                        "status",
-                        "rejectionReason",
-                        "rejectionNote",
-                        "createdAt",
-                        "updatedAt",
-                        "internalNotes",
-                        "history"
-                      ],
-                      "properties": {
-                        "id": {
-                          "type": "string"
-                        },
-                        "jobId": {
-                          "type": "string"
-                        },
-                        "employerId": {
-                          "type": "string"
-                        },
-                        "applicantId": {
-                          "type": "string"
-                        },
-                        "coverLetter": {
-                          "type": "string"
-                        },
-                        "resumeRef": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "resumeUrl": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "portfolioUrl": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "answers": {
-                          "type": "array",
-                          "items": {
-                            "type": "string"
-                          }
-                        },
-                        "expectedSalaryMinor": {
-                          "type": [
-                            "integer",
-                            "null"
-                          ],
-                          "minimum": 1,
-                          "maximum": 9007199254740991
-                        },
-                        "expectedSalaryCurrency": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "pattern": "^[A-Z]{3}$"
-                        },
-                        "status": {
-                          "type": "string",
-                          "enum": [
-                            "submitted",
-                            "screening",
-                            "shortlisted",
-                            "interview",
-                            "offer",
-                            "hired",
-                            "rejected",
-                            "withdrawn"
-                          ]
-                        },
-                        "rejectionReason": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "enum": [
-                            "not_qualified",
-                            "experience_mismatch",
-                            "skills_mismatch",
-                            "salary_expectation",
-                            "position_filled",
-                            "no_response",
-                            "other",
-                            null
-                          ]
-                        },
-                        "rejectionNote": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "createdAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "updatedAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "internalNotes": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "required": [
-                              "id",
-                              "authorId",
-                              "note",
-                              "at"
-                            ],
-                            "properties": {
-                              "id": {
-                                "type": "string"
-                              },
