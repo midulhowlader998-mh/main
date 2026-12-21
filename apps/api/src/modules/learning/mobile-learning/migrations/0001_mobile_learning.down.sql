@@ -1,0 +1,10 @@
+BEGIN;
+DROP TABLE IF EXISTS learning_mobile_idempotency;
+DROP TABLE IF EXISTS learning_mobile_audit;
+DROP TABLE IF EXISTS learning_mobile_push_subscriptions;
+DROP TABLE IF EXISTS learning_mobile_progress;
+DROP TABLE IF EXISTS learning_mobile_sync_queue;
+DROP TABLE IF EXISTS learning_mobile_lesson_media_variants;
+DROP TABLE IF EXISTS learning_mobile_device_preferences;
+DROP TABLE IF EXISTS learning_mobile_sessions;
+COMMIT;
