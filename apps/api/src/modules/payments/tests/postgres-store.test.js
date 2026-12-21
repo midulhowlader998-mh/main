@@ -11,7 +11,8 @@ function fakeStore(script) {
   const queue = [...script];
   async function query(text, params = []) {
     calls.push({ sql: text, params });
-    if (["BEGIN", "COMMIT", "ROLLBACK"].includes(text.trim())) {
+    if (["BEGIN", "COMMIT", "ROLLBACK"].includes(text.trim()) ||
+        text.includes("set_config('app.tenant_id'")) {
       return { rows: [], rowCount: 0 };
     }
     const entry = queue.shift();
@@ -224,4 +225,35 @@ test("unsafe bigint is refused, never rounded", async () => {
     { match: "FROM payments_kill_switch_history", rows: [] },
   ]);
   await assert.rejects(store.loadSnapshot(), /not a safe integer/);
+});
+
+test("Wave 29 split: tenant money writes carry tenant context, platform/plain do not", async () => {
+  const { store, calls } = fakeStore([
+    { match: "INSERT INTO payments_payments", rows: [paymentRow] },
+    { match: "INSERT INTO payments_settlements", rows: [settlementRow] },
+    { match: "INSERT INTO payments_refunds", rows: [refundRow] },
+    { match: "INSERT INTO payments_payments",
+      rows: [{ ...paymentRow, tenant_id: null }] },
+    { match: "INSERT INTO payments_webhook_events", rows: [webhookRow] },
+    { match: "INSERT INTO payments_audit_log" },
+  ]);
+  await store.insertPayment(payment,
+    { idempotencyKey: "k1", fingerprint: "f1" });
+  await store.insertSettlement(settlement, { tenantId: "ten_1" });
+  await store.insertRefund(refund,
+    { idempotencyKey: "k2", fingerprint: "f2" });
+  const contexts = () => calls
+    .filter((c) => c.sql.includes("set_config('app.tenant_id'"))
+    .map((c) => c.params[0]);
+  assert.deepEqual(contexts(), ["ten_1", "ten_1", "ten_1"],
+    "payment + settlement + refund each ran withTenant(ten_1)");
+  // NULL-tenant platform charge, webhook and audit: plain, no
+  // tenant context is invented for them.
+  await store.insertPayment({ ...payment, id: "pay_platform",
+    tenantId: null }, { idempotencyKey: "k3", fingerprint: "f3" });
+  await store.insertWebhookEvent(webhook);
+  await store.appendAudit({ id: "aud_2", action: "payment.settled",
+    entityId: "pay_1", detail: {}, at: NOW });
+  assert.deepEqual(contexts(), ["ten_1", "ten_1", "ten_1"],
+    "platform/webhook/audit writes stayed on the plain connection");
 });

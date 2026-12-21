@@ -31,11 +31,24 @@ import { PaymentsService } from "./service.js";
  * Isolation: since 0003 (Wave 16) payments is a tenant module under
  * forced RLS -- payments/refunds by tenant_id, settlements through
  * their payment, providers read-only catalog, webhook events and
- * audit log deny-all for the app role. This adapter's whole-store
- * snapshot/hydrate, provider upserts, webhook/audit writes and
- * NULL-tenant (platform) charges therefore run on the service role
- * (BYPASSRLS); a tenant transaction (app.tenant_id set) sees only its
- * own payments/refunds/settlements plus the provider catalog.
+ * audit log deny-all for the app role. Wave 29 split the store on
+ * exactly that boundary (the surface createTenantModuleAdapter
+ * routes on): a tenant payment/refund insert/update and a tenant
+ * settlement insert run through db.withTenant(tenantId) -- the
+ * settlement's tenant is derived from its payment by the
+ * write-through and passed explicitly, never invented here --
+ * while whole-store snapshot/hydrate, provider upserts,
+ * webhook/audit/kill-switch writes and NULL-tenant (platform)
+ * charges/refunds/settlements run on the plain connection, which
+ * must be the BYPASSRLS service role when roles are on. Wiring
+ * does NOT route payments to main_app yet (money sequencing:
+ * live-PostgreSQL proof first), so today withTenant runs under
+ * main_service + app.tenant_id -- the split is proven by
+ * statement shape, the routing flip is a later counted step. A
+ * tenant transaction (app.tenant_id set) sees only its own
+ * payments/refunds/settlements plus the provider catalog; an
+ * update whose record tenant no longer matches the stored row
+ * touches 0 rows and the write-through fails closed.
  * Idempotency is SEC-17 scoped since 0002
  * (tenant + principal + operation, matching service.js): charges
  * carry tenant_id (nullable, platform charges) and principal
@@ -194,13 +207,30 @@ export class PostgresPaymentsStore {
   constructor(db) {
     if (!db || typeof db.query !== "function" || typeof db.transaction !== "function") {
       throw new TypeError(
-        "PostgresPaymentsStore needs a packages/db adapter ({ query, transaction })");
+        "PostgresPaymentsStore needs a packages/db adapter ({ query, transaction, withTenant })");
     }
     this.db = db;
   }
 
   async #run(fn) {
     try {
+      return await fn(this.db);
+    } catch (err) {
+      throw mapDbError(err) ?? err;
+    }
+  }
+
+  /**
+   * Tenant money write: db.withTenant(tenantId) when the record
+   * carries a tenant; plain connection for NULL-tenant platform
+   * rows (and for a legacy direct caller that passes no tenant
+   * context at all -- the write-through always passes it).
+   */
+  async #scoped(tenantId, fn) {
+    try {
+      if (tenantId && typeof this.db.withTenant === "function") {
+        return await this.db.withTenant(tenantId, fn);
+      }
       return await fn(this.db);
     } catch (err) {
       throw mapDbError(err) ?? err;
@@ -239,7 +269,7 @@ export class PostgresPaymentsStore {
       fail("VALIDATION_FAILED",
         "insertPayment needs the caller's idempotencyKey + fingerprint; they are never invented here");
     }
-    const { rows } = await this.#run((q) => q.query(
+    const { rows } = await this.#scoped(payment.tenantId ?? null, (q) => q.query(
       "INSERT INTO payments_payments (id, tenant_id, provider_id, provider_charge_id, " +
         "amount_minor, currency, reference, payer_id, metadata, status, redirect_url, " +
         "mismatch, last_error, idempotency_key, idempotency_fingerprint, " +
@@ -253,7 +283,7 @@ export class PostgresPaymentsStore {
   }
 
   async updatePayment(payment) {
-    const { rows } = await this.#run((q) => q.query(
+    const { rows } = await this.#scoped(payment.tenantId ?? null, (q) => q.query(
       "UPDATE payments_payments SET tenant_id = $2, provider_id = $3, " +
         "provider_charge_id = $4, amount_minor = $5, currency = $6, reference = $7, " +
         "payer_id = $8, metadata = $9::jsonb, status = $10, redirect_url = $11, " +
@@ -263,9 +293,14 @@ export class PostgresPaymentsStore {
     return rows.length > 0;
   }
 
-  /** Exactly one settlement per payment (DB UNIQUE is the backstop). */
-  async insertSettlement(settlement) {
-    const { rows } = await this.#run((q) => q.query(
+  /**
+   * Exactly one settlement per payment (DB UNIQUE is the backstop).
+   * { tenantId } is the payment's tenant, derived by the caller
+   * (the settlement record carries none); null = platform payment,
+   * omitted = legacy direct caller on the plain connection.
+   */
+  async insertSettlement(settlement, { tenantId } = {}) {
+    const { rows } = await this.#scoped(tenantId ?? null, (q) => q.query(
       `INSERT INTO payments_settlements (${SETTLEMENT_COLS}) ` +
         `VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING ${SETTLEMENT_COLS}`,
       [settlement.id, settlement.paymentId, settlement.providerId,
@@ -281,7 +316,7 @@ export class PostgresPaymentsStore {
       fail("VALIDATION_FAILED",
         "insertRefund needs the caller's idempotencyKey + fingerprint; they are never invented here");
     }
-    const { rows } = await this.#run((q) => q.query(
+    const { rows } = await this.#scoped(refund.tenantId ?? null, (q) => q.query(
       "INSERT INTO payments_refunds (id, tenant_id, payment_id, provider_id, " +
         "provider_refund_id, amount_minor, currency, status, reason, actor_id, " +
         "mismatch, last_error, idempotency_key, idempotency_fingerprint, " +
@@ -295,7 +330,7 @@ export class PostgresPaymentsStore {
   }
 
   async updateRefund(refund) {
-    const { rows } = await this.#run((q) => q.query(
+    const { rows } = await this.#scoped(refund.tenantId ?? null, (q) => q.query(
       "UPDATE payments_refunds SET tenant_id = $2, payment_id = $3, provider_id = $4, " +
         "provider_refund_id = $5, amount_minor = $6, currency = $7, status = $8, " +
         "reason = $9, actor_id = $10, mismatch = $11::jsonb, last_error = $12, " +
