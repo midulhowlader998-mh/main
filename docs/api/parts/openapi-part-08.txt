@@ -1,3 +1,34 @@
+            "description": "A page of published content, newest first. Paid/members items are locked with bodyRef/bodyText absent; free items carry their body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "total",
+                        "items"
+                      ],
+                      "properties": {
+                        "total": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "id",
+                              "profileId",
+                              "kind",
+                              "title",
+                              "summary",
                               "category",
                               "languages",
                               "tags",
@@ -5828,6 +5859,333 @@
         }
       }
     },
+    "/api/v1/dashboard/institution": {
+      "get": {
+        "operationId": "institution_get_api_v1_dashboard_institution",
+        "summary": "GET /api/v1/dashboard/institution",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "institution"
+        ],
+        "x-module": "institution",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/dashboard/institution/classes": {
+      "get": {
+        "operationId": "institution_get_api_v1_dashboard_institution_classes",
+        "summary": "GET /api/v1/dashboard/institution/classes",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "institution"
+        ],
+        "x-module": "institution",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/dashboard/institution/reports": {
+      "get": {
+        "operationId": "institution_get_api_v1_dashboard_institution_reports",
+        "summary": "GET /api/v1/dashboard/institution/reports",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "institution"
+        ],
+        "x-module": "institution",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/dashboard/institution/widgets": {
+      "put": {
+        "operationId": "institution_put_api_v1_dashboard_institution_widgets",
+        "summary": "PUT /api/v1/dashboard/institution/widgets",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "institution"
+        ],
+        "x-module": "institution",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/dashboard/student": {
+      "get": {
+        "operationId": "learning_get_api_v1_dashboard_student",
+        "summary": "GET /api/v1/dashboard/student",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "learning"
+        ],
+        "x-module": "learning",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/dashboard/student/courses": {
+      "get": {
+        "operationId": "learning_get_api_v1_dashboard_student_courses",
+        "summary": "GET /api/v1/dashboard/student/courses",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "learning"
+        ],
+        "x-module": "learning",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/dashboard/student/next": {
+      "get": {
+        "operationId": "learning_get_api_v1_dashboard_student_next",
+        "summary": "GET /api/v1/dashboard/student/next",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "learning"
+        ],
+        "x-module": "learning",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/dashboard/teacher": {
+      "get": {
+        "operationId": "learning_get_api_v1_dashboard_teacher",
+        "summary": "GET /api/v1/dashboard/teacher",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "learning"
+        ],
+        "x-module": "learning",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/dashboard/teacher/classes/{id}": {
+      "get": {
+        "operationId": "learning_get_api_v1_dashboard_teacher_classes_by_id",
+        "summary": "GET /api/v1/dashboard/teacher/classes/:id",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "learning"
+        ],
+        "x-module": "learning",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/dashboard/teacher/pending": {
+      "get": {
+        "operationId": "learning_get_api_v1_dashboard_teacher_pending",
+        "summary": "GET /api/v1/dashboard/teacher/pending",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "learning"
+        ],
+        "x-module": "learning",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
     "/api/v1/developer/api-contract/openapi.json": {
       "get": {
         "operationId": "platform_get_api_v1_developer_api_contract_openapi_json",
@@ -9399,265 +9757,3 @@
                                       "type": "string",
                                       "enum": [
                                         "submitted",
-                                        "approved",
-                                        "rejected",
-                                        "published",
-                                        "yanked"
-                                      ]
-                                    },
-                                    "manifest": {
-                                      "type": "object",
-                                      "required": [
-                                        "kind",
-                                        "slug",
-                                        "name",
-                                        "version",
-                                        "entry"
-                                      ],
-                                      "properties": {
-                                        "kind": {
-                                          "type": "string",
-                                          "enum": [
-                                            "theme",
-                                            "plugin"
-                                          ]
-                                        },
-                                        "slug": {
-                                          "type": "string",
-                                          "minLength": 3,
-                                          "maxLength": 40,
-                                          "pattern": "^[a-z][a-z0-9-]{2,39}$",
-                                          "description": "3-40 chars, lowercase letter start, no \"--\", no trailing \"-\", not reserved (admin/api/app/developer/login/ops/plugin/plugins/student/support/theme/themes/www/main/official)."
-                                        },
-                                        "name": {
-                                          "type": "string",
-                                          "maxLength": 80,
-                                          "description": "Trimmed length 3-80; stored as sent, not trimmed."
-                                        },
-                                        "description": {
-                                          "description": "Not validated at all: any JSON value (or absence) is stored as sent."
-                                        },
-                                        "version": {
-                                          "type": "string",
-                                          "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?$",
-                                          "description": "Semver x.y.z with optional -prerelease."
-                                        },
-                                        "entry": {
-                                          "type": "string",
-                                          "pattern": "\\.(js|css|json)$",
-                                          "description": "Relative .js/.css/.json path: no leading \"/\", no \"..\", no backslashes."
-                                        },
-                                        "permissions": {
-                                          "type": [
-                                            "array",
-                                            "null"
-                                          ],
-                                          "uniqueItems": true,
-                                          "items": {
-                                            "type": "string",
-                                            "enum": [
-                                              "content.read",
-                                              "content.write",
-                                              "users.read.basic",
-                                              "payments.charge",
-                                              "mail.send",
-                                              "storage.read",
-                                              "storage.write",
-                                              "network.fetch",
-                                              "analytics.read"
-                                            ]
-                                          },
-                                          "description": "Absent or null means []. Unique, known permissions only."
-                                        },
-                                        "networkHosts": {
-                                          "description": "Required non-empty hostname allowlist (no wildcards) only when permissions includes network.fetch; otherwise stored as sent, unvalidated."
-                                        },
-                                        "price": {
-                                          "type": [
-                                            "object",
-                                            "null"
-                                          ],
-                                          "required": [
-                                            "amountMinor",
-                                            "currency"
-                                          ],
-                                          "properties": {
-                                            "amountMinor": {
-                                              "type": "integer",
-                                              "minimum": 0
-                                            },
-                                            "currency": {
-                                              "type": "string",
-                                              "pattern": "^[A-Z]{3}$"
-                                            }
-                                          },
-                                          "description": "Absent or null means free/unpriced. Extra keys are stored as sent."
-                                        },
-                                        "minPlatformVersion": {
-                                          "type": "string",
-                                          "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?$",
-                                          "description": "Optional; absent means any platform. Null is refused."
-                                        }
-                                      },
-                                      "additionalProperties": false
-                                    },
-                                    "review": {
-                                      "type": [
-                                        "object",
-                                        "null"
-                                      ],
-                                      "required": [
-                                        "reviewerId",
-                                        "decision",
-                                        "reason",
-                                        "at"
-                                      ],
-                                      "properties": {
-                                        "reviewerId": {
-                                          "type": "string"
-                                        },
-                                        "decision": {
-                                          "type": "string",
-                                          "enum": [
-                                            "approved",
-                                            "rejected"
-                                          ]
-                                        },
-                                        "reason": {
-                                          "description": "As sent (null when absent on an approval)."
-                                        },
-                                        "at": {
-                                          "type": "string",
-                                          "format": "date-time"
-                                        }
-                                      },
-                                      "additionalProperties": false
-                                    }
-                                  },
-                                  "additionalProperties": false
-                                }
-                              }
-                            },
-                            "additionalProperties": false
-                          }
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      }
-    },
-    "/api/v1/developer/my/listings/{slug}": {
-      "get": {
-        "operationId": "developer_get_api_v1_developer_my_listings_by_slug",
-        "summary": "GET /api/v1/developer/my/listings/:slug",
-        "description": "Any verified session.",
-        "tags": [
-          "developer"
-        ],
-        "x-module": "developer",
-        "x-permission": "authenticated",
-        "x-schema-status": "envelope-only",
-        "parameters": [
-          {
-            "name": "slug",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "2XX": {
-            "$ref": "#/components/responses/Success"
-          }
-        }
-      }
-    },
-    "/api/v1/developer/register": {
-      "post": {
-        "operationId": "developer_post_api_v1_developer_register",
-        "summary": "Register as a developer (identity from session)",
-        "description": "Any verified session.",
-        "tags": [
-          "developer"
-        ],
-        "x-module": "developer",
-        "x-permission": "authenticated",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "description": "The developer id is the session account id; a body id is never read.",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "name": {
-                    "description": "Optional when identity is wired (the wired app): a blank/absent/non-string name falls back to the account display name."
-                  },
-                  "email": {
-                    "description": "Ignored when identity is wired — the account email is authoritative and a body email is never trusted."
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "The developer registration.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "id",
-                        "name",

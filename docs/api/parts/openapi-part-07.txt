@@ -1,3 +1,31 @@
+                        "tenantId": {
+                          "type": "string"
+                        },
+                        "seq": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "description": "Per-conversation sequence, from 1."
+                        },
+                        "authorId": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "visible",
+                            "held",
+                            "rejected",
+                            "deleted"
+                          ]
+                        },
+                        "body": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Null tombstone for deleted/rejected messages (moderators still see the retained body in moderation views)."
+                        },
+                        "replyToId": {
                           "type": [
                             "string",
                             "null"
@@ -10856,34 +10884,3 @@
         "security": [],
         "responses": {
           "200": {
-            "description": "A page of published content, newest first. Paid/members items are locked with bodyRef/bodyText absent; free items carry their body.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "total",
-                        "items"
-                      ],
-                      "properties": {
-                        "total": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "items": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "required": [
-                              "id",
-                              "profileId",
-                              "kind",
-                              "title",
-                              "summary",

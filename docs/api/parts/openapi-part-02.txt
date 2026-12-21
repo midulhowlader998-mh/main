@@ -1,3 +1,37 @@
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "description": "\"en\" for English labels; anything else means Bangla.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The drill with every check, expected/actual counts and teardown state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "drill",
+                        "screen",
+                        "portsBound"
+                      ],
                       "properties": {
                         "drill": {
                           "type": "object",
@@ -10159,27 +10193,3 @@
                         "completedReason": {
                           "type": [
                             "string",
-                            "null"
-                          ],
-                          "description": "\"manual\" or \"budget_exhausted\" once completed."
-                        },
-                        "createdAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "updatedAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "spendMinor": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "description": "Counted from billable recorded events only."
-                        },
-                        "remainingMinor": {
-                          "type": "integer",
-                          "description": "totalBudgetMinor - spendMinor."
-                        }
-                      },
-                      "additionalProperties": false
-                    },

@@ -131,7 +131,7 @@
     },
     {
       "name": "institution",
-      "description": "39 operation(s) registered by the \"institution\" module."
+      "description": "43 operation(s) registered by the \"institution\" module."
     },
     {
       "name": "jobs",
@@ -143,7 +143,7 @@
     },
     {
       "name": "learning",
-      "description": "112 operation(s) registered by the \"learning\" module."
+      "description": "128 operation(s) registered by the \"learning\" module."
     },
     {
       "name": "miniapps",
@@ -163,7 +163,7 @@
     },
     {
       "name": "platform",
-      "description": "25 operation(s) registered by the \"platform\" module."
+      "description": "27 operation(s) registered by the \"platform\" module."
     },
     {
       "name": "portfolio",
@@ -6814,6 +6814,36 @@
         }
       }
     },
+    "/api/v1/admin/empty-states/templates": {
+      "get": {
+        "operationId": "platform_get_api_v1_admin_empty_states_templates",
+        "summary": "GET /api/v1/admin/empty-states/templates",
+        "description": "Verified session plus the RBAC grant `platform.system.configure` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "platform"
+        ],
+        "x-module": "platform",
+        "x-permission": "platform.system.configure",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
     "/api/v1/admin/errors/catalog": {
       "get": {
         "operationId": "platform_get_api_v1_admin_errors_catalog",
@@ -10792,37 +10822,3 @@
           {
             "name": "id",
             "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "locale",
-            "in": "query",
-            "required": false,
-            "description": "\"en\" for English labels; anything else means Bangla.",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The drill with every check, expected/actual counts and teardown state.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "drill",
-                        "screen",
-                        "portsBound"
-                      ],

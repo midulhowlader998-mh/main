@@ -1,3 +1,24 @@
+                    "description": "Absent or null means none; a string is stored as sent (not trimmed, empty allowed), <= 5000 chars."
+                  },
+                  "durationMinutes": {
+                    "type": "integer",
+                    "minimum": 5,
+                    "maximum": 1440,
+                    "description": "Required integer 5-1440; null is refused (defaults do not apply to null)."
+                  },
+                  "priceMinor": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991,
+                    "description": "Absent defaults to 0 (free); null is 400 INVALID_PRICE. Safe integer minor units, floats refused."
+                  },
+                  "currency": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^[A-Z]{3}$",
+                    "description": "Uppercase ISO code exactly as sent (lowercase is 400 INVALID_CURRENCY, never uppercased); required when priceMinor > 0, may be null/absent when free."
                   },
                   "capacity": {
                     "type": "integer",
@@ -9999,31 +10020,3 @@
                         "conversationId": {
                           "type": "string"
                         },
-                        "tenantId": {
-                          "type": "string"
-                        },
-                        "seq": {
-                          "type": "integer",
-                          "minimum": 1,
-                          "description": "Per-conversation sequence, from 1."
-                        },
-                        "authorId": {
-                          "type": "string"
-                        },
-                        "status": {
-                          "type": "string",
-                          "enum": [
-                            "visible",
-                            "held",
-                            "rejected",
-                            "deleted"
-                          ]
-                        },
-                        "body": {
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "description": "Null tombstone for deleted/rejected messages (moderators still see the retained body in moderation views)."
-                        },
-                        "replyToId": {

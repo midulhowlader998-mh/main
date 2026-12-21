@@ -1,3 +1,32 @@
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "description": "503 MODULE_DISABLED — module kill-switch off (release is destructive-adjacent, unlike setting a hold).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/audit/retention": {
+      "post": {
+        "operationId": "audit_post_api_v1_audit_retention",
+        "summary": "Purge the oldest prefix past the retention horizon (or dry-run)",
+        "description": "Verified session plus the RBAC grant `tenant.data.delete` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "audit"
+        ],
         "x-module": "audit",
         "x-permission": "tenant.data.delete",
         "x-schema-status": "documented",
@@ -8994,30 +9023,3 @@
                           "type": "string"
                         },
                         "tenantId": {
-                          "type": "string",
-                          "description": "The session-bound tenant."
-                        },
-                        "ownerId": {
-                          "type": "string",
-                          "description": "Creating account."
-                        },
-                        "name": {
-                          "type": "string"
-                        },
-                        "status": {
-                          "type": "string",
-                          "enum": [
-                            "draft",
-                            "enabled",
-                            "disabled"
-                          ]
-                        },
-                        "version": {
-                          "type": "integer",
-                          "minimum": 1
-                        },
-                        "definition": {
-                          "type": "object",
-                          "required": [
-                            "name",
-                            "trigger",

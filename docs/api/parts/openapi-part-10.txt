@@ -1,3 +1,333 @@
+                              },
+                              "createdAt": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description": "Epoch milliseconds."
+                              },
+                              "decidedAt": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ],
+                                "minimum": 0,
+                                "description": "Epoch milliseconds or null."
+                              },
+                              "paidAt": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ],
+                                "minimum": 0,
+                                "description": "Epoch milliseconds or null."
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "total": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "page": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "pageSize": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 100
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "Read with Number(); a non-integer or < 1 value is coerced to page 1, never an error.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "description": "Read with Number(); default 20, integers clamped to 1-100, non-integers fall back to 20.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "operationId": "earning_post_api_v1_earning_my_payouts",
+        "summary": "Request a payout of available balance",
+        "description": "Any verified session.",
+        "tags": [
+          "earning"
+        ],
+        "x-module": "earning",
+        "x-permission": "authenticated",
+        "x-schema-status": "documented",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The amount is debited from the ledger immediately so it cannot be requested twice; no money is sent by this request.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "amountMinor",
+                  "currency",
+                  "destinationRef"
+                ],
+                "properties": {
+                  "amountMinor": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Integer minor units, >= 1 and at least the configured minimum (default 1000)."
+                  },
+                  "currency": {
+                    "type": "string",
+                    "pattern": "^[A-Z]{3}$",
+                    "description": "Uppercase ISO code (e.g. BDT); lowercase is refused, never uppercased."
+                  },
+                  "destinationRef": {
+                    "type": "string",
+                    "maxLength": 120,
+                    "description": "Masked destination reference (e.g. wallet/bank tail). A value with 10+ digits is 400 RAW_DESTINATION_REJECTED — full account/card numbers are never stored."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Payout requested, awaiting platform decision.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "userId",
+                        "amountMinor",
+                        "currency",
+                        "destinationRef",
+                        "status",
+                        "providerRef",
+                        "decisionNote",
+                        "createdAt",
+                        "decidedAt",
+                        "paidAt"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "userId": {
+                          "type": "string"
+                        },
+                        "amountMinor": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "description": "Integer minor units (poisha/cents); fractions are refused, never rounded."
+                        },
+                        "currency": {
+                          "type": "string",
+                          "pattern": "^[A-Z]{3}$",
+                          "description": "Uppercase ISO code (e.g. BDT); lowercase is refused, never uppercased."
+                        },
+                        "destinationRef": {
+                          "type": "string",
+                          "maxLength": 120,
+                          "description": "Masked reference only; a full account/card number is rejected, never stored."
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "requested",
+                            "approved",
+                            "paid",
+                            "rejected"
+                          ]
+                        },
+                        "providerRef": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Set only when an operator records a real provider payment."
+                        },
+                        "decisionNote": {
+                          "type": "string"
+                        },
+                        "createdAt": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Epoch milliseconds."
+                        },
+                        "decidedAt": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "minimum": 0,
+                          "description": "Epoch milliseconds or null."
+                        },
+                        "paidAt": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "minimum": 0,
+                          "description": "Epoch milliseconds or null."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400 VALIDATION / RAW_DESTINATION_REJECTED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "422 BELOW_MINIMUM / INSUFFICIENT_BALANCE (amount over post-hold available balance).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "description": "503 MODULE_DISABLED — earning payouts (or module) kill-switch off; reads stay available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/earning/orders": {
+      "post": {
+        "operationId": "earning_post_api_v1_earning_orders",
+        "summary": "Order a published listing (paid orders await real payment)",
+        "description": "Any verified session.",
+        "tags": [
+          "earning"
+        ],
+        "x-module": "earning",
+        "x-permission": "authenticated",
+        "x-schema-status": "documented",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Buyer is the session account. A zero-total order settles paid immediately (free); any other order stays pending_payment — no HTTP route can mark it paid, only the host confirming a verified gateway webhook in-process.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "listingId",
+                  "idempotencyKey"
+                ],
+                "properties": {
+                  "listingId": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "couponCode": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 40,
+                    "description": "Optional; falsy is ignored, otherwise uppercased and validated against the listing (422 COUPON_INVALID / COUPON_EXHAUSTED)."
+                  },
+                  "affiliateCode": {
+                    "type": [
+                      "string",
                       "null"
                     ],
                     "maxLength": 24,
@@ -9152,310 +9482,3 @@
                               "enum": [
                                 "pending_upload",
                                 "uploaded",
-                                "available",
-                                "quarantined",
-                                "rejected",
-                                "expired",
-                                "deleted"
-                              ]
-                            },
-                            "scanStatus": {
-                              "type": "string",
-                              "enum": [
-                                "pending",
-                                "clean",
-                                "infected",
-                                "error"
-                              ],
-                              "description": "Starts pending; only a signature-verified scanner callback can move it. No scanner is wired by default."
-                            },
-                            "scanner": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "scannedAt": {
-                              "type": [
-                                "string",
-                                "null"
-                              ],
-                              "format": "date-time"
-                            },
-                            "scanDetail": {
-                              "type": [
-                                "string",
-                                "null"
-                              ],
-                              "maxLength": 500
-                            },
-                            "uploadExpiresAt": {
-                              "type": "string",
-                              "format": "date-time"
-                            },
-                            "createdAt": {
-                              "type": "string",
-                              "format": "date-time"
-                            },
-                            "updatedAt": {
-                              "type": "string",
-                              "format": "date-time"
-                            },
-                            "completedAt": {
-                              "type": [
-                                "string",
-                                "null"
-                              ],
-                              "format": "date-time"
-                            },
-                            "downloadable": {
-                              "type": "boolean",
-                              "description": "True only when available + scan clean (default requireScanClean)."
-                            },
-                            "downloadBlockedReason": {
-                              "type": [
-                                "string",
-                                "null"
-                              ],
-                              "description": "Why not downloadable (e.g. \"virus scan pending (no scanner configured)\"), null when downloadable."
-                            }
-                          },
-                          "additionalProperties": false
-                        },
-                        "deduplicated": {
-                          "type": "boolean"
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "400 SCANNER_REQUIRED / SCAN_RESULT_INVALID.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "403 SCAN_UNVERIFIED — injected signature verifier did not return true; nothing recorded.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "404 FILE_NOT_FOUND — unknown, deleted, another tenant's, or a private file of another member (indistinguishable on purpose).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "409 SCAN_NOT_APPLICABLE (file not in uploaded/available/quarantined) or SCAN_RESULT_TERMINAL — an infected/quarantined verdict is terminal; a later clean/error callback cannot launder it (upload a corrected file).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "503": {
-            "description": "503 SCANNER_NOT_CONFIGURED — default wiring: no signature verifier injected, so no verdict (least of all \"clean\") is ever recorded.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/files/scan-state": {
-      "get": {
-        "operationId": "files_get_api_v1_files_scan_state",
-        "summary": "Scanner/signing/host-port configuration state (ops)",
-        "description": "Verified session plus the RBAC grant `platform.audit.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "files"
-        ],
-        "x-module": "files",
-        "x-permission": "platform.audit.read",
-        "x-schema-status": "documented",
-        "responses": {
-          "200": {
-            "description": "Honest wiring state; nothing here claims a scanner exists.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "scannerConfigured",
-                        "requireScanClean",
-                        "pendingScanCount",
-                        "scanErrorCount",
-                        "signingSecretSource",
-                        "scannerCallbackConfigured",
-                        "byteTransferConfigured",
-                        "byteDeliveryConfigured",
-                        "uploadStorage",
-                        "verificationScannerConfigured",
-                        "verificationByteReaderConfigured"
-                      ],
-                      "properties": {
-                        "scannerConfigured": {
-                          "type": "boolean",
-                          "description": "False by default: uploaded files stay scan pending and undownloadable."
-                        },
-                        "requireScanClean": {
-                          "type": "boolean"
-                        },
-                        "pendingScanCount": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "scanErrorCount": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "signingSecretSource": {
-                          "type": "string",
-                          "enum": [
-                            "injected-service",
-                            "injected",
-                            "ephemeral-process"
-                          ],
-                          "description": "ephemeral-process = signed links die on restart."
-                        },
-                        "scannerCallbackConfigured": {
-                          "type": "boolean"
-                        },
-                        "byteTransferConfigured": {
-                          "type": "boolean"
-                        },
-                        "byteDeliveryConfigured": {
-                          "type": "boolean"
-                        },
-                        "uploadStorage": {
-                          "type": "object",
-                          "required": [
-                            "configured",
-                            "durable",
-                            "kind",
-                            "reason"
-                          ],
-                          "properties": {
-                            "configured": {
-                              "type": "boolean"
-                            },
-                            "durable": {
-                              "type": "boolean"
-                            },
-                            "kind": {
-                              "type": "string"
-                            },
-                            "reason": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            }
-                          },
-                          "additionalProperties": false
-                        },
-                        "verificationScannerConfigured": {
-                          "type": "boolean",
-                          "description": "False by default: verification is unavailable and downloads stay blocked."
-                        },
-                        "verificationByteReaderConfigured": {
-                          "type": "boolean"
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      }
-    },
-    "/api/v1/files/sweep": {
-      "post": {
-        "operationId": "files_post_api_v1_files_sweep",
-        "summary": "Expire stale pending uploads, releasing quota (ops)",
-        "description": "Verified session plus the RBAC grant `platform.system.configure` (deny-by-default; tenant.* codes also need a session-bound tenant).",
-        "tags": [
-          "files"
-        ],
-        "x-module": "files",
-        "x-permission": "platform.system.configure",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "description": "No body fields are read; an empty JSON object (or empty body) is the whole request and unknown fields are ignored.",
-          "content": {
-            "application/json": {
-              "schema": {
