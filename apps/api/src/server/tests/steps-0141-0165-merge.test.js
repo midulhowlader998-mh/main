@@ -92,7 +92,7 @@ test("141-165 routes mounted once with exact gates; anonymous refused", async ()
     for (const phantom of ["rate-limit", "restore-drill", "errors"])
       assert.ok(!summary.wired.includes(phantom), phantom);
     assert.deepEqual(summary.noEntry, []);
-    assert.equal(app.router.size, 1940); // +87 steps 466-490, +96 steps 441-465, +100 steps 416-440, +88 steps 391-415, +49 steps 366-390, +22 steps 341-365, +34 steps 316-340 // +87 steps 291-315 // +84 steps 266-290 // +15 steps 166-190, +38 net steps 191-215, +88 steps 216-240 routes
+    assert.equal(app.router.size, 2106); // +89 steps 516-540, +77 steps 491-515, +87 steps 466-490, +96 steps 441-465, +100 steps 416-440, +88 steps 391-415, +49 steps 366-390, +22 steps 341-365, +34 steps 316-340 // +87 steps 291-315 // +84 steps 266-290 // +15 steps 166-190, +38 net steps 191-215, +88 steps 216-240 routes
 
     const { port } = await app.start(0);
     const base = `http://127.0.0.1:${port}`;

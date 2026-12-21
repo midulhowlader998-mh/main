@@ -112,7 +112,7 @@ async function makeModerator(app, base, ops, handle) {
   return moderator;
 }
 
-test("route table: 93 growth routes, every gate catalog-backed", async () => {
+test("route table: 121 growth routes, every gate catalog-backed", async () => {
   await withWired({}, async (app, base) => {
     const anon = new Client(base);
     // SEC-19: route map is ops-only; anonymous gets 401, ops gets the map.
@@ -120,11 +120,11 @@ test("route table: 93 growth routes, every gate catalog-backed", async () => {
     const ops = await makeOps(app, base, "route_person");
     const index = await ops.client.get("/api/v1");
     const mine = index.data.routes.filter((r) => GROWTH_MODULES.includes(r.module));
-    assert.equal(mine.length, 93);
+    assert.equal(mine.length, 121); // +19 ads-structure +9 analytics-core (steps 516-525)
     const byModule = {};
     for (const r of mine) byModule[r.module] = (byModule[r.module] ?? 0) + 1;
     assert.deepEqual(byModule,
-      { sso: 18, ads: 37, automation: 22, analytics: 16 });
+      { sso: 18, ads: 56, automation: 22, analytics: 25 });
     for (const route of mine) {
       assert.ok(route.path.startsWith("/api/v1/"), route.path);
       assert.ok(isValidPermission(route.permission),

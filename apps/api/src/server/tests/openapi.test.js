@@ -878,7 +878,7 @@ test("core overrides: 669 documented operations with real fields, rest envelope-
   assert.match(
     doc.paths["/api/v1/rbac/me/effective"].get.responses["200"].description,
     /kill switch is off/, "rbac checks fail closed, documented");
-  for (const mod of ["wallet", "billing", "payments", "rbac"]) {
+  for (const mod of ["wallet", "payments", "rbac"]) {
     const ops = Object.values(doc.paths)
       .flatMap((item) => Object.values(item))
       .filter((op) => op["x-module"] === mod);
@@ -886,6 +886,23 @@ test("core overrides: 669 documented operations with real fields, rest envelope-
     assert.ok(ops.every((op) => op["x-schema-status"] === "documented"),
       `every ${mod} operation documented (${ops.length})`);
   }
+  // Billing also carries the membership family (steps
+  // 531-535): 46 operations, the 26 billing ones
+  // documented, exactly the 20 membership ones
+  // envelope-only — counted, not waved through.
+  const billingOps = Object.entries(doc.paths)
+    .flatMap(([path, item]) => Object.values(item)
+      .map((op) => [path, op]))
+    .filter(([, op]) => op["x-module"] === "billing");
+  assert.equal(billingOps.length, 46);
+  assert.equal(billingOps.filter(
+    ([, op]) => op["x-schema-status"] === "documented").length, 26);
+  assert.ok(billingOps
+    .filter(([, op]) => op["x-schema-status"] !== "documented")
+    .every(([path]) => path.includes("memberships")),
+    "only membership operations are envelope-only in billing");
+  assert.equal(billingOps.filter(
+    ([, op]) => op["x-schema-status"] !== "documented").length, 20);
   // Tenant module also carries the 4 reserved-names routes
   // (steps 46-50): 29 operations, the 25 tenant ones documented,
   // exactly those 4 envelope-only — counted, not waved through.
