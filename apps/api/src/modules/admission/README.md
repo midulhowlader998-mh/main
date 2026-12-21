@@ -99,7 +99,7 @@ matching PostgreSQL schema (up/down: one-live-application partial UNIQUE,
 one document slot UNIQUE, state-coherence CHECKs, and a trigger refusing
 seat allocation beyond capacity) but it has not been applied to a live
 database here. HTTP is wired (Wave 12, `routes.js` +
-`server/education-wiring.js`, 30 routes under `/api/v1/admission`):
+`server/education-wiring.js`, 35 routes under `/api/v1/admission`):
 applying is authenticated + own-application (applicants are not
 tenant members yet), open cycles are a sanitized authenticated
 catalog, staff use `tenant.admission.manage` (cycles/capacity) and
@@ -121,3 +121,40 @@ wiring every mutation through to these writes (and the service/BYPASSRLS
 connection for hydrate) is host/coordinator work. Tests
 (`tests/postgres-store.test.js`) run the real `packages/db` adapter over a
 recording fake pool; no live PostgreSQL has been exercised.
+
+## Steps 246-250: guardian, sections, eligibility, decisions
+
+- Cycle may carry `institutionType` (school/college/madrasa/university/
+  polytechnic/coaching), `classId`, `sections: [{sectionId,label,capacity}]`
+  (sum <= capacity) and `eligibility: {minAgeYears,maxAgeYears}`. Sections
+  and eligibility freeze once an application is submitted; capacity cannot
+  drop below allocated seats or the section-capacity sum.
+- A minor applicant (date of birth under 18, or declared `isMinor`) cannot
+  submit or be offered a seat until the declared guardian records consent
+  through their own authenticated call (`recordGuardianConsent` /
+  `POST .../guardian-consent`); consent declared in the application body
+  counts for nothing, and changing the guardian clears prior consent.
+  `guardianView` shows the guardian status/section/waitlist/reason and
+  document statuses only — no fileRefs, answers or contact details.
+- Age eligibility is checked at submit and approve; missing date of birth
+  fails honestly (`ELIGIBILITY_UNVERIFIED`), out of bounds `NOT_ELIGIBLE`.
+- Section allocation: preferred section is honoured at offer/promotion if
+  it has room (never over its own ceiling); staff `assignSection` for
+  seat-holding applicants, reason required on change, written to the
+  decision history. With sections defined, enrolment requires a section.
+  Withdraw/reject/decline/revoke/expiry free the section seat with the
+  cycle seat.
+- `listDecisions` / `listSeatAllocations` (staff only) count from the
+  append-only review history and recorded applications; `summary()` adds
+  `decisions` and `seatAllocations` counts. Application creation accepts
+  an `idempotencyKey` (same key+data returns the same application,
+  different data conflicts; the key never appears in output or audit).
+- Screens (`screen.js`): applicant status, admin review queue, guardian
+  status — bn/en, honest empty state, 44px targets, escaped.
+- Migration `0005_admission_guardian_sections.sql` (+down): new columns,
+  `admission_sections`, `admission_seat_allocations`, section-capacity
+  trigger, RLS ENABLE+FORCE with cycle-tenant policies. Decisions keep
+  one truth in `admission_reviews`; no duplicate decisions table.
+  Not run against live PostgreSQL; persisting the new fields through
+  `postgres-store.js`, snapshot write-through for the two new mutating
+  methods, OpenAPI and web/mobile screen wiring are coordinator/host work.

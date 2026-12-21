@@ -2,9 +2,10 @@ import { randomUUID } from "node:crypto";
 import { fail } from "./errors.js";
 import { KillSwitch } from "./kill-switch.js";
 import {
-  assertCapacity, assertDocumentKey, assertEnum, assertId, assertText,
-  normalizeAnswers, normalizeDocumentSpecs, normalizeIdList,
-  optChecksum, optEmail, optIsoDate, optPositiveInt, optScore, optText,
+  ageYears, assertCapacity, assertDocumentKey, assertEnum, assertId, assertText,
+  normalizeAnswers, normalizeDocumentSpecs, normalizeEligibility, normalizeGuardian,
+  normalizeIdList, normalizeSections, optChecksum, optDateOfBirth, optEmail,
+  optInstitutionType, optIsoDate, optPositiveInt, optScore, optText,
 } from "./validation.js";
 
 /**
@@ -43,6 +44,7 @@ export const APPLICATION_STATUSES = Object.freeze([
 ]);
 export const DOCUMENT_STATUSES = Object.freeze(["pending", "submitted", "verified", "rejected"]);
 export const RANKINGS = Object.freeze(["fifo", "merit"]);
+export { INSTITUTION_TYPES } from "./validation.js";
 /** Statuses holding a seat against capacity. */
 export const SEAT_HOLDING_STATUSES = Object.freeze(["offered", "accepted", "enrolled"]);
 const TERMINAL = new Set(["rejected", "declined", "withdrawn", "expired"]);
@@ -59,6 +61,8 @@ export class AdmissionService {
     this.documents = new Map();     // id -> document (one slot per application+key)
     this.reviews = [];              // append-only decision history
     this.audit = [];
+    this.idempotency = new Map();   // applicantId|cycleId|key -> {fingerprint, applicationId}
+    this.rate = new Map();          // actorId -> [timestamps ms] (new write paths)
   }
 
   _audit(action, entityId, detail = {}) {
@@ -142,6 +146,53 @@ export class AdmissionService {
     return rec;
   }
   _touch(app) { app.updatedAt = this.now(); }
+  _rate(actorId) {
+    const nowMs = Date.parse(this.now());
+    const hits = (this.rate.get(actorId) ?? []).filter((t) => nowMs - t < 60000);
+    if (hits.length >= 120) fail("RATE_LIMITED", "too many requests; try again in a minute");
+    hits.push(nowMs); this.rate.set(actorId, hits);
+  }
+  _isMinor(app) {
+    if (app.isMinor) return true;
+    return Boolean(app.dateOfBirth) && ageYears(app.dateOfBirth, this.now()) < 18;
+  }
+  _assertGuardianConsent(app) {
+    if (!this._isMinor(app)) return;
+    if (!app.guardian || !app.guardianConsentAt ||
+        app.guardianConsentBy !== app.guardian.guardianId)
+      fail("GUARDIAN_CONSENT_REQUIRED",
+        "a minor applicant needs a declared guardian whose own consent is recorded",
+        { hasGuardian: Boolean(app.guardian) });
+  }
+  _assertEligible(cycle, app) {
+    const { minAgeYears, maxAgeYears } = cycle.eligibility ?? {};
+    if (minAgeYears == null && maxAgeYears == null) return;
+    if (!app.dateOfBirth)
+      fail("ELIGIBILITY_UNVERIFIED",
+        "this cycle has age eligibility; dateOfBirth is required to verify it");
+    const age = ageYears(app.dateOfBirth, this.now());
+    if ((minAgeYears != null && age < minAgeYears) ||
+        (maxAgeYears != null && age > maxAgeYears))
+      fail("NOT_ELIGIBLE", "applicant age is outside this cycle's eligibility",
+        { age, minAgeYears, maxAgeYears });
+  }
+  _sectionOf(cycle, sectionId) {
+    return (cycle.sections ?? []).find((x) => x.sectionId === sectionId) ?? null;
+  }
+  _sectionAllocated(cycleId, sectionId, exceptId = null) {
+    return this._applicationsOf(cycleId).filter((a) =>
+      a.id !== exceptId && a.sectionId === sectionId &&
+      SEAT_HOLDING_STATUSES.includes(a.status)).length;
+  }
+  /** Preferred section is honoured at offer time only if it has room;
+   *  a full preferred section never blocks the cycle seat itself. */
+  _tryPreferredSection(cycle, app) {
+    if (app.sectionId || !app.preferredSectionId) return;
+    const section = this._sectionOf(cycle, app.preferredSectionId);
+    if (section && this._sectionAllocated(cycle.id, section.sectionId, app.id) < section.capacity)
+      app.sectionId = section.sectionId;
+  }
+  _releaseSection(app) { app.sectionId = null; }
 
   /** Offer expiry is time truth: reflect it even while the module is disabled.
    *  The freed seat promotes the waitlist head only if `seats` is enabled. */
@@ -150,7 +201,7 @@ export class AdmissionService {
     let freed = false;
     for (const app of this._applicationsOf(cycle.id)) {
       if (app.status === "offered" && app.offerExpiresAt && nowMs > Date.parse(app.offerExpiresAt)) {
-        app.status = "expired"; this._touch(app); freed = true;
+        app.status = "expired"; this._releaseSection(app); this._touch(app); freed = true;
         this._audit("application.offer_expired", app.id, { cycleId: cycle.id, applicantId: app.applicantId });
       }
     }
@@ -170,6 +221,7 @@ export class AdmissionService {
       const unverified = this._requiredDocs(cycle, head).some((d) => d.status !== "verified");
       if (unverified) break;
       head.status = "offered";
+      this._tryPreferredSection(cycle, head);
       head.offeredAt = this.now();
       head.offerExpiresAt = new Date(Date.parse(this.now()) + cycle.offerValidityDays * 86400000).toISOString();
       head.waitlistedAt = null;
@@ -203,18 +255,28 @@ export class AdmissionService {
   /* ---------------- cycles ---------------- */
   createCycle({ actorId, institutionId, title, program = null, session = null,
                 capacity, opensAt = null, closesAt = null, offerValidityDays = 7,
-                ranking = "fifo", requiredDocuments = [], reviewerIds = [] } = {}) {
+                ranking = "fifo", requiredDocuments = [], reviewerIds = [],
+                institutionType = null, classId = null, sections = [],
+                eligibility = null } = {}) {
     this.killSwitch.assertEnabled("cycles");
     assertId(actorId, "actorId");
     const opens = optIsoDate(opensAt, "opensAt");
     const closes = optIsoDate(closesAt, "closesAt");
     if (opens && closes && Date.parse(closes) <= Date.parse(opens))
       fail("VALIDATION_FAILED", "closesAt must be after opensAt");
+    const parsedSections = normalizeSections(sections);
+    const parsedCapacity = assertCapacity(capacity);
+    if (parsedSections.reduce((n, x) => n + x.capacity, 0) > parsedCapacity)
+      fail("VALIDATION_FAILED", "section capacities together exceed cycle capacity",
+        { field: "sections" });
     const cycle = {
       id: this.idGen("cyc"), institutionId: assertId(institutionId, "institutionId"),
+      institutionType: optInstitutionType(institutionType),
+      classId: classId === null || classId === undefined ? null : assertId(classId, "classId"),
+      sections: parsedSections, eligibility: normalizeEligibility(eligibility),
       title: assertText(title, "title", 200),
       program: optText(program, "program", 200), session: optText(session, "session", 100),
-      status: "draft", capacity: assertCapacity(capacity),
+      status: "draft", capacity: parsedCapacity,
       opensAt: opens, closesAt: closes,
       offerValidityDays: optPositiveInt(offerValidityDays, "offerValidityDays", 365) ?? 7,
       ranking: assertEnum(ranking, RANKINGS, "ranking"),
@@ -241,14 +303,16 @@ export class AdmissionService {
     this._assertStaff(cycle, actorId, isAdmin);
     this._refreshCycle(cycle);
     if (cycle.status === "archived") fail("CYCLE_ARCHIVED", "an archived cycle cannot be changed");
-    const allowed = ["title", "program", "session", "opensAt", "closesAt", "offerValidityDays", "ranking", "reviewerIds"];
+    const allowed = ["title", "program", "session", "opensAt", "closesAt", "offerValidityDays", "ranking", "reviewerIds",
+      "institutionType", "classId", "sections", "eligibility"];
     for (const k of Object.keys(patch))
       if (!allowed.includes(k)) fail("VALIDATION_FAILED", `field is not editable here: ${k} (capacity/documents have their own rules)`, { field: k });
     // Meaning is frozen once anyone has applied: ranking/window changes would
     // silently rewrite the terms applicants applied under.
     const hasApplications = this._applicationsOf(cycle.id).some((a) => a.status !== "draft");
-    if (hasApplications && ("ranking" in patch || "opensAt" in patch || "closesAt" in patch))
-      fail("CYCLE_LOCKED", "ranking and application window are frozen once applications are submitted");
+    if (hasApplications && ("ranking" in patch || "opensAt" in patch || "closesAt" in patch ||
+        "sections" in patch || "eligibility" in patch))
+      fail("CYCLE_LOCKED", "ranking, window, sections and eligibility are frozen once applications are submitted");
     if ("title" in patch) cycle.title = assertText(patch.title, "title", 200);
     if ("program" in patch) cycle.program = optText(patch.program, "program", 200);
     if ("session" in patch) cycle.session = optText(patch.session, "session", 100);
@@ -260,6 +324,17 @@ export class AdmissionService {
       cycle.offerValidityDays = optPositiveInt(patch.offerValidityDays, "offerValidityDays", 365) ?? cycle.offerValidityDays;
     if ("ranking" in patch) cycle.ranking = assertEnum(patch.ranking, RANKINGS, "ranking");
     if ("reviewerIds" in patch) cycle.reviewerIds = normalizeIdList(patch.reviewerIds, "reviewerIds");
+    if ("institutionType" in patch) cycle.institutionType = optInstitutionType(patch.institutionType);
+    if ("classId" in patch)
+      cycle.classId = patch.classId === null ? null : assertId(patch.classId, "classId");
+    if ("sections" in patch) {
+      const next = normalizeSections(patch.sections);
+      if (next.reduce((n, x) => n + x.capacity, 0) > cycle.capacity)
+        fail("VALIDATION_FAILED", "section capacities together exceed cycle capacity",
+          { field: "sections" });
+      cycle.sections = next;
+    }
+    if ("eligibility" in patch) cycle.eligibility = normalizeEligibility(patch.eligibility);
     cycle.updatedAt = this.now();
     this._audit("cycle.updated", cycle.id, { fields: Object.keys(patch) });
     return this._publicCycle(cycle);
@@ -312,9 +387,11 @@ export class AdmissionService {
     if (cycle.status === "archived") fail("CYCLE_ARCHIVED", "an archived cycle cannot be changed");
     const next = assertCapacity(capacity);
     const allocated = this._allocated(cycle.id);
-    if (next < allocated)
-      fail("CAPACITY_BELOW_ALLOCATED", `capacity ${next} is below ${allocated} seats already allocated`,
-        { capacity: next, allocated });
+    const sectionSum = (cycle.sections ?? []).reduce((n, x) => n + x.capacity, 0);
+    if (next < allocated || next < sectionSum)
+      fail("CAPACITY_BELOW_ALLOCATED",
+        `capacity ${next} is below ${Math.max(allocated, sectionSum)} seats already allocated/promised to sections`,
+        { capacity: next, allocated, sectionSum });
     const previous = cycle.capacity;
     cycle.capacity = next; cycle.updatedAt = this.now();
     this._audit("cycle.capacity_changed", cycle.id, { from: previous, to: next });
@@ -331,12 +408,39 @@ export class AdmissionService {
     if (cycle.closesAt && nowMs > Date.parse(cycle.closesAt)) fail("APPLICATION_WINDOW_CLOSED", "the application window has closed");
   }
   createApplication(cycleId, { applicantId, fullName, contactEmail = null, contactPhone = null,
-                                previousInstitution = null, statement = null, answers = {} } = {}) {
+                                previousInstitution = null, statement = null, answers = {},
+                                dateOfBirth = null, isMinor = false, guardian = null,
+                                preferredSectionId = null, idempotencyKey = null } = {}) {
     this.killSwitch.assertEnabled("applications");
     const cycle = this._cycle(cycleId);
     assertId(applicantId, "applicantId");
+    this._rate(applicantId);
     this._refreshCycle(cycle);
     this._assertWindowOpen(cycle);
+    const parsedGuardian = normalizeGuardian(guardian);
+    const parsedDob = optDateOfBirth(dateOfBirth, this.now());
+    const parsedPreferred = preferredSectionId === null || preferredSectionId === undefined
+      ? null : assertId(preferredSectionId, "preferredSectionId");
+    if (parsedPreferred && !this._sectionOf(cycle, parsedPreferred))
+      fail("VALIDATION_FAILED", "preferredSectionId is not a section of this cycle",
+        { field: "preferredSectionId" });
+    let idemSlot = null, fingerprint = null;
+    if (idempotencyKey !== null && idempotencyKey !== undefined) {
+      assertId(idempotencyKey, "idempotencyKey");
+      fingerprint = JSON.stringify({ fullName, contactEmail, contactPhone,
+        previousInstitution, statement, answers, dateOfBirth: parsedDob,
+        isMinor: Boolean(isMinor), guardian: parsedGuardian,
+        preferredSectionId: parsedPreferred });
+      idemSlot = `${applicantId}|${cycle.id}|${idempotencyKey}`;
+      const prior = this.idempotency.get(idemSlot);
+      if (prior) {
+        if (prior.fingerprint !== fingerprint)
+          fail("IDEMPOTENCY_CONFLICT",
+            "idempotencyKey was already used with different application data");
+        return { ...this._publicApplication(this._application(prior.applicationId)),
+          duplicate: true };
+      }
+    }
     const live = this._applicationsOf(cycle.id).find(
       (a) => a.applicantId === applicantId && !TERMINAL.has(a.status));
     if (live) fail("APPLICATION_ALREADY_EXISTS", "applicant already has a live application in this cycle",
@@ -347,6 +451,9 @@ export class AdmissionService {
       contactEmail: optEmail(contactEmail), contactPhone: optText(contactPhone, "contactPhone", 50),
       previousInstitution: optText(previousInstitution, "previousInstitution", 300),
       statement: optText(statement, "statement", 10000), answers: normalizeAnswers(answers),
+      dateOfBirth: parsedDob, isMinor: Boolean(isMinor),
+      guardian: parsedGuardian, guardianConsentAt: null, guardianConsentBy: null,
+      preferredSectionId: parsedPreferred, sectionId: null,
       status: "draft", score: null, assignedReviewerId: null,
       submittedAt: null, waitlistedAt: null, offeredAt: null, offerExpiresAt: null,
       acceptedAt: null, enrolledAt: null, decidedAt: null, decisionReason: null,
@@ -362,6 +469,7 @@ export class AdmissionService {
         createdAt: this.now(), updatedAt: this.now() };
       this.documents.set(doc.id, doc);
     }
+    if (idemSlot) this.idempotency.set(idemSlot, { fingerprint, applicationId: app.id });
     this._audit("application.created", app.id, { cycleId: cycle.id, applicantId });
     return this._publicApplication(app);
   }
@@ -391,7 +499,8 @@ export class AdmissionService {
     this._refreshCycle(this._cycle(app.cycleId));
     if (!["draft", "documents_required"].includes(app.status))
       fail("INVALID_STATE", `a ${app.status} application cannot be edited by the applicant`, { status: app.status });
-    const allowed = ["fullName", "contactEmail", "contactPhone", "previousInstitution", "statement", "answers"];
+    const allowed = ["fullName", "contactEmail", "contactPhone", "previousInstitution", "statement", "answers",
+      "dateOfBirth", "isMinor", "guardian", "preferredSectionId"];
     for (const k of Object.keys(patch))
       if (!allowed.includes(k)) fail("VALIDATION_FAILED", `field is not editable: ${k}`, { field: k });
     if ("fullName" in patch) app.fullName = assertText(patch.fullName, "fullName", 200);
@@ -400,6 +509,23 @@ export class AdmissionService {
     if ("previousInstitution" in patch) app.previousInstitution = optText(patch.previousInstitution, "previousInstitution", 300);
     if ("statement" in patch) app.statement = optText(patch.statement, "statement", 10000);
     if ("answers" in patch) app.answers = normalizeAnswers(patch.answers);
+    if ("dateOfBirth" in patch) app.dateOfBirth = optDateOfBirth(patch.dateOfBirth, this.now());
+    if ("isMinor" in patch) app.isMinor = Boolean(patch.isMinor);
+    if ("guardian" in patch) {
+      const next = normalizeGuardian(patch.guardian);
+      if (JSON.stringify(next) !== JSON.stringify(app.guardian ?? null)) {
+        app.guardian = next;
+        app.guardianConsentAt = null; app.guardianConsentBy = null; // consent was the old guardian's
+      }
+    }
+    if ("preferredSectionId" in patch) {
+      const cycle = this._cycle(app.cycleId);
+      app.preferredSectionId = patch.preferredSectionId === null
+        ? null : assertId(patch.preferredSectionId, "preferredSectionId");
+      if (app.preferredSectionId && !this._sectionOf(cycle, app.preferredSectionId))
+        fail("VALIDATION_FAILED", "preferredSectionId is not a section of this cycle",
+          { field: "preferredSectionId" });
+    }
     this._touch(app);
     this._audit("application.updated", app.id, { fields: Object.keys(patch) });
     return this._publicApplication(app);
@@ -414,6 +540,8 @@ export class AdmissionService {
     if (!["draft", "documents_required"].includes(app.status))
       fail("INVALID_STATE", `a ${app.status} application cannot be submitted`, { status: app.status });
     this._assertWindowOpen(cycle);
+    this._assertGuardianConsent(app);
+    this._assertEligible(cycle, app);
     this._assertDocumentsSubmitted(cycle, app);
     const resubmission = app.status === "documents_required";
     app.status = "submitted";
@@ -432,7 +560,7 @@ export class AdmissionService {
     if (TERMINAL.has(app.status) || app.status === "enrolled")
       fail("INVALID_STATE", `a ${app.status} application cannot be withdrawn here`, { status: app.status });
     const heldSeat = SEAT_HOLDING_STATUSES.includes(app.status);
-    app.status = "withdrawn"; app.decidedAt = this.now();
+    app.status = "withdrawn"; this._releaseSection(app); app.decidedAt = this.now();
     app.decisionReason = optText(reason, "reason", 1000); app.waitlistedAt = null;
     this._touch(app);
     this._audit("application.withdrawn", app.id, { cycleId: cycle.id, heldSeat });
@@ -587,6 +715,8 @@ export class AdmissionService {
     if (!REVIEWABLE.has(app.status))
       fail("INVALID_STATE", `a ${app.status} application cannot be approved`, { status: app.status });
     if (cycle.status === "archived") fail("CYCLE_ARCHIVED", "an archived cycle makes no offers");
+    this._assertGuardianConsent(app);
+    this._assertEligible(cycle, app);
     this._assertDocumentsVerified(cycle, app);
     const parsedScore = optScore(score);
     if (cycle.ranking === "merit" && parsedScore === null && app.score === null)
@@ -598,7 +728,8 @@ export class AdmissionService {
     if (parsedScore !== null) app.score = parsedScore;
     app.decidedAt = this.now(); app.decisionReason = null;
     if (canOffer) {
-      app.status = "offered"; app.offeredAt = this.now(); app.waitlistedAt = null;
+      app.status = "offered"; this._tryPreferredSection(cycle, app);
+      app.offeredAt = this.now(); app.waitlistedAt = null;
       app.offerExpiresAt = new Date(Date.parse(this.now()) + cycle.offerValidityDays * 86400000).toISOString();
     } else {
       if (app.status !== "waitlisted") app.waitlistedAt = this.now();
@@ -623,7 +754,7 @@ export class AdmissionService {
       fail("INVALID_STATE", `a ${app.status} application cannot be rejected (revoke an offer instead)`, { status: app.status });
     const decisionReason = assertText(reason, "reason", 1000);
     const parsedScore = optScore(score);
-    app.status = "rejected"; app.decidedAt = this.now();
+    app.status = "rejected"; this._releaseSection(app); app.decidedAt = this.now();
     app.decisionReason = decisionReason;
     app.waitlistedAt = null;
     if (parsedScore !== null) app.score = parsedScore;
@@ -665,7 +796,7 @@ export class AdmissionService {
     if (app.status === "declined") return this._publicApplication(app);
     if (!["offered", "accepted"].includes(app.status))
       fail("INVALID_STATE", `a ${app.status} application has no offer to decline`, { status: app.status });
-    app.status = "declined"; app.decidedAt = this.now();
+    app.status = "declined"; this._releaseSection(app); app.decidedAt = this.now();
     app.decisionReason = optText(reason, "reason", 1000); this._touch(app);
     this._audit("application.offer_declined", app.id, { cycleId: cycle.id });
     this._promoteWaitlist(cycle);
@@ -681,7 +812,7 @@ export class AdmissionService {
     if (!["offered", "accepted"].includes(app.status))
       fail("INVALID_STATE", `a ${app.status} application has no offer to revoke`, { status: app.status });
     const decisionReason = assertText(reason, "reason", 1000);
-    app.status = "rejected"; app.decidedAt = this.now();
+    app.status = "rejected"; this._releaseSection(app); app.decidedAt = this.now();
     app.decisionReason = decisionReason; this._touch(app);
     this._recordReview(app, { actorId, decision: "offer_revoked", reason: app.decisionReason });
     this._audit("application.offer_revoked", app.id, { cycleId: cycle.id, by: actorId });
@@ -703,9 +834,111 @@ export class AdmissionService {
     if (app.status !== "accepted")
       fail("INVALID_STATE", `a ${app.status} application cannot enrol; an accepted offer is required`, { status: app.status });
     this._assertDocumentsVerified(cycle, app);
+    if ((cycle.sections ?? []).length && !app.sectionId)
+      fail("SECTION_NOT_ASSIGNED",
+        "this cycle allocates class sections; staff must assign a section before enrolment");
     app.status = "enrolled"; app.enrolledAt = this.now(); this._touch(app);
     this._audit("application.enrolled", app.id, { cycleId: cycle.id, by: isOwner ? applicantId : actorId });
     return this._publicApplication(app);
+  }
+
+  /* ---------------- guardian, sections, decisions (246-250) ---------------- */
+  /** Consent is recorded only by the declared guardian's own call.
+   *  guardianId comes from the host's authenticated session, never body. */
+  recordGuardianConsent(applicationId, { guardianId } = {}) {
+    this.killSwitch.assertEnabled("applications");
+    const app = this._application(applicationId);
+    assertId(guardianId, "guardianId");
+    this._rate(guardianId);
+    this._refreshCycle(this._cycle(app.cycleId));
+    if (!app.guardian || app.guardian.guardianId !== guardianId)
+      fail("FORBIDDEN", "only the declared guardian may record consent for this application");
+    if (!["draft", "documents_required"].includes(app.status))
+      fail("INVALID_STATE", `consent cannot change on a ${app.status} application`,
+        { status: app.status });
+    if (app.guardianConsentAt) return this._publicApplication(app);
+    app.guardianConsentAt = this.now(); app.guardianConsentBy = guardianId;
+    this._touch(app);
+    this._audit("application.guardian_consent", app.id, { cycleId: app.cycleId });
+    return this._publicApplication(app);
+  }
+  /** Guardian status view: own child only, no documents/answers/contact. */
+  guardianView(applicationId, { guardianId } = {}) {
+    const app = this._application(applicationId);
+    assertId(guardianId, "guardianId");
+    const cycle = this._cycle(app.cycleId);
+    this._refreshCycle(cycle);
+    if (!app.guardian || app.guardian.guardianId !== guardianId)
+      fail("APPLICATION_NOT_FOUND", "application not found");
+    const pub = this._publicApplication(app);
+    return {
+      applicationId: app.id, cycleId: cycle.id, cycleTitle: cycle.title,
+      institutionType: cycle.institutionType ?? null, program: cycle.program,
+      classId: cycle.classId ?? null, applicantName: app.fullName,
+      status: pub.status, waitlistPosition: pub.waitlistPosition,
+      sectionId: app.sectionId ?? null, decisionReason: app.decisionReason,
+      offerExpiresAt: app.offerExpiresAt, submittedAt: app.submittedAt,
+      guardianConsentAt: app.guardianConsentAt,
+      documents: pub.documents.map((d) => ({ key: d.key, label: d.label, status: d.status })),
+    };
+  }
+  /** Staff assigns/changes the class section of a seat-holding applicant.
+   *  Section capacity is a hard ceiling; a change needs a reason and is
+   *  written to the decision history. */
+  assignSection(applicationId, sectionId, { actorId, isAdmin = false, reason = null } = {}) {
+    this.killSwitch.assertEnabled("seats");
+    const app = this._application(applicationId);
+    const cycle = this._cycle(app.cycleId);
+    this._assertStaff(cycle, actorId, isAdmin);
+    this._assertNotSelfReview(app, actorId);
+    this._rate(actorId);
+    this._refreshCycle(cycle);
+    if (!SEAT_HOLDING_STATUSES.includes(app.status))
+      fail("INVALID_STATE", `a ${app.status} application holds no seat to allocate to a section`,
+        { status: app.status });
+    const section = this._sectionOf(cycle, assertId(sectionId, "sectionId"));
+    if (!section)
+      fail("VALIDATION_FAILED", "sectionId is not a section of this cycle",
+        { field: "sectionId" });
+    if (app.sectionId === section.sectionId) return this._publicApplication(app);
+    const changeReason = app.sectionId ? assertText(reason, "reason", 1000) : optText(reason, "reason", 1000);
+    if (this._sectionAllocated(cycle.id, section.sectionId, app.id) >= section.capacity)
+      fail("SECTION_FULL", "this section has no free seat",
+        { sectionId: section.sectionId, capacity: section.capacity });
+    const from = app.sectionId ?? null;
+    app.sectionId = section.sectionId; this._touch(app);
+    this._recordReview(app, { actorId,
+      decision: from ? "section_changed" : "section_assigned",
+      note: `${from ?? "-"} -> ${section.sectionId}`, reason: changeReason });
+    this._audit(from ? "application.section_changed" : "application.section_assigned",
+      app.id, { cycleId: cycle.id, from, to: section.sectionId, by: actorId });
+    return this._publicApplication(app);
+  }
+  /** Decision history of a cycle (staff only), from the append-only reviews. */
+  listDecisions(cycleId, { actorId, isAdmin = false } = {}) {
+    const cycle = this._cycle(cycleId);
+    this._assertStaff(cycle, actorId, isAdmin);
+    this._refreshCycle(cycle);
+    return structuredClone(this.reviews.filter((r) => r.cycleId === cycle.id));
+  }
+  /** Current seat allocations (staff only): who holds a seat, in which
+   *  section, and who waits — counted from recorded applications. */
+  listSeatAllocations(cycleId, { actorId, isAdmin = false } = {}) {
+    const cycle = this._cycle(cycleId);
+    this._assertStaff(cycle, actorId, isAdmin);
+    this._refreshCycle(cycle);
+    const waitlist = this._waitlist(cycle);
+    const rows = this._applicationsOf(cycle.id)
+      .filter((a) => SEAT_HOLDING_STATUSES.includes(a.status) || a.status === "waitlisted")
+      .map((a) => ({ applicationId: a.id, applicantId: a.applicantId, status: a.status,
+        sectionId: a.sectionId ?? null,
+        waitlistPosition: a.status === "waitlisted"
+          ? waitlist.findIndex((w) => w.id === a.id) + 1 : null }));
+    return { cycleId: cycle.id, seats: this._publicCycle(cycle).seats,
+      sections: (cycle.sections ?? []).map((x) => ({ ...x,
+        allocated: this._sectionAllocated(cycle.id, x.sectionId),
+        available: x.capacity - this._sectionAllocated(cycle.id, x.sectionId) })),
+      allocations: rows };
   }
 
   /* ---------------- reporting ---------------- */
@@ -718,10 +951,19 @@ export class AdmissionService {
     const docs = [...this.documents.values()].filter((d) => d.cycleId === cycle.id);
     const documentsByStatus = Object.fromEntries(DOCUMENT_STATUSES.map((s) => [s, 0]));
     for (const d of docs) documentsByStatus[d.status] += 1;
+    const seatHolding = apps.filter((a) => SEAT_HOLDING_STATUSES.includes(a.status));
     return {
       cycleId: cycle.id, institutionId: cycle.institutionId, status: cycle.status,
+      institutionType: cycle.institutionType ?? null,
       ranking: cycle.ranking, applications: apps.length, byStatus,
       seats: this._publicCycle(cycle).seats, documentsByStatus,
+      decisions: this.reviews.filter((r) => r.cycleId === cycle.id).length,
+      seatAllocations: {
+        assignedToSection: seatHolding.filter((a) => a.sectionId).length,
+        seatHoldingWithoutSection: seatHolding.filter((a) => !a.sectionId).length,
+        bySection: Object.fromEntries((cycle.sections ?? []).map((x) =>
+          [x.sectionId, this._sectionAllocated(cycle.id, x.sectionId)])),
+      },
       source: "recorded_applications_only",
     };
   }

@@ -45,6 +45,9 @@ const STATUS_BY_CODE = {
   APPLICATION_ALREADY_EXISTS: 409, CAPACITY_BELOW_ALLOCATED: 409,
   CYCLE_HAS_LIVE_APPLICATIONS: 409,
   INVALID_STATE: 422, CYCLE_NOT_OPEN: 422, CYCLE_ARCHIVED: 422,
+  GUARDIAN_CONSENT_REQUIRED: 422, NOT_ELIGIBLE: 422,
+  ELIGIBILITY_UNVERIFIED: 422, SECTION_NOT_ASSIGNED: 422,
+  SECTION_FULL: 409, IDEMPOTENCY_CONFLICT: 409, RATE_LIMITED: 429,
   CYCLE_LOCKED: 422, APPLICATION_WINDOW_NOT_OPEN: 422,
   APPLICATION_WINDOW_CLOSED: 422, DOCUMENTS_INCOMPLETE: 422,
   DOCUMENTS_NOT_VERIFIED: 422, DOCUMENT_ALREADY_VERIFIED: 422,
@@ -58,6 +61,7 @@ const BN_BY_STATUS = {
   404: "খুঁজে পাওয়া যায়নি",
   409: "একই তথ্য আগেই আছে বা অবস্থা বদলে গেছে",
   422: "বর্তমান অবস্থায় এই কাজ করা যাবে না",
+  429: "অনেক বেশি অনুরোধ; একটু পরে আবার চেষ্টা করুন",
   503: "এই সেবা সাময়িকভাবে বন্ধ আছে",
 };
 
@@ -128,7 +132,8 @@ export function createAdmissionRoutes(svc) {
       handler: wrap(201, (ctx) => svc.createCycle({
         actorId: ctx.accountId, institutionId: ctx.tenantId,
         ...pick(ctx.body, ["title", "program", "session", "capacity", "opensAt",
-          "closesAt", "offerValidityDays", "ranking", "requiredDocuments", "reviewerIds"]),
+          "closesAt", "offerValidityDays", "ranking", "requiredDocuments", "reviewerIds",
+          "institutionType", "classId", "sections", "eligibility"]),
       })) },
     { method: "GET", path: "/api/v1/admission/cycles", permission: "authenticated",
       handler: wrap(200, (ctx) => {
@@ -160,7 +165,8 @@ export function createAdmissionRoutes(svc) {
         tenantCycle(ctx, ctx.params.id);
         return svc.updateCycle(ctx.params.id,
           pick(ctx.body, ["title", "program", "session", "opensAt", "closesAt",
-            "offerValidityDays", "ranking", "reviewerIds"]),
+            "offerValidityDays", "ranking", "reviewerIds",
+            "institutionType", "classId", "sections", "eligibility"]),
           staff(ctx));
       }) },
     { method: "POST", path: "/api/v1/admission/cycles/:id/open", permission: "tenant.admission.manage",
@@ -214,7 +220,8 @@ export function createAdmissionRoutes(svc) {
       handler: wrap(201, (ctx) => svc.createApplication(ctx.params.id, {
         applicantId: ctx.accountId,
         ...pick(ctx.body, ["fullName", "contactEmail", "contactPhone",
-          "previousInstitution", "statement", "answers"]),
+          "previousInstitution", "statement", "answers", "dateOfBirth",
+          "isMinor", "guardian", "preferredSectionId", "idempotencyKey"]),
       })) },
     { method: "GET", path: "/api/v1/admission/applications/:id", permission: "authenticated",
       handler: wrap(200, (ctx) => {
@@ -231,7 +238,8 @@ export function createAdmissionRoutes(svc) {
     { method: "PATCH", path: "/api/v1/admission/applications/:id", permission: "authenticated",
       handler: wrap(200, (ctx) => svc.updateApplication(ctx.params.id,
         pick(ctx.body, ["fullName", "contactEmail", "contactPhone",
-          "previousInstitution", "statement", "answers"]),
+          "previousInstitution", "statement", "answers", "dateOfBirth",
+          "isMinor", "guardian", "preferredSectionId"]),
         applicant(ctx))) },
     { method: "POST", path: "/api/v1/admission/applications/:id/submit",
       permission: "authenticated",
@@ -343,6 +351,43 @@ export function createAdmissionRoutes(svc) {
           fail("FORBIDDEN", "only cycle staff may view review history");
         }
         return { reviews: svc.listReviews(ctx.params.id) };
+      }) },
+
+    // ---- guardian, sections, decisions (steps 246-250) ----
+    // Guardian identity is the session account; a body guardianId is
+    // never read, so consent cannot be forged by naming someone else.
+    { method: "POST", path: "/api/v1/admission/applications/:id/guardian-consent",
+      permission: "authenticated",
+      handler: wrap(200, (ctx) => svc.recordGuardianConsent(ctx.params.id,
+        { guardianId: ctx.accountId })) },
+    { method: "GET", path: "/api/v1/admission/applications/:id/guardian-view",
+      permission: "authenticated",
+      handler: wrap(200, (ctx) => svc.guardianView(ctx.params.id,
+        { guardianId: ctx.accountId })) },
+    { method: "POST", path: "/api/v1/admission/applications/:id/assign-section",
+      permission: "tenant.admission.review",
+      handler: wrap(200, (ctx) => {
+        tenantApplication(ctx, ctx.params.id);
+        return svc.assignSection(ctx.params.id, ctx.body?.sectionId,
+          { ...staff(ctx), ...pick(ctx.body, ["reason"]) });
+      }) },
+    { method: "GET", path: "/api/v1/admission/cycles/:id/decisions",
+      permission: "tenant.admission.review",
+      handler: wrap(200, (ctx) => {
+        const cycle = tenantCycle(ctx, ctx.params.id);
+        if (!isBoundStaff(ctx, cycle)) {
+          fail("FORBIDDEN", "only cycle staff may view admission decisions");
+        }
+        return { decisions: svc.listDecisions(ctx.params.id, staff(ctx)) };
+      }) },
+    { method: "GET", path: "/api/v1/admission/cycles/:id/seat-allocations",
+      permission: "tenant.admission.review",
+      handler: wrap(200, (ctx) => {
+        const cycle = tenantCycle(ctx, ctx.params.id);
+        if (!isBoundStaff(ctx, cycle)) {
+          fail("FORBIDDEN", "only cycle staff may view seat allocations");
+        }
+        return svc.listSeatAllocations(ctx.params.id, staff(ctx));
       }) },
   ];
 }

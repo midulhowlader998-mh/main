@@ -47,9 +47,9 @@ async function openCycle(routes) {
   return cycle.body.id;
 }
 
-test("route table: 30 routes, manage/review/authenticated gates only", () => {
+test("route table: 35 routes, manage/review/authenticated gates only", () => {
   const { routes } = setup();
-  assert.equal(routes.length, 30);
+  assert.equal(routes.length, 35);
   for (const r of routes) {
     assert.match(r.permission,
       /^tenant\.admission\.(manage|review)$|^authenticated$/,
