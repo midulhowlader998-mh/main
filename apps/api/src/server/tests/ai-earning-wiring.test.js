@@ -233,10 +233,10 @@ test("ai with host provider: budget gate, redaction, tutor/quiz, sanitised error
     });
     const user = await makeUser(base, "ai_user");
     const other = await makeUser(base, "ai_other");
-    const root = await makeUser(base, "ai_root");
+    const root = await makeUser(base, "ai_lead");
     app.services.rbac.bootstrapPlatformSuperAdmin(root.accountId,
       { by: "host", reason: "ai wiring test operator" });
-    const ops = await makeOps(app, base, root, "ai_ops");
+    const ops = await makeOps(app, base, root, "ai_person");
 
     // Provider configured but budget 0: no spend without a grant.
     const broke = await user.client.post("/api/v1/ai/complete",
@@ -356,10 +356,10 @@ test("earning: listing review, order, host-confirmed payment, refund, payout", a
     const buyer = await makeUser(base, "earn_buyer");
     const affiliate = await makeUser(base, "earn_affiliate");
     const stranger = await makeUser(base, "earn_stranger");
-    const root = await makeUser(base, "earn_root");
+    const root = await makeUser(base, "earn_lead");
     app.services.rbac.bootstrapPlatformSuperAdmin(root.accountId,
       { by: "host", reason: "earning wiring test operator" });
-    const ops = await makeOps(app, base, root, "earn_ops");
+    const ops = await makeOps(app, base, root, "earn_person");
     const anon = new Client(base);
 
     const aff = await affiliate.client.post("/api/v1/earning/affiliate/register",

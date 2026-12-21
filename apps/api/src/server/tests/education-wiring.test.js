@@ -76,6 +76,7 @@ async function makeUser(base, handle) {
 async function makeTenant(client, slug) {
   const created = await client.post("/api/v1/tenants", {
     slug, kind: "school", displayName: slug,
+    idempotencyKey: `tenant-create-${slug}`,
   });
   assert.equal(created.status, 201, JSON.stringify(created.json));
   return created.data;
@@ -116,9 +117,9 @@ const isoDay = (offsetDays) => {
   return d.toISOString().slice(0, 10);
 };
 
-test("route tables: 109 education routes, every gate catalog-backed", () => {
+test("route tables: 122 education routes, every gate catalog-backed", () => {
   const entries = Object.entries(EDUCATION_ROUTE_PERMISSIONS);
-  assert.equal(entries.length, 109);
+  assert.equal(entries.length, 122);
   for (const [key, permission] of entries) {
     assert.ok(isValidPermission(permission), `${key} -> ${permission}`);
     if (permission.includes(".")) {
@@ -365,11 +366,11 @@ test("attendance + fees: staff writes, own records, four-eyes money", async () =
 
 test("admission: applicant own-only, staff review, cross-tenant 404", async () => {
   await withWired({}, async (_app, base) => {
-    const { owner, manager, tenant } = await makeSchool(base, "edu3", { students: 0, viewer: false });
+    const { owner, manager, tenant } = await makeSchool(base, "edu3x", { students: 0, viewer: false });
     const applicant = await makeUser(base, "edu3_applicant");
     const applicant2 = await makeUser(base, "edu3_applicant2");
     const otherOwner = await makeUser(base, "edu3_other_owner");
-    const otherTenant = await makeTenant(otherOwner.client, "edu3-other");
+    const otherTenant = await makeTenant(otherOwner.client, "edu3x-other");
 
     assert.equal((await manager.client.post("/api/v1/admission/cycles", {
       title: "Nope", capacity: 10,

@@ -21,6 +21,12 @@
  * verified: readiness mail ok only after a provider acceptance or
  * SMTP verify probe.
  *
+ * Passkey (steps 16-20): WEBAUTHN_RP_ID, WEBAUTHN_RP_NAME and
+ * WEBAUTHN_ORIGINS (comma-separated exact origins) wire the
+ * WebAuthn routes via passkey-wiring.js. All unset = honestly
+ * not_configured (503, no fabricated options); partial/invalid
+ * aborts boot. The RP id is never derived from the Host header.
+ *
  * createApp/configFromEnv live in app.js and are re-exported here for
  * back-compat. The split breaks an import cycle: wiring.js needs
  * createApp, and this entry needs wiring.js; with createApp in
@@ -46,11 +52,24 @@ if (isMain) {
     tenantDeps: { config: { rootDomain: config.tenant.rootDomain } },
     database: { env: process.env },
     mail: { env: process.env },
+    passkey: { env: process.env },
     // MFA secret encryption key (SEC-30): stable host secret outside
     // the DB; unset = ephemeral per-process key (enrollments then die
     // with the process, never stored in plaintext).
-    ...(process.env.MFA_ENCRYPTION_KEY
-      ? { identityDeps: { mfaEncryptionKey: process.env.MFA_ENCRYPTION_KEY } }
+    ...((process.env.MFA_ENCRYPTION_KEY ||
+        process.env.PASSWORD_RECOVERY_AUDIT_SECRET)
+      ? { identityDeps: {
+          ...(process.env.MFA_ENCRYPTION_KEY
+            ? { mfaEncryptionKey: process.env.MFA_ENCRYPTION_KEY } : {}),
+          // Steps 21-25: stable HMAC key for recovery guard/audit
+          // hashes; unset = ephemeral per-process key (hashes still
+          // irreversible, just not correlatable across restarts).
+          ...(process.env.PASSWORD_RECOVERY_AUDIT_SECRET
+            ? { passwordRecovery: {
+                auditHashSecret: process.env.PASSWORD_RECOVERY_AUDIT_SECRET,
+              } }
+            : {}),
+        } }
       : {}),
     logger: console,
   });
@@ -58,6 +77,9 @@ if (isMain) {
   const summary = app.registry.summary();
   console.log(`${SERVICE_NAME} listening on http://${address.address}:${address.port}`);
   console.log(`modules: ${summary.loaded}/${summary.discovered} loaded (${summary.notLoaded} discovered, not imported), load-failed: [${summary.loadFailed.join(", ")}], wired: [${summary.wired.join(", ")}]`);
+  console.log(app.passkey.configured
+    ? `passkey: configured (rpId ${app.passkey.rpId}, repo ${app.passkey.repoMode}, audit ${app.passkey.auditBound ? "bound" : "unbound"})`
+    : "passkey: not_configured (set WEBAUTHN_RP_ID/WEBAUTHN_RP_NAME/WEBAUTHN_ORIGINS; routes answer 503)");
   console.log(`auth configured: ${app.auth.configured} (identity session cookie; register POST /api/v1/auth/register, login POST /api/v1/auth/login)`);
   if (app.database) {
     const d = app.database;

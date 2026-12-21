@@ -211,19 +211,54 @@ export function verifyCsrfToken(sessionToken, presented) {
   return expected.length === given.length && timingSafeEqual(expected, given);
 }
 
-/** Parse a Cookie header into a plain object; first value wins. */
+/**
+ * Presented state of one cookie name (session design 2.1): the same
+ * name twice with the SAME value is that value; twice with DIFFERENT
+ * values is ambiguous — the cookie is invalid and no value is picked
+ * by position. Returns { present, ambiguous, value } with value null
+ * unless exactly one distinct value was presented.
+ */
+export function presentedCookie(header, name) {
+  const values = new Set();
+  if (typeof header === "string") {
+    for (const part of header.split(";")) {
+      const eq = part.indexOf("=");
+      if (eq <= 0) continue;
+      if (part.slice(0, eq).trim() !== name) continue;
+      let value = part.slice(eq + 1).trim();
+      if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) value = value.slice(1, -1);
+      try { value = decodeURIComponent(value); } catch { /* keep raw */ }
+      values.add(value);
+    }
+  }
+  if (values.size === 0) return { present: false, ambiguous: false, value: null };
+  if (values.size > 1) return { present: true, ambiguous: true, value: null };
+  return { present: true, ambiguous: false, value: [...values][0] };
+}
+
+/**
+ * Parse a Cookie header into a plain object. A name presented with
+ * differing values is ambiguous (2.1) and omitted entirely — callers
+ * that must distinguish "absent" from "ambiguous" (the credential
+ * boundary) use presentedCookie() instead.
+ */
 export function parseCookies(header) {
   const out = {};
   if (typeof header !== "string") return out;
+  const seen = new Map(); // name -> Set of distinct values
   for (const part of header.split(";")) {
     const eq = part.indexOf("=");
     if (eq <= 0) continue;
     const name = part.slice(0, eq).trim();
-    if (!name || name in out) continue;
+    if (!name) continue;
     let value = part.slice(eq + 1).trim();
     if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) value = value.slice(1, -1);
     try { value = decodeURIComponent(value); } catch { /* keep raw */ }
-    out[name] = value;
+    if (!seen.has(name)) seen.set(name, new Set());
+    seen.get(name).add(value);
+  }
+  for (const [name, values] of seen) {
+    if (values.size === 1) out[name] = [...values][0];
   }
   return out;
 }

@@ -246,3 +246,44 @@ export const killSwitchRecord = (flags) => obj(
     reason: { description: "Reason as sent; null when absent." },
     at: dateTime(),
   });
+
+// ---- infra + ai/earning kill-switch bodies (Wave 29) ---------------------
+// infra-wiring.js killSwitchRoutes reads { flag, value, reason } —
+// NOT the growth modules' { flag, enabled, reason } above. A
+// non-boolean value is 400 INVALID_FIELD at the wiring layer;
+// disabling without a truthy reason is 400 REASON_REQUIRED and an
+// unknown flag 400 UNKNOWN_FLAG in files/audit/domains/language.
+export const infraKillSwitchBody = (flags) => jsonBody({
+  type: "object",
+  required: ["flag", "value"],
+  properties: {
+    flag: enumOf(flags),
+    value: bool({
+      description: "Must be a JSON boolean; anything else is 400 INVALID_FIELD. (This wiring reads `value`, not `enabled`.)",
+    }),
+    reason: {
+      description:
+        "Required (truthy) when disabling — absent/null/empty is " +
+        "400 REASON_REQUIRED; stored as sent.",
+    },
+  },
+});
+// ai/earning wiring reads { flag, enabled, reason } but coerces a
+// non-string reason to null before the module sees it, so a truthy
+// non-string reason does NOT satisfy the disable-reason rule.
+export const enabledKillSwitchBody = (flags) => jsonBody({
+  type: "object",
+  required: ["flag", "enabled"],
+  properties: {
+    flag: enumOf(flags),
+    enabled: bool({
+      description: "Must be a JSON boolean; anything else is 400 VALIDATION.",
+    }),
+    reason: str({
+      description:
+        "Required (non-empty string) when disabling; a non-string " +
+        "reason is coerced to null by the wiring and then refused " +
+        "as missing.",
+    }),
+  },
+});

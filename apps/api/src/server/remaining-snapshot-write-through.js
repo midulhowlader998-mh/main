@@ -89,6 +89,9 @@ export function attachAdmissionWriteThrough(service, pg) {
       "assignReviewer", "startReview", "requestDocuments",
       "approveApplication", "rejectApplication", "promoteWaitlist",
       "acceptOffer", "declineOffer", "revokeOffer", "enrolApplication",
+      // Steps 246-250: guardian consent + section assignment mutate
+      // the application row (collections above persist it).
+      "recordGuardianConsent", "assignSection",
     ],
     collections: [
       upsert("cycles", (r) => pg.upsertCycle(r)),
@@ -663,7 +666,8 @@ export function attachRbacWriteThrough(service, pg) {
         changed: async (r, before) => {
           if (!before.revokedAt && r.revokedAt) {
             const ok = await pg.revokeAssignment(
-              r.id, r.revokedAt, r.revokeReason);
+              r.id, r.revokedAt, r.revokeReason,
+              { tenantId: r.tenantId ?? null });
             if (ok === false) {
               throw new Error(
                 `rbac assignment ${r.id}: revoke matched no PostgreSQL row`);
@@ -811,8 +815,14 @@ export function attachSearchWriteThrough(service, pg) {
         name: "documents", kind: "array",
         get: (s) => s.snapshotState().documents,
         added: (r) => pg.upsertDocument(r),
-        changed: (r) => pg.upsertDocument(r),
-        deleted: (r) => pg.deleteDocument(r.id, { tenantId: r.tenantId }),
+        // Wave 29: before decides steady-state tenant edit (app
+        // path) vs visibility/tenant boundary crossing (service
+        // path) in the store; deleted carries its shape likewise.
+        changed: (r, before) => pg.upsertDocument(r, { before }),
+        deleted: (r) => pg.deleteDocument(r.id, {
+          tenantId: r.tenantId, visibility: r.visibility,
+          status: r.status,
+        }),
       },
       {
         name: "killSwitchState", kind: "value",

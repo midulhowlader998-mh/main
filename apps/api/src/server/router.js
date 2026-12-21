@@ -69,7 +69,7 @@ export class Router {
     return m;
   }
 
-  add({ method, pattern, permission, module: moduleName, handler, opsDetail = false }) {
+  add({ method, pattern, permission, module: moduleName, handler, opsDetail = false, bodyLimitBytes = null, rawBody = false }) {
     const m = this.validate({ method, pattern, permission, handler });
     if (typeof opsDetail !== "boolean") throw new TypeError(`opsDetail must be boolean: ${m} ${pattern}`);
     // opsDetail only ever widens a PUBLIC route's answer for a verified
@@ -77,10 +77,27 @@ export class Router {
     if (opsDetail && permission !== "public") {
       throw new TypeError(`opsDetail is only allowed on public routes: ${m} ${pattern}`);
     }
+    if (bodyLimitBytes !== null &&
+        (!Number.isInteger(bodyLimitBytes) || bodyLimitBytes < 1 ||
+         bodyLimitBytes > 16 * 1024 * 1024)) {
+      throw new TypeError(`bodyLimitBytes must be an integer 1..16MiB: ${method} ${pattern}`);
+    }
     const compiled = compilePattern(pattern);
     const dupe = this.#routes.find((r) => r.method === m && r.pattern === pattern);
     if (dupe) throw new Error(`duplicate route ${m} ${pattern} (already registered by "${dupe.module}")`);
-    const route = { method: m, pattern, permission, module: moduleName ?? "server", handler, compiled, opsDetail };
+    // rawBody routes (steps 116-120 signed webhooks): app.js must hand
+    // the handler the exact bytes received and never JSON-parse first —
+    // signature proof is over the raw body, parse happens after verify.
+    // Only signature-verified routes may declare it: a session route
+    // skipping JSON validation would be a parsing-differential hole.
+    if (typeof rawBody !== "boolean") {
+      throw new TypeError(`rawBody must be boolean: ${m} ${pattern}`);
+    }
+    if (rawBody && permission !== "public:signature-verified") {
+      throw new TypeError(
+        `rawBody is only allowed on public:signature-verified routes: ${m} ${pattern}`);
+    }
+    const route = { method: m, pattern, permission, module: moduleName ?? "server", handler, compiled, opsDetail, bodyLimitBytes, rawBody };
     this.#routes.push(route);
     return route;
   }

@@ -81,6 +81,7 @@ async function makeUser(base, handle) {
 async function makeTenant(client, slug) {
   const created = await client.post("/api/v1/tenants", {
     slug, kind: "school", displayName: slug,
+    idempotencyKey: `tenant-create-${slug}`,
   });
   assert.equal(created.status, 201, JSON.stringify(created.json));
   return created.data;
@@ -100,7 +101,7 @@ test("route tables: counts, valid permissions, catalog-backed dotted codes", () 
   assert.equal(Object.keys(COMMUNITY_ROUTE_PERMISSIONS).length, 44);
   assert.equal(Object.keys(CHAT_ROUTE_PERMISSIONS).length, 30);
   assert.equal(Object.keys(SUPPORT_ROUTE_PERMISSIONS).length, 21);
-  assert.equal(Object.keys(NOTIFICATION_ROUTE_PERMISSIONS).length, 9);
+  assert.equal(Object.keys(NOTIFICATION_ROUTE_PERMISSIONS).length, 11);
   for (const map of [COMMUNITY_ROUTE_PERMISSIONS, CHAT_ROUTE_PERMISSIONS,
     SUPPORT_ROUTE_PERMISSIONS, NOTIFICATION_ROUTE_PERMISSIONS]) {
     for (const [key, permission] of Object.entries(map)) {

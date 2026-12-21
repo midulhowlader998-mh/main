@@ -57,6 +57,7 @@ import { SearchService } from "../modules/search/index.js";
 import {
   ReputationService, EVENT_TYPES, CONTEXTS, verifyCredential,
 } from "../modules/reputation/index.js";
+import { createReputationExplanationWiring } from "./wiring-steps-0061-0065.js";
 
 const STATUS_BY_CODE = {
   NOT_FOUND: 404, ACCOUNT_NOT_FOUND: 404,
@@ -1069,6 +1070,10 @@ export function registerPlatformModules(app, {
     return dispute;
   };
 
+  // Steps 61-65: explanation routes + actorRole/reason forwarding
+  // replace the four routes below (wiring-steps-0061-0065.js).
+  const reputation61 = createReputationExplanationWiring(
+    { reputation, rbac, isModerator, requireAccount });
   const RE = "/api/v1/reputation";
   const reputationRoutes = [
     route("GET", `${RE}/profiles/:subjectId`, "public", 200, (ctx) =>
@@ -1080,27 +1085,7 @@ export function registerPlatformModules(app, {
         viewerRole: isModerator(ctx) ? "ops" : "member",
       });
     }),
-    route("POST", `${RE}/events`, AUTH, 201, async (ctx) => {
-      const event = pick(ctx.body, ["subjectId", "type", "context", "rating",
-        "referenceId", "targetEventId", "idempotencyKey", "metadata"]);
-      const def = EVENT_TYPES[event.type];
-      const moderator = isModerator(ctx);
-      if (def?.system && !moderator) {
-        throw forbidden(
-          `${event.type} can only be recorded by a platform moderator`);
-      }
-      await requireAccount(event.subjectId, "subject account");
-      // actorId is the session; createdAt is server time (no
-      // backdating past the decay curve).
-      return reputation.recordEvent(
-        { ...event, actorId: ctx.accountId },
-        { actorRole: moderator ? "moderator" : "member" });
-    }),
-    route("POST", `${RE}/events/:id/moderate`, MOD, 200, (ctx) =>
-      reputation.moderateEvent(ctx.params.id, {
-        by: ctx.accountId, decision: ctx.body?.decision,
-        reason: ctx.body?.reason,
-      })),
+    ...reputation61.routes,
     route("GET", `${RE}/me/score`, AUTH, 200, (ctx) => {
       const context = ctx.query?.context;
       if (context !== undefined && !CONTEXTS.includes(context)) {
@@ -1149,30 +1134,9 @@ export function registerPlatformModules(app, {
     })),
     route("GET", `${RE}/disputes/:id`, AUTH, 200,
       (ctx) => disputeView(visibleDispute(ctx, ctx.params.id))),
-    route("POST", `${RE}/disputes/:id/transition`, AUTH, 200, async (ctx) => {
-      visibleDispute(ctx, ctx.params.id);
-      const to = ctx.body?.to;
-      // Decisions and review handling are moderator work; withdraw /
-      // appeal party rules are enforced by the module itself.
-      if (["under_review", "upheld", "rejected",
-           "final_upheld", "final_rejected"].includes(to) &&
-          !isModerator(ctx)) {
-        throw forbidden("dispute decisions require a platform moderator");
-      }
-      return disputeView(await reputation.transitionDispute(ctx.params.id, to, {
-        by: ctx.accountId, reason: ctx.body?.reason,
-      }));
-    }),
     route("GET", `${RE}/status`, AUDIT, 200, () => reputation.status()),
     route("GET", `${RE}/ledger/verify`, AUDIT, 200,
       () => reputation.verifyLedger()),
-    route("POST", `${RE}/kill-switch`, KILL, 200, (ctx) => {
-      if (typeof ctx.body?.enabled !== "boolean") {
-        throw bad("INVALID_FIELD", "enabled must be a boolean");
-      }
-      return reputation.setEnabled(ctx.body.enabled,
-        { by: ctx.accountId, reason: ctx.body?.reason });
-    }),
   ];
   app.registry.registerModule({ name: "reputation", routes: reputationRoutes });
 

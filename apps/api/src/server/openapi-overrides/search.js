@@ -351,4 +351,32 @@ export const SEARCH_OVERRIDES = Object.freeze({
     },
   },
 
+
+  // ---- steps 136-140 search core ----
+  "GET /api/v1/search": {
+    summary: "Search content/courses/documents/people (permission-scoped)",
+    parameters: [
+      queryParam("q", { type: "string" }, "Query, Bangla or English, <=200 chars and <=12 terms."),
+      queryParam("type", { type: "string" }, "content|course|document|person only; feed/private-message types are rejected."),
+      queryParam("page", { type: "string" }, "Page number."),
+      queryParam("pageSize", { type: "string" }, "Page size, capped at 50."),
+    ],
+    responses: {
+      "200": ok("Results, total, facets and screen model; viewer tenant/role from the session. The core index is fed host-side only and is honestly empty until content modules enqueue.", { type: "object", additionalProperties: true }),
+      "400": err("400 TYPE_NOT_ALLOWED, QUERY_TOO_LONG or INVALID_PAGE."),
+      "401": err("401 UNAUTHENTICATED."),
+      "429": err("429 RATE_LIMITED with retryAfterSec."),
+    },
+  },
+  "POST /api/v1/admin/search/reindex": {
+    summary: "Platform: reindex search core from the host source",
+    requestBody: jsonBody({ type: "object",
+      properties: { tenantId: nullableStr() } },
+      "No sourcePort is bound: this answers 503 REINDEX_SOURCE_NOT_CONFIGURED and leaves the index untouched."),
+    responses: {
+      "200": ok("Reindex result after atomic swap.", { type: "object", additionalProperties: true }),
+      "403": err("403 PERMISSION_DENIED — platform.system.configure required."),
+      "503": err("503 REINDEX_SOURCE_NOT_CONFIGURED."),
+    },
+  },
 });

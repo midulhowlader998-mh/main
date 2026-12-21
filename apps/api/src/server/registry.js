@@ -129,7 +129,7 @@ export class ModuleRegistry {
       if (typeof pattern !== "string" || !pattern.startsWith("/api/v1/")) {
         throw new TypeError(`module "${name}" route path must start with /api/v1/: ${pattern}`);
       }
-      return { method: r.method, pattern, permission: r.permission, module: name, handler: r.handler };
+      return { method: r.method, pattern, permission: r.permission, module: name, handler: r.handler, bodyLimitBytes: r.bodyLimitBytes ?? null, rawBody: r.rawBody === true };
     });
     // Validate EVERYTHING (method, permission grammar, pattern,
     // duplicates) before mounting any — truly atomic (SEC-20): a bad

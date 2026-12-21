@@ -44,14 +44,13 @@ export const OPENAPI_INFO = Object.freeze({
     "`npm run openapi:check`. Every response uses the envelope " +
     "{ data, requestId } on success and { error: { code, " +
     "message: { en, bn }, details? }, requestId } on error. " +
-    "Core routes (auth, tenant create/context, wallet account/" +
-    "balance/top-up/payout/points and payout destinations, billing " +
-    "checkout/payment-intent/subscription/invoices, payments " +
-    "charge/refund/webhook, institution onboarding, exam attempt " +
+    "Core routes (auth, every tenant/rbac/wallet/billing/payments " +
+    "route, institution onboarding, exam attempt " +
     "start/submit, fees invoices/collections, community, chat, " +
     "support, notifications, the learning/courses/books/shop " +
     "core catalog, authoring, enrolment, reading and checkout " +
-    "routes, and every sso/ads/automation/analytics route) " +
+    "routes, every sso/ads/automation/analytics route, and " +
+    "every files/audit/domains/language/ai/earning route) " +
     "carry real body " +
     "schemas read from the handlers " +
     "(x-schema-status: documented); every other operation is " +
@@ -492,7 +491,31 @@ function components() {
             required: ["code", "message"],
             properties: {
               code: { type: "string", description: "Machine-readable error code, e.g. PERMISSION_DENIED." },
+              // Steps 161-165: catalog-known codes also carry the
+              // catalog title/guidance/retryable (bn+en); fields and
+              // retryAfterSeconds appear only where they apply.
+              title: { $ref: "#/components/schemas/BilingualMessage" },
               message: { $ref: "#/components/schemas/BilingualMessage" },
+              guidance: { $ref: "#/components/schemas/BilingualMessage" },
+              retryable: { type: "boolean", description: "True only where retrying can help; a retry path is never faked onto a non-retryable error." },
+              localeFallback: { type: "boolean", description: "Present and true only when a legacy catalog entry is missing one language and the other is served honestly instead of blank." },
+              fields: {
+                type: "array",
+                maxItems: 20,
+                items: {
+                  type: "object",
+                  required: ["field", "code", "message", "guidance"],
+                  properties: {
+                    field: { type: "string" },
+                    code: { type: "string" },
+                    message: { $ref: "#/components/schemas/BilingualMessage" },
+                    guidance: { $ref: "#/components/schemas/BilingualMessage" },
+                  },
+                  additionalProperties: false,
+                },
+                description: "Field-level errors, each with bn+en message and guidance; absent when the failure is not field-specific.",
+              },
+              retryAfterSeconds: { type: "integer", minimum: 1, description: "Seconds to wait before retrying; only on retryable errors where a delay applies." },
               details: {
                 type: "object",
                 additionalProperties: true,

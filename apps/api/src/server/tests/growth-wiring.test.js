@@ -83,6 +83,7 @@ async function makeUser(base, handle) {
 async function makeTenant(client, slug) {
   const created = await client.post("/api/v1/tenants", {
     slug, kind: "school", displayName: slug,
+    idempotencyKey: `tenant-create-${slug}`,
   });
   assert.equal(created.status, 201, JSON.stringify(created.json));
   return created.data;
@@ -116,7 +117,7 @@ test("route table: 93 growth routes, every gate catalog-backed", async () => {
     const anon = new Client(base);
     // SEC-19: route map is ops-only; anonymous gets 401, ops gets the map.
     assert.equal((await anon.get("/api/v1")).status, 401);
-    const ops = await makeOps(app, base, "route_ops");
+    const ops = await makeOps(app, base, "route_person");
     const index = await ops.client.get("/api/v1");
     const mine = index.data.routes.filter((r) => GROWTH_MODULES.includes(r.module));
     assert.equal(mine.length, 93);
@@ -293,7 +294,7 @@ test("sso: register client, consent, code+PKCE, tokens, userinfo, refresh reuse"
     // Kill-switch: super-admin only; revocation is never gated.
     assert.equal((await owner.client.post("/api/v1/sso/kill-switch",
       { flag: "module", enabled: false, reason: "nope" })).status, 403);
-    const ops = await makeOps(app, base, "sso_ops");
+    const ops = await makeOps(app, base, "sso_person");
     assert.equal((await ops.client.post("/api/v1/sso/kill-switch",
       { flag: "module", enabled: false })).status, 400, "reason required");
     assert.equal((await ops.client.post("/api/v1/sso/kill-switch",
@@ -347,8 +348,8 @@ test("ads: advertiser lifecycle, review, serving, session-viewer events, report"
     assert.equal((await anon.post("/api/v1/ads/advertisers",
       { name: "Nope" })).status, 401);
 
-    const ops = await makeOps(app, base, "ads_ops");
-    const moderator = await makeModerator(app, base, ops, "ads_moderator");
+    const ops = await makeOps(app, base, "ads_person");
+    const moderator = await makeModerator(app, base, ops, "ads_helper");
     const owner = await makeUser(base, "ads_owner");
     const viewer = await makeUser(base, "ads_viewer");
     const viewer2 = await makeUser(base, "ads_viewer2");
@@ -526,12 +527,12 @@ const simpleDef = (over = {}) => ({
 
 test("automation: tenant gates, manual run, templates, quota, kill-switch", async () => {
   await withWired({}, async (app, base) => {
-    const ops = await makeOps(app, base, "auto_ops");
-    const moderator = await makeModerator(app, base, ops, "auto_moderator");
+    const ops = await makeOps(app, base, "auto_person");
+    const moderator = await makeModerator(app, base, ops, "auto_helper");
     const owner = await makeUser(base, "auto_owner");
     const manager = await makeUser(base, "auto_manager");
     const member = await makeUser(base, "auto_member");
-    const tenant = await makeTenant(owner.client, "auto1");
+    const tenant = await makeTenant(owner.client, "auto1-school");
     await addMember(owner, tenant, manager, "manager");
     await addMember(owner, tenant, member, "member");
 
@@ -557,7 +558,7 @@ test("automation: tenant gates, manual run, templates, quota, kill-switch", asyn
 
     // Cross-tenant: another tenant's owner gets 404.
     const outsider = await makeUser(base, "auto_outsider");
-    await makeTenant(outsider.client, "auto2");
+    await makeTenant(outsider.client, "auto2-school");
     assert.equal((await outsider.client.get(
       `/api/v1/automation/workflows/${wf.data.id}`)).status, 404);
 
@@ -709,10 +710,10 @@ test("automation: signed webhook + paid install with host verifier", async () =>
       },
     },
   }, async (app, base) => {
-    const ops = await makeOps(app, base, "auto2_ops");
-    const moderator = await makeModerator(app, base, ops, "auto2_moderator");
+    const ops = await makeOps(app, base, "auto2_person");
+    const moderator = await makeModerator(app, base, ops, "auto2_helper");
     const owner = await makeUser(base, "auto2_owner");
-    const tenant = await makeTenant(owner.client, "auto3");
+    const tenant = await makeTenant(owner.client, "auto3-school");
     const wf = await owner.client.post("/api/v1/automation/workflows", {
       definition: simpleDef({
         trigger: { type: "webhook", config: { secretRef: "wh-secret-1" } },
@@ -763,7 +764,7 @@ test("automation: signed webhook + paid install with host verifier", async () =>
     await moderator.client.post(`/api/v1/automation/templates/${tpl.data.id}/review`,
       { decision: "approved" });
     const buyer = await makeUser(base, "auto2_buyer");
-    await makeTenant(buyer.client, "auto4");
+    await makeTenant(buyer.client, "auto4-school");
     assert.equal((await buyer.client.post(
       `/api/v1/automation/templates/${tpl.data.id}/install`,
       { secretMapping: { secret_1: "buyer-ref" }, paymentRef: "wrong" }))
@@ -781,9 +782,9 @@ test("automation: signed webhook + paid install with host verifier", async () =>
 
 test("analytics: integration ingest, audit reads, export/privacy gates, isolation", async () => {
   await withWired({}, async (app, base) => {
-    const ops = await makeOps(app, base, "an_ops");
+    const ops = await makeOps(app, base, "an_person");
     const owner = await makeUser(base, "an_owner");
-    const admin = await makeUser(base, "an_admin");
+    const admin = await makeUser(base, "an_lead");
     const manager = await makeUser(base, "an_manager");
     const member = await makeUser(base, "an_member");
     const tenant = await makeTenant(owner.client, "an1");

@@ -80,6 +80,7 @@ async function makeUser(base, handle) {
 async function makeTenant(client, slug) {
   const created = await client.post("/api/v1/tenants", {
     slug, kind: "school", displayName: slug,
+    idempotencyKey: `tenant-create-${slug}`,
   });
   assert.equal(created.status, 201, JSON.stringify(created.json));
   return created.data;

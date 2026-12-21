@@ -1,5 +1,6 @@
 /**
- * wallet core-route OpenAPI schema overrides (15 operations).
+ * wallet OpenAPI schema overrides (27 operations — every wallet route;
+ * Wave 30 completed the remaining 10).
  * Split out of the former single openapi-overrides.js in Wave 28
  * (auto-push per-file limit); provenance/honesty rules are in the
  * aggregator header, ../openapi-overrides.js. Merged there with
@@ -9,14 +10,17 @@
 import {
   MAX_SAFE,
   amountMinorField,
+  arr,
   currencyField,
   dateTime,
+  enumOf,
   err,
   id128Field,
   idemHeaderParam,
   idemKeyField,
   int,
   jsonBody,
+  noBody,
   nullableStr,
   obj,
   ok,
@@ -163,6 +167,45 @@ const pointsField = int({
   description: "Positive safe integer of whole points (not money).",
 });
 const reasonIdField = id128Field("Non-blank reason string, <= 128 chars, stored on the ledger entry.");
+
+
+// ---- Wave 30: statement / limits / transfers / escrow / freeze ----------
+// Read from modules/wallet routes.ts + service.ts (transfer,
+// createEscrow, escrowForActor/settleEscrow, freeze/unfreeze,
+// getStatement/getWallet) + types.ts + errors.ts, and money-wiring.js
+// (provider: null by default — wallets stay pending_provider, so
+// assertCanSend refuses every outgoing money movement honestly).
+
+const ledgerEntry = obj(
+  ["id", "transactionId", "tenantId", "account", "direction",
+   "amountMinor", "currency", "createdAt"],
+  {
+    id: str(), transactionId: str(), tenantId: str(),
+    account: str({ description: "Ledger account, e.g. wallet:<id>:available / :held / :points." }),
+    direction: enumOf(["debit", "credit"]),
+    amountMinor: amountMinorField(),
+    currency: currencyField,
+    createdAt: dateTime(),
+  },
+);
+const escrowHold = obj(
+  ["id", "tenantId", "buyerWalletId", "sellerWalletId", "amountMinor",
+   "currency", "status", "reference", "createdAt", "updatedAt"],
+  {
+    id: str(), tenantId: str(), buyerWalletId: str(), sellerWalletId: str(),
+    amountMinor: amountMinorField(),
+    currency: currencyField,
+    status: enumOf(["held", "released", "refunded", "disputed"], {
+      description: "Disputed funds stay held until platform ops resolve; settled holds never move again.",
+    }),
+    reference: str({ maxLength: 128 }),
+    createdAt: dateTime(), updatedAt: dateTime(),
+  },
+);
+const escrowIdemBody = jsonBody({
+  type: "object",
+  properties: { idempotencyKey: idemKeyField },
+}, "No other body fields are read.");
 
 export const WALLET_OVERRIDES = Object.freeze({
   "POST /api/v1/wallet/payout-destinations": {
@@ -442,4 +485,254 @@ export const WALLET_OVERRIDES = Object.freeze({
     },
   },
 
+  // ---- Wave 30 wallet completion (10) ----
+  "GET /api/v1/wallet/statement": {
+    summary: "Paginated ledger statement for a wallet (available/held/points entries)",
+    parameters: [
+      walletIdQueryParam,
+      queryParam("limit", { type: "string" },
+        "Page size as an integer string (parseInt; trailing junk ignored), clamped to 1-100, default 50. A non-numeric value yields an empty page, not an error."),
+      queryParam("cursor", { type: "string" },
+        "Offset cursor from a previous nextCursor (integer string, parseInt). A negative or non-numeric cursor is 400 VALIDATION_FAILED."),
+    ],
+    responses: {
+      "200": ok("One page of real ledger entries in ledger order (points entries carry currency PTS).",
+        obj(["items", "nextCursor"], {
+          items: arr(ledgerEntry),
+          nextCursor: nullableStr({ description: "Offset for the next page; null when exhausted." }),
+        })),
+      "400": err("400 VALIDATION_FAILED — walletId missing/blank/over 128 chars, or cursor negative/non-numeric."),
+      "404": err("404 WALLET_NOT_FOUND — unknown, other-tenant or another owner's wallet (indistinguishable)."),
+    },
+  },
+
+  "GET /api/v1/wallet/limits": {
+    summary: "Wallet status, KYC tier and outgoing limits",
+    parameters: [walletIdQueryParam],
+    responses: {
+      "200": ok("Limits view of the named wallet (own, or any tenant wallet for ops).",
+        obj(["walletId", "status", "kycTier", "limits", "freezeReason", "appealPath"], {
+          walletId: str(),
+          status: walletAccount.properties.status,
+          kycTier: walletAccount.properties.kycTier,
+          limits: walletAccount.properties.limits,
+          freezeReason: nullableStr(),
+          appealPath: nullableStr(),
+        })),
+      "400": err("400 VALIDATION_FAILED — walletId missing, blank or over 128 chars."),
+      "404": err("404 WALLET_NOT_FOUND — unknown, other-tenant or another owner's wallet."),
+    },
+  },
+
+  "POST /api/v1/wallet/transfers": {
+    summary: "Transfer between two wallets in this tenant (same currency)",
+    parameters: [idemHeaderParam],
+    requestBody: jsonBody({
+      type: "object",
+      required: ["fromWalletId", "toWalletId", "amountMinor"],
+      properties: {
+        fromWalletId: walletIdBodyField,
+        toWalletId: str({
+          description: "Receiver wallet in the same tenant (any owner). A missing/non-string value is treated as \"\" and answers 409 TRANSFER_BLOCKED (receiver_not_found).",
+        }),
+        amountMinor: amountMinorField(),
+        idempotencyKey: idemKeyField,
+      },
+    }, "Currency comes from the wallets; both must match. No licensed provider is wired by default, so wallets stay pending_provider and sending is refused (409 WALLET_NOT_ACTIVE) — no fake movement."),
+    responses: {
+      "201": ok("The double-entry ledger transaction (debit sender available, credit receiver available). An idempotent replay returns the original transaction even if the wallet has since frozen.",
+        obj(["id", "tenantId", "kind", "idempotencyKey", "payloadHash", "entries", "externalRef", "metadata", "createdAt"], {
+          id: str(), tenantId: str(), kind: { const: "transfer" },
+          idempotencyKey: str(),
+          payloadHash: str({ description: "SHA-256 of the canonical payload; detects key reuse with a different body." }),
+          entries: arr(ledgerEntry),
+          externalRef: { const: null },
+          metadata: obj(["fromWalletId", "toWalletId"], {
+            fromWalletId: str(), toWalletId: str(),
+          }),
+          createdAt: dateTime(),
+        })),
+      "400": err("400 INVALID_AMOUNT, IDEMPOTENCY_KEY_REQUIRED, or CURRENCY_MISMATCH (wallets in different currencies)."),
+      "403": err("403 KYC_TIER_INSUFFICIENT — sender tier below its minKycTierToSend."),
+      "404": err("404 WALLET_NOT_FOUND — sender wallet unknown, other-tenant or another owner's."),
+      "409": err("409 TRANSFER_BLOCKED (same wallet, or receiver unknown/other-tenant), WALLET_FROZEN, WALLET_NOT_ACTIVE (pending_provider/closed sender, or pending_provider/closed receiver; a frozen receiver can still receive), LIMIT_EXCEEDED (per-transaction/daily), INSUFFICIENT_FUNDS, or IDEMPOTENCY_CONFLICT."),
+      "503": err("503 WALLET_DISABLED — wallet kill-switch is off."),
+    },
+  },
+
+  "POST /api/v1/wallet/escrow": {
+    summary: "Hold funds in escrow for a seller wallet (available -> held)",
+    parameters: [idemHeaderParam],
+    requestBody: jsonBody({
+      type: "object",
+      required: ["buyerWalletId", "sellerWalletId", "amountMinor", "reference"],
+      properties: {
+        buyerWalletId: str({ description: "Buyer's own wallet; missing/non-string is treated as \"\" and answers 404 WALLET_NOT_FOUND." }),
+        sellerWalletId: str({ description: "Seller wallet in the same tenant, not the buyer's; otherwise 409 ESCROW_CONFLICT (seller_invalid)." }),
+        amountMinor: amountMinorField(),
+        reference: id128Field("Order/reference from the calling module (non-blank, <= 128 chars)."),
+        idempotencyKey: idemKeyField,
+      },
+    }, "The hold is recorded only if the buyer can send; with no licensed provider the buyer wallet is pending_provider and this is 409 WALLET_NOT_ACTIVE."),
+    responses: {
+      "201": ok("Escrow hold in \"held\" status; the amount moved from the buyer's available to held. An idempotent replay returns the same hold.", escrowHold),
+      "400": err("400 INVALID_AMOUNT, VALIDATION_FAILED (reference), IDEMPOTENCY_KEY_REQUIRED, or CURRENCY_MISMATCH."),
+      "403": err("403 KYC_TIER_INSUFFICIENT."),
+      "404": err("404 WALLET_NOT_FOUND — buyer wallet unknown, other-tenant or another owner's."),
+      "409": err("409 ESCROW_CONFLICT (seller invalid), WALLET_FROZEN, WALLET_NOT_ACTIVE, LIMIT_EXCEEDED, INSUFFICIENT_FUNDS, or IDEMPOTENCY_CONFLICT."),
+      "503": err("503 WALLET_DISABLED — wallet kill-switch is off."),
+    },
+  },
+
+  "POST /api/v1/wallet/escrow/:id/release": {
+    summary: "Buyer (or ops) releases held escrow funds to the seller",
+    parameters: [idemHeaderParam],
+    requestBody: escrowIdemBody,
+    responses: {
+      "200": ok("Hold released to the seller's available balance. Replaying an already-released hold returns it as-is (either party may replay).", escrowHold),
+      "400": err("400 IDEMPOTENCY_KEY_REQUIRED."),
+      "403": err("403 FORBIDDEN — only the buyer or platform ops releases."),
+      "409": err("409 ESCROW_CONFLICT — unknown/other-tenant/non-party escrow (indistinguishable), or status is disputed/refunded; or IDEMPOTENCY_CONFLICT."),
+      "503": err("503 WALLET_DISABLED — wallet kill-switch is off."),
+    },
+  },
+
+  "POST /api/v1/wallet/escrow/:id/refund": {
+    summary: "Seller (or ops) refunds held escrow funds to the buyer",
+    parameters: [idemHeaderParam],
+    requestBody: escrowIdemBody,
+    responses: {
+      "200": ok("Hold refunded to the buyer's available balance. Replaying an already-refunded hold returns it as-is.", escrowHold),
+      "400": err("400 IDEMPOTENCY_KEY_REQUIRED."),
+      "403": err("403 FORBIDDEN — only the seller or platform ops refunds."),
+      "409": err("409 ESCROW_CONFLICT — unknown/other-tenant/non-party escrow, or status is disputed/released; or IDEMPOTENCY_CONFLICT."),
+      "503": err("503 WALLET_DISABLED — wallet kill-switch is off."),
+    },
+  },
+
+  "POST /api/v1/wallet/escrow/:id/dispute": {
+    summary: "Either party disputes a held escrow (funds stay held)",
+    requestBody: noBody("No body fields and no idempotency key are read."),
+    responses: {
+      "200": ok("Hold in \"disputed\" status (re-disputing returns it as-is); only platform ops resolution moves the funds now.", escrowHold),
+      "409": err("409 ESCROW_CONFLICT — unknown/other-tenant/non-party escrow, or already released/refunded."),
+      "503": err("503 WALLET_DISABLED — wallet kill-switch is off."),
+    },
+  },
+
+  "POST /api/v1/wallet/escrow/:id/resolve": {
+    summary: "Platform ops: resolve an escrow hold (release or refund)",
+    parameters: [idemHeaderParam],
+    requestBody: jsonBody({
+      type: "object",
+      required: ["decision"],
+      properties: {
+        decision: enumOf(["release", "refund"], {
+          description: "release pays the seller, refund returns to the buyer. A missing/non-string/other value is 400 VALIDATION_FAILED before the service runs.",
+        }),
+        idempotencyKey: idemKeyField,
+      },
+    }),
+    responses: {
+      "200": ok("Hold settled per the decision (works from held or disputed; there is no replay — a settled hold is 409).", escrowHold),
+      "400": err("400 VALIDATION_FAILED (decision) or IDEMPOTENCY_KEY_REQUIRED."),
+      "403": err("403 FORBIDDEN — missing platform ops grant."),
+      "409": err("409 ESCROW_CONFLICT — unknown/other-tenant escrow or already settled; or IDEMPOTENCY_CONFLICT."),
+      "503": err("503 WALLET_DISABLED — wallet kill-switch is off."),
+    },
+  },
+
+  "POST /api/v1/wallet/:id/freeze": {
+    summary: "Platform ops: freeze a wallet (outgoing movement blocked)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["reason", "appealPath"],
+      properties: {
+        reason: id128Field("Freeze reason shown to the owner (non-blank, <= 128 chars)."),
+        appealPath: id128Field("Where the owner can appeal (non-blank, <= 128 chars)."),
+      },
+    }, "No idempotency key is read; freezing an already-frozen wallet re-stamps reason/appealPath. Not kill-switch gated — ops freeze is a recovery control."),
+    responses: {
+      "200": ok("Wallet now frozen (a frozen wallet can still receive and earn/spend points rules apply per route).", walletAccount),
+      "400": err("400 VALIDATION_FAILED — reason/appealPath blank, non-string or over 128 chars."),
+      "403": err("403 FORBIDDEN — missing platform ops grant."),
+      "404": err("404 WALLET_NOT_FOUND — unknown or other-tenant wallet (ops scope is the bound tenant)."),
+      "409": err("409 WALLET_NOT_ACTIVE — a closed wallet cannot be frozen."),
+    },
+  },
+
+  "POST /api/v1/wallet/:id/unfreeze": {
+    summary: "Platform ops: unfreeze a wallet",
+    requestBody: noBody("No body fields and no idempotency key are read; not kill-switch gated."),
+    responses: {
+      "200": ok("Wallet unfrozen: back to active only if a provider reference exists, otherwise honestly pending_provider; freezeReason/appealPath cleared. A non-frozen wallet is returned as-is.", walletAccount),
+      "403": err("403 FORBIDDEN — missing platform ops grant."),
+      "404": err("404 WALLET_NOT_FOUND — unknown or other-tenant wallet."),
+    },
+  },
+
+
+  // ---- steps 91-95 wallet ledger ----
+  "GET /api/v1/wallet/ledger-history": {
+    summary: "Own wallet ledger history with running balances",
+    parameters: [
+      queryParam("walletId", { type: "string" },
+        "Own wallet id in the bound tenant; another owner's or another tenant's wallet is the same 404 as missing.", true),
+      queryParam("limit", { type: "string" },
+        "Page size (integer string), clamped by the module."),
+      queryParam("cursor", { type: "string" },
+        "Offset cursor from a previous nextCursor."),
+    ],
+    responses: {
+      "200": ok("One page of real ledger entries; empty history is an honest empty list.",
+        obj(["items", "nextCursor"], {
+          items: arr(obj(
+            ["entryId", "transactionId", "kind", "kindLabel", "bucket",
+             "direction", "signedAmountMinor", "amountMinor", "currency",
+             "reason", "reference", "reversesTransactionId",
+             "reversedByTransactionId", "runningBalanceMinor", "createdAt"],
+            {
+              entryId: str(), transactionId: str(), kind: str(),
+              kindLabel: obj(["bn", "en"], { bn: str(), en: str() }),
+              bucket: enumOf(["available", "held", "points"]),
+              direction: enumOf(["debit", "credit"]),
+              signedAmountMinor: int(),
+              amountMinor: int({ minimum: 1 }),
+              currency: str(),
+              reason: nullableStr(),
+              reference: nullableStr(),
+              reversesTransactionId: nullableStr(),
+              reversedByTransactionId: nullableStr(),
+              runningBalanceMinor: int(),
+              createdAt: dateTime(),
+            })),
+          nextCursor: nullableStr(),
+        })),
+      "403": err("403 PERMISSION_DENIED — tenant.wallet.read in the bound tenant required."),
+      "404": err("404 WALLET_NOT_FOUND — unknown, other-owner or other-tenant wallet (indistinguishable)."),
+    },
+  },
+
+  "POST /api/v1/wallet/ledger/:id/reverse": {
+    summary: "Platform ops: reverse a ledger transaction (once, inverse entry)",
+    parameters: [idemHeaderParam],
+    requestBody: jsonBody({
+      type: "object",
+      required: ["reason"],
+      properties: {
+        reason: str({ minLength: 3, maxLength: 500,
+          description: "Correction reason recorded on the reversal." }),
+        idempotencyKey: idemKeyField,
+      },
+    }, "A tenant owner/admin can never reverse their own transaction; the original entry is never edited."),
+    responses: {
+      "201": ok("The reversal transaction (replay of the same correction returns it as-is).",
+        { type: "object", additionalProperties: true,
+          description: "Ledger transaction with kind reversal and reversesTransactionId linking the original." }),
+      "400": err("400 VALIDATION_FAILED (reason) or IDEMPOTENCY_KEY_REQUIRED."),
+      "403": err("403 PERMISSION_DENIED — platform.wallet.operate required."),
+      "404": err("404 LEDGER_TX_NOT_FOUND — unknown or other-tenant transaction."),
+      "409": err("409 LEDGER_REVERSAL_NOT_ALLOWED (already reversed / reversing a reversal / spent money) or IDEMPOTENCY_CONFLICT."),
+    },
+  },
 });

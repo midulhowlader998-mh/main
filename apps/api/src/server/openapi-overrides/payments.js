@@ -1,5 +1,6 @@
 /**
- * payments core-route OpenAPI schema overrides (4 operations).
+ * payments OpenAPI schema overrides (12 operations — every payments route;
+ * Wave 30 completed the remaining 5).
  * Split out of the former single openapi-overrides.js in Wave 28
  * (auto-push per-file limit); provenance/honesty rules are in the
  * aggregator header, ../openapi-overrides.js. Merged there with
@@ -8,17 +9,23 @@
  */
 import {
   amountMinorField,
+  arr,
+  bool,
+  countMap,
   currencyField,
   dateTime,
+  enumOf,
   err,
   idemHeaderParam,
   idemKeyField,
   int,
   jsonBody,
+  noBody,
   nullableDateTime,
   nullableStr,
   obj,
   ok,
+  queryParam,
   str,
 } from "./helpers.js";
 
@@ -109,6 +116,53 @@ const id200Field = (description) => str({
   maxLength: 200,
   description: description ?? "Non-blank id string, <= 200 chars.",
 });
+
+
+// ---- Wave 30: providers / summary / list / get / reconcile --------------
+// Read from modules/payments routes.js (visiblePayment, list filter)
+// + service.js (getProvider/listProviders, summary, listPayments,
+// reconcilePayment) + errors status map, and money-wiring.js (no
+// provider registered by default — providers list is honestly empty
+// and charges answer 503 PROVIDER_NOT_CONFIGURED).
+
+const paymentProvider = obj(
+  ["id", "enabled", "currencies", "webhookConfigured", "capabilities"],
+  {
+    id: str(),
+    enabled: bool({ description: "Disabled providers refuse new charges/refunds; in-flight webhooks still settle." }),
+    currencies: arr(currencyField, { description: "Empty means no currency restriction declared." }),
+    webhookConfigured: bool({ description: "A webhook secret or custom verifier exists; the secret itself is never returned." }),
+    capabilities: obj(
+      ["refund", "reconcile", "customWebhookVerify", "customWebhookParse"],
+      { refund: bool(), reconcile: bool(), customWebhookVerify: bool(), customWebhookParse: bool() },
+    ),
+  },
+);
+
+
+// ---- steps 111-115 payment attempt shape ----
+const paymentAttempt = obj(
+  ["id", "invoiceId", "providerId", "amountMinor", "currency",
+   "status", "redirectUrl", "providerSessionId", "mismatchCategory",
+   "lastErrorCategory", "createdAt", "expiresAt", "verifiedAt",
+   "attemptExpired"],
+  {
+    id: str(), invoiceId: str(), providerId: str(),
+    amountMinor: amountMinorField(
+      "From the server invoice record, never the checkout body."),
+    currency: currencyField,
+    status: enumOf(["awaiting_provider", "awaiting_verification",
+      "pending_verification", "settlement_pending", "verified_paid",
+      "failed", "cancelled", "expired", "provider_error",
+      "quarantined"]),
+    redirectUrl: nullableStr(),
+    providerSessionId: nullableStr(),
+    mismatchCategory: nullableStr(),
+    lastErrorCategory: nullableStr(),
+    createdAt: dateTime(), expiresAt: dateTime(),
+    verifiedAt: nullableDateTime(),
+    attemptExpired: bool(),
+  });
 
 export const PAYMENTS_OVERRIDES = Object.freeze({
   // ---- payments (Wave 23) -------------------------------------------------
@@ -265,4 +319,368 @@ export const PAYMENTS_OVERRIDES = Object.freeze({
     },
   },
 
+  // ---- Wave 30 payments completion (5) ----
+  "GET /api/v1/payments/providers": {
+    summary: "List configured payment providers (secrets never returned)",
+    responses: {
+      "200": ok("Registered providers with capabilities. Empty by default: no provider adapter/merchant account is wired, so charges honestly answer 503 PROVIDER_NOT_CONFIGURED.",
+        obj(["providers"], { providers: arr(paymentProvider) })),
+    },
+  },
+
+  "GET /api/v1/payments/summary": {
+    summary: "Platform: recorded-settlements summary (per currency, never summed across)",
+    responses: {
+      "200": ok("Totals from recorded settlements and succeeded refunds only — no provider-reported or estimated figures.",
+        obj(["source", "providers", "paymentsByStatus", "byCurrency", "webhookEvents"], {
+          source: { const: "recorded_settlements_only" },
+          providers: arr(paymentProvider),
+          paymentsByStatus: countMap("Payment count per status; statuses with no payments are absent."),
+          byCurrency: {
+            type: "object",
+            additionalProperties: obj(["settledMinor", "refundedMinor", "settlements"], {
+              settledMinor: int({ minimum: 0 }),
+              refundedMinor: int({ minimum: 0 }),
+              settlements: int({ minimum: 0 }),
+            }),
+            description: "Keyed by currency code; only currencies with a settlement or succeeded refund appear.",
+          },
+          webhookEvents: int({ minimum: 0, description: "Recorded webhook events (deduplicated deliveries included as records)." }),
+        })),
+    },
+  },
+
+  "GET /api/v1/payments": {
+    summary: "List payments (own; platform readers see all), unpaginated",
+    parameters: [
+      queryParam("status", { type: "string" },
+        "Exact status filter. An empty value means no filter; an unknown status yields an empty list, not an error."),
+      queryParam("providerId", { type: "string" },
+        "Exact provider filter; empty means no filter."),
+    ],
+    responses: {
+      "200": ok("Payments visible to the caller: own payments in the bound tenant, or all payments for platform.payment.read/operate holders.",
+        obj(["payments"], { payments: arr(payment) })),
+    },
+  },
+
+  "GET /api/v1/payments/:id": {
+    summary: "Get one payment (payer or platform reader)",
+    responses: {
+      "200": ok("The payment with refunded/refundable totals and settled flag.", payment),
+      "404": err("404 PAYMENT_NOT_FOUND — unknown payment, or another payer's / another tenant's payment (indistinguishable)."),
+    },
+  },
+
+  "POST /api/v1/payments/:id/reconcile": {
+    summary: "Platform: reconcile a payment against the provider (getCharge)",
+    requestBody: noBody("No body fields and no idempotency key are read."),
+    responses: {
+      "200": ok("Payment after applying the provider's answer, with outcome; an already-settled payment returns as-is with duplicateDelivery: true instead. Settlement still needs an exact amount+currency echo — a bare success parks in pending_verification.",
+        obj([...payment.required], {
+          ...payment.properties,
+          outcome: enumOf([
+            "settled", "pending_verification", "quarantined_amount_mismatch",
+            "quarantined_contradiction", "duplicate_settlement",
+            "failed_recorded", "ignored_out_of_order", "pending",
+            "requires_action",
+          ], { description: "Present on a fresh reconcile; absent on the already-settled replay." }),
+        })),
+      "400": err("400 VALIDATION_FAILED — payment has no providerChargeId to reconcile."),
+      "404": err("404 PAYMENT_NOT_FOUND — unknown payment."),
+      "422": err("422 RECONCILE_NOT_SUPPORTED — the provider has no getCharge; settlement can only arrive by webhook."),
+      "502": err("502 PROVIDER_BAD_RESPONSE — provider answered unacceptably or for a different charge id."),
+      "503": err("503 PROVIDER_NOT_CONFIGURED (provider no longer registered) or MODULE_DISABLED."),
+    },
+  },
+
+
+  // ---- steps 111-115 payment adapter ----
+  "POST /api/v1/payments/checkout": {
+    summary: "Payer: start a provider checkout for a server invoice",
+    parameters: [idemHeaderParam],
+    requestBody: jsonBody({
+      type: "object",
+      required: ["invoiceId", "providerId", "idempotencyKey"],
+      properties: {
+        invoiceId: str({ description: "Existing billing invoice; amount/currency/payer come from that server record, never the body." }),
+        providerId: str(),
+        idempotencyKey: idemKeyField,
+        returnUrl: str({ description: "https URL on an allowlisted app origin only." }),
+      },
+    }, "Card/secret fields are rejected 400, never dropped. No licensed merchant is registered, so this currently answers 503 PROVIDER_NOT_CONFIGURED and creates no attempt."),
+    responses: {
+      "201": ok("Attempt awaiting provider verification; a checkout success claim is not paid proof.",
+        obj(["attempt", "deduplicated"], {
+          attempt: paymentAttempt, deduplicated: bool(),
+        })),
+      "400": err("400 CARD_DATA_FORBIDDEN, SECRET_DATA_FORBIDDEN, VALIDATION_FAILED or RETURN_URL_NOT_ALLOWED."),
+      "403": err("403 FORBIDDEN — payer roles only (tenant owner/buyer)."),
+      "404": err("404 INVOICE_NOT_FOUND — unknown, other-tenant or another payer's invoice."),
+      "409": err("409 INVOICE_ALREADY_PAID, INVOICE_NOT_PAYABLE, ACTIVE_ATTEMPT_EXISTS or IDEMPOTENCY_CONFLICT."),
+      "503": err("503 PROVIDER_NOT_CONFIGURED — no licensed merchant registered; no attempt created."),
+    },
+  },
+
+  "POST /api/v1/payments/verify": {
+    summary: "Payer: server-to-server verify a checkout attempt",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["attemptId"],
+      properties: { attemptId: str() },
+    }, "Settles only on an exact provider echo (amount/currency/reference/session); settlement ports unbound park at settlement_pending, never verified_paid."),
+    responses: {
+      "200": ok("Attempt after verification.", obj(["attempt", "deduplicated"], {
+        attempt: paymentAttempt, deduplicated: bool(),
+      })),
+      "403": err("403 FORBIDDEN — payer roles only."),
+      "404": err("404 ATTEMPT_NOT_FOUND — unknown or another payer's attempt."),
+      "502": err("502 PROVIDER_UNAVAILABLE/PROVIDER_BAD_RESPONSE — state stays honest and retryable."),
+      "503": err("503 SETTLEMENT_PENDING — verified but ledger/invoice settlement ports are unbound."),
+    },
+  },
+
+  "GET /api/v1/payments/attempts/:id": {
+    summary: "Get one checkout attempt (payer or platform reader)",
+    responses: {
+      "200": ok("The attempt.", paymentAttempt),
+      "403": err("403 FORBIDDEN — payer or platform_admin only."),
+      "404": err("404 ATTEMPT_NOT_FOUND — unknown or another payer's attempt."),
+    },
+  },
+
+  // ---- steps 116-120 webhook verification + 126-130 payouts ----
+  "POST /api/v1/webhooks/payments/:provider": {
+    summary: "Provider webhook receiver (raw body, HMAC signature)",
+    requestBody: {
+      required: true,
+      description: "Exact raw bytes; signature header x-webhook-signature: t=<unixSeconds>,v1=<hex hmac-sha256 of t.rawBody>. Parsed only after verification. No merchant provider is registered, so unknown providers answer 404 PROVIDER_NOT_CONFIGURED and nothing is applied.",
+      content: { "application/json": { schema: { type: "string" } } },
+    },
+    responses: {
+      "200": ok("Applied, duplicate or ignored event.", { type: "object", additionalProperties: true }),
+      "202": ok("Held (incomplete/unmatched) or quarantined event stored for admin reprocess; nothing settled.", { type: "object", additionalProperties: true }),
+      "400": err("400 SIGNATURE_INVALID, TIMESTAMP_STALE or MALFORMED_BODY — rejection recorded, never applied."),
+      "404": err("404 PROVIDER_NOT_CONFIGURED — no such registered provider."),
+      "409": err("409 EVENT_CONFLICT — same event id, different verified body."),
+      "413": err("413 PAYLOAD_TOO_LARGE — raw body over 256KiB."),
+      "429": err("429 RATE_LIMITED."),
+      "502": err("502 SETTLEMENT_PENDING — verified but ledger/invoice settlement ports unbound."),
+      "503": err("503 PROVIDER_DISABLED."),
+    },
+  },
+  "GET /api/v1/admin/webhooks/events": {
+    summary: "Platform: list webhook events (no raw body or secret)",
+    responses: {
+      "200": ok("Events, total, cursor and admin screen model.", { type: "object", additionalProperties: true }),
+      "403": err("403 PERMISSION_DENIED — platform.payment.read required."),
+    },
+  },
+  "GET /api/v1/admin/webhooks/events/:id": {
+    summary: "Platform: one webhook event detail",
+    responses: {
+      "200": ok("Event and screen model.", { type: "object", additionalProperties: true }),
+      "404": err("404 EVENT_NOT_FOUND."),
+    },
+  },
+  "POST /api/v1/admin/webhooks/events/:id/reprocess": {
+    summary: "Platform: reprocess a held/quarantined/rejected event",
+    requestBody: jsonBody({ type: "object", properties: {} }),
+    responses: {
+      "200": ok("Reprocessed outcome.", { type: "object", additionalProperties: true }),
+      "202": ok("Still held/quarantined; nothing settled.", { type: "object", additionalProperties: true }),
+      "404": err("404 EVENT_NOT_FOUND."),
+      "502": err("502 SETTLEMENT_PENDING — settlement ports unbound."),
+    },
+  },
+
+  "GET /api/v1/payouts/balance": {
+    summary: "Creator: payout balance (ledger-derived)",
+    responses: {
+      "200": ok("Payout state (success only when paid; blocked/pending states are honest).", { type: "object", additionalProperties: true }),
+      "201": ok("Created payout request/batch.", { type: "object", additionalProperties: true }),
+      "400": err("400 VALIDATION_FAILED, IDEMPOTENCY_KEY_REQUIRED or SENSITIVE_DATA_FORBIDDEN."),
+      "403": err("403 FORBIDDEN, STEP_UP_REQUIRED or APPROVER_CANNOT_DISPATCH."),
+      "404": err("404 PAYOUT_NOT_FOUND/BATCH_NOT_FOUND — unknown, another tenant's, or no earnings account bound."),
+      "409": err("409 INVALID_STATE, SAME_APPROVER, INSUFFICIENT_AFTER_REFUND or LEDGER_MISMATCH."),
+      "422": err("422 INSUFFICIENT_BALANCE or DESTINATION_NOT_VERIFIED."),
+      "503": err("503 PROVIDER_NOT_CONFIGURED — no licensed payout provider; request stays blocked, never paid."),
+    },
+  },
+
+  "POST /api/v1/payouts/requests": {
+    summary: "Creator: request a payout (reservation hold)",
+    requestBody: jsonBody({ type: "object", properties: {} }, "Raw bank/card/secret fields are rejected. Ledger/destination ports are unbound and no licensed provider is registered: balance/request answer 404 PAYOUT_NOT_FOUND and dispatch can never mark paid."),
+    responses: {
+      "200": ok("Payout state (success only when paid; blocked/pending states are honest).", { type: "object", additionalProperties: true }),
+      "201": ok("Created payout request/batch.", { type: "object", additionalProperties: true }),
+      "400": err("400 VALIDATION_FAILED, IDEMPOTENCY_KEY_REQUIRED or SENSITIVE_DATA_FORBIDDEN."),
+      "403": err("403 FORBIDDEN, STEP_UP_REQUIRED or APPROVER_CANNOT_DISPATCH."),
+      "404": err("404 PAYOUT_NOT_FOUND/BATCH_NOT_FOUND — unknown, another tenant's, or no earnings account bound."),
+      "409": err("409 INVALID_STATE, SAME_APPROVER, INSUFFICIENT_AFTER_REFUND or LEDGER_MISMATCH."),
+      "422": err("422 INSUFFICIENT_BALANCE or DESTINATION_NOT_VERIFIED."),
+      "503": err("503 PROVIDER_NOT_CONFIGURED — no licensed payout provider; request stays blocked, never paid."),
+    },
+  },
+
+  "GET /api/v1/payouts/requests": {
+    summary: "Creator: own payout requests",
+    responses: {
+      "200": ok("Payout state (success only when paid; blocked/pending states are honest).", { type: "object", additionalProperties: true }),
+      "201": ok("Created payout request/batch.", { type: "object", additionalProperties: true }),
+      "400": err("400 VALIDATION_FAILED, IDEMPOTENCY_KEY_REQUIRED or SENSITIVE_DATA_FORBIDDEN."),
+      "403": err("403 FORBIDDEN, STEP_UP_REQUIRED or APPROVER_CANNOT_DISPATCH."),
+      "404": err("404 PAYOUT_NOT_FOUND/BATCH_NOT_FOUND — unknown, another tenant's, or no earnings account bound."),
+      "409": err("409 INVALID_STATE, SAME_APPROVER, INSUFFICIENT_AFTER_REFUND or LEDGER_MISMATCH."),
+      "422": err("422 INSUFFICIENT_BALANCE or DESTINATION_NOT_VERIFIED."),
+      "503": err("503 PROVIDER_NOT_CONFIGURED — no licensed payout provider; request stays blocked, never paid."),
+    },
+  },
+
+  "GET /api/v1/payouts/requests/:id": {
+    summary: "Get one payout request (owner or platform operator)",
+    responses: {
+      "200": ok("Payout state (success only when paid; blocked/pending states are honest).", { type: "object", additionalProperties: true }),
+      "201": ok("Created payout request/batch.", { type: "object", additionalProperties: true }),
+      "400": err("400 VALIDATION_FAILED, IDEMPOTENCY_KEY_REQUIRED or SENSITIVE_DATA_FORBIDDEN."),
+      "403": err("403 FORBIDDEN, STEP_UP_REQUIRED or APPROVER_CANNOT_DISPATCH."),
+      "404": err("404 PAYOUT_NOT_FOUND/BATCH_NOT_FOUND — unknown, another tenant's, or no earnings account bound."),
+      "409": err("409 INVALID_STATE, SAME_APPROVER, INSUFFICIENT_AFTER_REFUND or LEDGER_MISMATCH."),
+      "422": err("422 INSUFFICIENT_BALANCE or DESTINATION_NOT_VERIFIED."),
+      "503": err("503 PROVIDER_NOT_CONFIGURED — no licensed payout provider; request stays blocked, never paid."),
+    },
+  },
+
+  "POST /api/v1/payouts/requests/:id/cancel": {
+    summary: "Creator: cancel own payout request (hold released)",
+    requestBody: jsonBody({ type: "object", properties: {} }, "Raw bank/card/secret fields are rejected. Ledger/destination ports are unbound and no licensed provider is registered: balance/request answer 404 PAYOUT_NOT_FOUND and dispatch can never mark paid."),
+    responses: {
+      "200": ok("Payout state (success only when paid; blocked/pending states are honest).", { type: "object", additionalProperties: true }),
+      "201": ok("Created payout request/batch.", { type: "object", additionalProperties: true }),
+      "400": err("400 VALIDATION_FAILED, IDEMPOTENCY_KEY_REQUIRED or SENSITIVE_DATA_FORBIDDEN."),
+      "403": err("403 FORBIDDEN, STEP_UP_REQUIRED or APPROVER_CANNOT_DISPATCH."),
+      "404": err("404 PAYOUT_NOT_FOUND/BATCH_NOT_FOUND — unknown, another tenant's, or no earnings account bound."),
+      "409": err("409 INVALID_STATE, SAME_APPROVER, INSUFFICIENT_AFTER_REFUND or LEDGER_MISMATCH."),
+      "422": err("422 INSUFFICIENT_BALANCE or DESTINATION_NOT_VERIFIED."),
+      "503": err("503 PROVIDER_NOT_CONFIGURED — no licensed payout provider; request stays blocked, never paid."),
+    },
+  },
+
+  "GET /api/v1/admin/payouts/requests": {
+    summary: "Platform: payout approval queue",
+    responses: {
+      "200": ok("Payout state (success only when paid; blocked/pending states are honest).", { type: "object", additionalProperties: true }),
+      "201": ok("Created payout request/batch.", { type: "object", additionalProperties: true }),
+      "400": err("400 VALIDATION_FAILED, IDEMPOTENCY_KEY_REQUIRED or SENSITIVE_DATA_FORBIDDEN."),
+      "403": err("403 FORBIDDEN, STEP_UP_REQUIRED or APPROVER_CANNOT_DISPATCH."),
+      "404": err("404 PAYOUT_NOT_FOUND/BATCH_NOT_FOUND — unknown, another tenant's, or no earnings account bound."),
+      "409": err("409 INVALID_STATE, SAME_APPROVER, INSUFFICIENT_AFTER_REFUND or LEDGER_MISMATCH."),
+      "422": err("422 INSUFFICIENT_BALANCE or DESTINATION_NOT_VERIFIED."),
+      "503": err("503 PROVIDER_NOT_CONFIGURED — no licensed payout provider; request stays blocked, never paid."),
+    },
+  },
+
+  "POST /api/v1/admin/payouts/:id/approve": {
+    summary: "Platform: approve a payout (not the creator; step-up)",
+    requestBody: jsonBody({ type: "object", properties: {} }, "Raw bank/card/secret fields are rejected. Ledger/destination ports are unbound and no licensed provider is registered: balance/request answer 404 PAYOUT_NOT_FOUND and dispatch can never mark paid."),
+    responses: {
+      "200": ok("Payout state (success only when paid; blocked/pending states are honest).", { type: "object", additionalProperties: true }),
+      "201": ok("Created payout request/batch.", { type: "object", additionalProperties: true }),
+      "400": err("400 VALIDATION_FAILED, IDEMPOTENCY_KEY_REQUIRED or SENSITIVE_DATA_FORBIDDEN."),
+      "403": err("403 FORBIDDEN, STEP_UP_REQUIRED or APPROVER_CANNOT_DISPATCH."),
+      "404": err("404 PAYOUT_NOT_FOUND/BATCH_NOT_FOUND — unknown, another tenant's, or no earnings account bound."),
+      "409": err("409 INVALID_STATE, SAME_APPROVER, INSUFFICIENT_AFTER_REFUND or LEDGER_MISMATCH."),
+      "422": err("422 INSUFFICIENT_BALANCE or DESTINATION_NOT_VERIFIED."),
+      "503": err("503 PROVIDER_NOT_CONFIGURED — no licensed payout provider; request stays blocked, never paid."),
+    },
+  },
+
+  "POST /api/v1/admin/payouts/:id/reject": {
+    summary: "Platform: reject a payout (hold released)",
+    requestBody: jsonBody({ type: "object", properties: {} }, "Raw bank/card/secret fields are rejected. Ledger/destination ports are unbound and no licensed provider is registered: balance/request answer 404 PAYOUT_NOT_FOUND and dispatch can never mark paid."),
+    responses: {
+      "200": ok("Payout state (success only when paid; blocked/pending states are honest).", { type: "object", additionalProperties: true }),
+      "201": ok("Created payout request/batch.", { type: "object", additionalProperties: true }),
+      "400": err("400 VALIDATION_FAILED, IDEMPOTENCY_KEY_REQUIRED or SENSITIVE_DATA_FORBIDDEN."),
+      "403": err("403 FORBIDDEN, STEP_UP_REQUIRED or APPROVER_CANNOT_DISPATCH."),
+      "404": err("404 PAYOUT_NOT_FOUND/BATCH_NOT_FOUND — unknown, another tenant's, or no earnings account bound."),
+      "409": err("409 INVALID_STATE, SAME_APPROVER, INSUFFICIENT_AFTER_REFUND or LEDGER_MISMATCH."),
+      "422": err("422 INSUFFICIENT_BALANCE or DESTINATION_NOT_VERIFIED."),
+      "503": err("503 PROVIDER_NOT_CONFIGURED — no licensed payout provider; request stays blocked, never paid."),
+    },
+  },
+
+  "POST /api/v1/admin/payouts/:id/dispatch": {
+    summary: "Platform: dispatch an approved payout (not the approver)",
+    requestBody: jsonBody({ type: "object", properties: {} }, "Raw bank/card/secret fields are rejected. Ledger/destination ports are unbound and no licensed provider is registered: balance/request answer 404 PAYOUT_NOT_FOUND and dispatch can never mark paid."),
+    responses: {
+      "200": ok("Payout state (success only when paid; blocked/pending states are honest).", { type: "object", additionalProperties: true }),
+      "201": ok("Created payout request/batch.", { type: "object", additionalProperties: true }),
+      "400": err("400 VALIDATION_FAILED, IDEMPOTENCY_KEY_REQUIRED or SENSITIVE_DATA_FORBIDDEN."),
+      "403": err("403 FORBIDDEN, STEP_UP_REQUIRED or APPROVER_CANNOT_DISPATCH."),
+      "404": err("404 PAYOUT_NOT_FOUND/BATCH_NOT_FOUND — unknown, another tenant's, or no earnings account bound."),
+      "409": err("409 INVALID_STATE, SAME_APPROVER, INSUFFICIENT_AFTER_REFUND or LEDGER_MISMATCH."),
+      "422": err("422 INSUFFICIENT_BALANCE or DESTINATION_NOT_VERIFIED."),
+      "503": err("503 PROVIDER_NOT_CONFIGURED — no licensed payout provider; request stays blocked, never paid."),
+    },
+  },
+
+  "POST /api/v1/admin/payouts/:id/reconcile": {
+    summary: "Platform: reconcile a payout with the provider",
+    requestBody: jsonBody({ type: "object", properties: {} }, "Raw bank/card/secret fields are rejected. Ledger/destination ports are unbound and no licensed provider is registered: balance/request answer 404 PAYOUT_NOT_FOUND and dispatch can never mark paid."),
+    responses: {
+      "200": ok("Payout state (success only when paid; blocked/pending states are honest).", { type: "object", additionalProperties: true }),
+      "201": ok("Created payout request/batch.", { type: "object", additionalProperties: true }),
+      "400": err("400 VALIDATION_FAILED, IDEMPOTENCY_KEY_REQUIRED or SENSITIVE_DATA_FORBIDDEN."),
+      "403": err("403 FORBIDDEN, STEP_UP_REQUIRED or APPROVER_CANNOT_DISPATCH."),
+      "404": err("404 PAYOUT_NOT_FOUND/BATCH_NOT_FOUND — unknown, another tenant's, or no earnings account bound."),
+      "409": err("409 INVALID_STATE, SAME_APPROVER, INSUFFICIENT_AFTER_REFUND or LEDGER_MISMATCH."),
+      "422": err("422 INSUFFICIENT_BALANCE or DESTINATION_NOT_VERIFIED."),
+      "503": err("503 PROVIDER_NOT_CONFIGURED — no licensed payout provider; request stays blocked, never paid."),
+    },
+  },
+
+  "POST /api/v1/admin/payout-batches": {
+    summary: "Platform: batch approved payouts",
+    requestBody: jsonBody({ type: "object", properties: {} }, "Raw bank/card/secret fields are rejected. Ledger/destination ports are unbound and no licensed provider is registered: balance/request answer 404 PAYOUT_NOT_FOUND and dispatch can never mark paid."),
+    responses: {
+      "200": ok("Payout state (success only when paid; blocked/pending states are honest).", { type: "object", additionalProperties: true }),
+      "201": ok("Created payout request/batch.", { type: "object", additionalProperties: true }),
+      "400": err("400 VALIDATION_FAILED, IDEMPOTENCY_KEY_REQUIRED or SENSITIVE_DATA_FORBIDDEN."),
+      "403": err("403 FORBIDDEN, STEP_UP_REQUIRED or APPROVER_CANNOT_DISPATCH."),
+      "404": err("404 PAYOUT_NOT_FOUND/BATCH_NOT_FOUND — unknown, another tenant's, or no earnings account bound."),
+      "409": err("409 INVALID_STATE, SAME_APPROVER, INSUFFICIENT_AFTER_REFUND or LEDGER_MISMATCH."),
+      "422": err("422 INSUFFICIENT_BALANCE or DESTINATION_NOT_VERIFIED."),
+      "503": err("503 PROVIDER_NOT_CONFIGURED — no licensed payout provider; request stays blocked, never paid."),
+    },
+  },
+
+  "GET /api/v1/admin/payout-batches/:id": {
+    summary: "Platform: one payout batch",
+    responses: {
+      "200": ok("Payout state (success only when paid; blocked/pending states are honest).", { type: "object", additionalProperties: true }),
+      "201": ok("Created payout request/batch.", { type: "object", additionalProperties: true }),
+      "400": err("400 VALIDATION_FAILED, IDEMPOTENCY_KEY_REQUIRED or SENSITIVE_DATA_FORBIDDEN."),
+      "403": err("403 FORBIDDEN, STEP_UP_REQUIRED or APPROVER_CANNOT_DISPATCH."),
+      "404": err("404 PAYOUT_NOT_FOUND/BATCH_NOT_FOUND — unknown, another tenant's, or no earnings account bound."),
+      "409": err("409 INVALID_STATE, SAME_APPROVER, INSUFFICIENT_AFTER_REFUND or LEDGER_MISMATCH."),
+      "422": err("422 INSUFFICIENT_BALANCE or DESTINATION_NOT_VERIFIED."),
+      "503": err("503 PROVIDER_NOT_CONFIGURED — no licensed payout provider; request stays blocked, never paid."),
+    },
+  },
+
+  "POST /api/v1/admin/payout-batches/:id/dispatch": {
+    summary: "Platform: dispatch a payout batch",
+    requestBody: jsonBody({ type: "object", properties: {} }, "Raw bank/card/secret fields are rejected. Ledger/destination ports are unbound and no licensed provider is registered: balance/request answer 404 PAYOUT_NOT_FOUND and dispatch can never mark paid."),
+    responses: {
+      "200": ok("Payout state (success only when paid; blocked/pending states are honest).", { type: "object", additionalProperties: true }),
+      "201": ok("Created payout request/batch.", { type: "object", additionalProperties: true }),
+      "400": err("400 VALIDATION_FAILED, IDEMPOTENCY_KEY_REQUIRED or SENSITIVE_DATA_FORBIDDEN."),
+      "403": err("403 FORBIDDEN, STEP_UP_REQUIRED or APPROVER_CANNOT_DISPATCH."),
+      "404": err("404 PAYOUT_NOT_FOUND/BATCH_NOT_FOUND — unknown, another tenant's, or no earnings account bound."),
+      "409": err("409 INVALID_STATE, SAME_APPROVER, INSUFFICIENT_AFTER_REFUND or LEDGER_MISMATCH."),
+      "422": err("422 INSUFFICIENT_BALANCE or DESTINATION_NOT_VERIFIED."),
+      "503": err("503 PROVIDER_NOT_CONFIGURED — no licensed payout provider; request stays blocked, never paid."),
+    },
+  },
 });

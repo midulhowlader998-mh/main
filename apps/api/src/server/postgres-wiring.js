@@ -101,6 +101,42 @@
  * modules (miniapps, search) stay service-path this wave for
  * the counted reasons below; money still waits for live proof.
  *
+ * Wave 29: miniapps + search join the app path — 16 of 39.
+ * Miniapps install/consent writes were already withTenant; the
+ * blocker was audit: registry audit entries are publisher/
+ * platform events, so insertAudit now writes them tenant_id
+ * NULL on the plain (service) connection and a tenant-carrying
+ * entry through withTenant, per the 0002 contract; the consent
+ * append inside saveInstall is the install audit trail and
+ * rides the tenant transaction. Search's blocker was the
+ * tenantless document: only a published tenant-visibility
+ * document write is app-path (the one shape its SELECT policy
+ * makes visible to its tenant); tenantless, public/private/
+ * shared and draft/archived documents, visibility/tenant
+ * boundary transitions, owner purge and kill switch stay on
+ * the service path, counted in docs/db/APP-PATH-MODULES.md.
+ * Payments + rbac stores were split on the same surface this
+ * wave (tenant writes withTenant, platform/webhook/audit
+ * plain) but are NOT routed: withTenant there still runs under
+ * main_service + app.tenant_id until live-PostgreSQL proof
+ * (tools/pg-proof.mjs store-split step) and, for payments, the
+ * money sequencing behind it.
+ *
+ * Wave 30: books + fees join the app path — 18 of 39. Both were
+ * Wave 27 category B (shape-ready, money-adjacent); they are the
+ * two whose tenant writes move no gateway money: books routes
+ * only tenant-owned book/chapter writes under main_app (public
+ * catalogue, entitlements — the paid gate — progress/bookmarks/
+ * saves and the kill switch stay plain/service, and books
+ * migration 0004 makes the user-scoped tables deny-all for
+ * main_app so that boundary is a database rule, not routing
+ * only), and fees routes its tenant records (plans/invoices/
+ * collections/idempotency/tenant audit; no gateway is configured
+ * here, collections are recorded/verified records behind DB
+ * triggers) while kill-switch history (deny-all) and hydrate
+ * stay service. Payments/rbac remain unrouted behind the live
+ * pg-proof gate, billing/wallet behind money sequencing.
+ *
  * Caller-injected deps win per module: if the caller already
  * supplied e.g. coursesDeps.service, that module is not hydrated
  * over and is reported under callerInjected, not snapshotHydrated.
@@ -236,24 +272,34 @@ export const POSTGRES_IN_MEMORY_MODULES = Object.freeze([]);
  * under main_app, so a racing claim must fail closed (unique/RLS
  * refusal, mapped SLUG_TAKEN), never take the row over — proven
  * in the fake-pool test, still owed on live PostgreSQL.
- * Sorted; 14 of 39 wired modules.
+ * Wave 29 adds miniapps (install/consent + tenant audit) and
+ * search (published tenant-visibility documents only; every
+ * other document shape is counted service work, see header).
+ * Wave 30 adds books (tenant book/chapters only; public
+ * catalogue + user-scoped tables + kill switch service, user
+ * tables deny-all for main_app since books 0004; tenant ids
+ * must be UUIDs like learning) and fees (tenant plans/
+ * invoices/collections/idempotency/audit; kill-switch history
+ * deny-all service).
+ * Sorted; 18 of 39 wired modules.
  */
 export const POSTGRES_APP_PATH_MODULES = Object.freeze([
   "admission", "analytics", "attendance", "audit", "automation",
-  "chat", "domains", "exam", "files", "institution", "language",
-  "learning", "notifications", "support",
+  "books", "chat", "domains", "exam", "fees", "files",
+  "institution", "language", "learning", "miniapps",
+  "notifications", "search", "support",
 ]);
 
 /**
- * Counted reasons the other 25 wired modules still run on the
+ * Counted reasons the other 21 wired modules still run on the
  * service path (main_service / login role). One entry per module;
  * docs/db/APP-PATH-MODULES.md is the readable version. Categories:
  * global-registry (identity/tenant are cross-tenant by design),
  * snapshot-hydrate (whole-store boot hydrate is cross-tenant;
  * the Wave 27 audit classified every snapshot module — the five
  * cleanest category-A modules routed in Wave 28, miniapps/search
- * are category-A but not routed yet, the rest have no tenant
- * dimension, an unsplit store, or money sequencing),
+ * in Wave 29, books/fees in Wave 30, payments/rbac stores split
+ * in Wave 29 but not routed, the rest have no tenant dimension),
  * money-deferred (billing/wallet: routable in shape, deliberately
  * after live-PostgreSQL proof of the app path).
  */
@@ -261,26 +307,23 @@ export const POSTGRES_SERVICE_PATH_REASONS = Object.freeze({
   // Durable async repositories (2): global by design.
   identity: "global-registry: accounts/sessions span tenants; login is pre-tenant-context",
   tenant: "global-registry: the tenant registry itself; enumeration/membership is cross-tenant",
-  // Snapshot modules still service-path (21 of 26; admission,
-  // analytics, attendance, automation, domains routed Wave 28).
+  // Snapshot modules still service-path (17 of 26; admission,
+  // analytics, attendance, automation, domains routed Wave 28,
+  // miniapps + search Wave 29, books + fees Wave 30).
   ads: "snapshot-hydrate: whole-store boot hydrate; advertiser/platform rows mixed with tenant rows",
   ai: "snapshot-hydrate: whole-store boot hydrate; ledger/router are platform-scoped",
   booking: "snapshot-hydrate: whole-store boot hydrate; per-module write audit pending",
-  books: "snapshot-hydrate: whole-store boot hydrate; public catalogue rows are tenantless",
   community: "snapshot-hydrate: whole-store boot hydrate; shared/global groups cross tenants",
   courses: "snapshot-hydrate: whole-store boot hydrate; public catalogue rows are tenantless",
   creator: "snapshot-hydrate: whole-store boot hydrate; creator/platform rows mixed with tenant rows",
   developer: "snapshot-hydrate: whole-store boot hydrate; registry is platform-scoped",
   earning: "snapshot-hydrate: whole-store boot hydrate; money-adjacent, deferred with wallet/billing",
-  fees: "snapshot-hydrate: whole-store boot hydrate; money-adjacent, deferred with wallet/billing",
   freelance: "snapshot-hydrate: whole-store boot hydrate; marketplace rows cross tenants",
   jobs: "snapshot-hydrate: whole-store boot hydrate; public listings cross tenants",
-  miniapps: "snapshot-hydrate: Wave 27 category-A write-ready but not routed in Wave 28; install audit appends write plain (service) and registry/kill-switch are tenantless",
-  payments: "snapshot-hydrate: whole-store boot hydrate; gateway/webhook rows are pre-tenant; money-deferred",
+  payments: "snapshot-hydrate: store split Wave 29 (tenant payment/refund/settlement withTenant, provider/webhook/audit/kill-switch + NULL-tenant rows plain) but not routed; money-deferred behind live app-path proof",
   portfolio: "snapshot-hydrate: whole-store boot hydrate; public portfolio rows cross tenants",
-  rbac: "snapshot-hydrate: whole-store boot hydrate; role catalogue is platform-scoped",
+  rbac: "snapshot-hydrate: store split Wave 29 (tenant assignment/custom-role/audit withTenant, platform assignment/audit + hydrate plain) but not routed; routing flip after live pg-proof store-split step",
   reputation: "snapshot-hydrate: whole-store boot hydrate; scores cross tenants by design",
-  search: "snapshot-hydrate: Wave 27 category-A write-ready but not routed in Wave 28; tenantless documents and owner purge are plain cross-tenant service work",
   shop: "snapshot-hydrate: whole-store boot hydrate; public catalogue rows are tenantless",
   "site-builder": "snapshot-hydrate: whole-store boot hydrate; per-module write audit pending",
   sso: "snapshot-hydrate: whole-store boot hydrate; IdP config is platform/pre-tenant",
@@ -289,7 +332,7 @@ export const POSTGRES_SERVICE_PATH_REASONS = Object.freeze({
   wallet: "money-deferred: ledger/escrow/payout after live app-path proof; settlement sweeps are cross-tenant service work",
 });
 
-/** Service-path module names, sorted; 25 of 39 wired modules. */
+/** Service-path module names, sorted; 21 of 39 wired modules. */
 export const POSTGRES_SERVICE_PATH_MODULES = Object.freeze(
   Object.keys(POSTGRES_SERVICE_PATH_REASONS).sort());
 
@@ -551,7 +594,7 @@ export async function createPostgresWiring({
       return { service: attachCoursesWriteThrough(service, pg) };
     });
     await hydrate("books", "booksDeps", deps.booksDeps?.service, async () => {
-      const pg = new PostgresBooksStore(workDb);
+      const pg = new PostgresBooksStore(dbFor("books"));
       const service = await pg.hydrate({
         serviceOptions: withNow(omit(deps.booksDeps, ["service"]), msNow),
       });
@@ -598,7 +641,7 @@ export async function createPostgresWiring({
     await hydrate("miniapps", "miniappsDeps",
       deps.miniappsDeps?.registry ?? deps.miniappsDeps?.service ??
         deps.miniappsDeps?.installs, async () => {
-        const pg = new PostgresMiniAppsStore(workDb);
+        const pg = new PostgresMiniAppsStore(dbFor("miniapps"));
         const { registry, installs } = await pg.hydrate({
           registryOptions: {
             ...(isoNow ? { now: isoNow } : {}),
@@ -621,7 +664,7 @@ export async function createPostgresWiring({
         return { registry: attachDeveloperWriteThrough(registry, pg) };
       });
     await hydrate("search", "searchDeps", deps.searchDeps?.service, async () => ({
-      service: await hydrateWrapped(PostgresSearchStore, workDb, attachSearchWriteThrough, {
+      service: await hydrateWrapped(PostgresSearchStore, dbFor("search"), attachSearchWriteThrough, {
         serviceOptions: {
           ...(msNow ? { now: msNow } : {}),
           ...(deps.searchDeps?.weights ? { weights: deps.searchDeps.weights } : {}),
@@ -648,7 +691,7 @@ export async function createPostgresWiring({
       }),
     }));
     await hydrate("fees", "feesDeps", deps.feesDeps?.service, async () => {
-      const pg = new PostgresFeesStore(workDb);
+      const pg = new PostgresFeesStore(dbFor("fees"));
       const service = await pg.hydrate({
         serviceOptions: withNow(omit(deps.feesDeps, ["service"]), isoNow),
       });
@@ -847,7 +890,7 @@ export async function createPostgresWiring({
     serviceAdapter: workDb,
     /** App-path adapter (main_app), null when roles are off. */
     appAdapter: appDb,
-    /** App-path modules actually routed via main_app (Wave 24/25/28). */
+    /** App-path modules actually routed via main_app (Wave 24/25/28/29/30). */
     appPathModules,
     /** Wired modules still on the service path, counted. */
     servicePathModules,

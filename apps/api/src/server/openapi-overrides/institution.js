@@ -1,5 +1,6 @@
 /**
- * institution core-route OpenAPI schema overrides (2 operations).
+ * institution core-route OpenAPI schema overrides (2 operations;
+ * steps 206-210 added the 13 onboarding-wizard operations).
  * Split out of the former single openapi-overrides.js in Wave 28
  * (auto-push per-file limit); provenance/honesty rules are in the
  * aggregator header, ../openapi-overrides.js. Merged there with
@@ -7,7 +8,10 @@
  * exists still fails generation loudly (SPEC_DRIFT).
  */
 import {
+  arr,
+  bool,
   dateTime,
+  enumOf,
   err,
   int,
   jsonBody,
@@ -328,6 +332,180 @@ export const INSTITUTION_OVERRIDES = Object.freeze({
       "403": err("403 FORBIDDEN — only the tenant owner/admin can onboard."),
       "409": err("409 ALREADY_ONBOARDED (tenant already has an institution under a different key; edit structure instead) or IDEMPOTENCY_CONFLICT (same key, different payload)."),
       "503": err("503 MODULE_DISABLED — institution onboarding kill-switch is off."),
+    },
+  },
+
+  // ---- steps 206-210 institution onboarding wizard ----
+  "POST /api/v1/institutions/onboarding": {
+    summary: "Start institution onboarding (wizard draft, all 10 types)",
+    requestBody: jsonBody({ type: "object", properties: {
+      idempotencyKey: nullableStr(),
+      profile: { type: ["object", "null"], additionalProperties: true,
+        description: "Optional first profile step data; body role/owner/status/verified/isPublic are ignored." },
+    } }, "Creator becomes owner. An incomplete institution is never public."),
+    responses: {
+      "201": ok("Draft with step progress, nextStep, screen and portsBound.",
+        obj(["onboarding", "screen", "portsBound"], {
+          onboarding: { type: "object", additionalProperties: true },
+          screen: { type: "object", additionalProperties: true },
+          portsBound: { type: "object", additionalProperties: true },
+        })),
+      "409": err("409 IDEMPOTENCY_CONFLICT — same key, different payload."),
+      "422": err("422 VALIDATION / INVALID_TYPE."),
+      "429": err("429 RATE_LIMITED — creates per hour."),
+    },
+  },
+  "GET /api/v1/institutions/onboarding/mine": {
+    summary: "My onboarding drafts (honest empty list)",
+    responses: {
+      "200": ok("Own drafts with progress and screen; empty is stated, never fabricated.",
+        obj(["onboarding", "screen", "portsBound"], {
+          onboarding: arr({ type: "object", additionalProperties: true }),
+          screen: { type: "object", additionalProperties: true },
+          portsBound: { type: "object", additionalProperties: true },
+        })),
+      "401": err("401 UNAUTHENTICATED."),
+    },
+  },
+  "GET /api/v1/institutions/onboarding/:id": {
+    summary: "One onboarding draft (owner/admin/ops only)",
+    responses: {
+      "200": ok("Draft view with steps, structure counts, EIIN verification state as text, screen and portsBound.",
+        { type: "object", additionalProperties: true }),
+      "404": err("404 NOT_FOUND — unknown or another account's draft (existence not leaked)."),
+    },
+  },
+  "PUT /api/v1/institutions/onboarding/:id/steps/:step": {
+    summary: "Complete one wizard step (profile/subdomain/structure/admin/website)",
+    requestBody: jsonBody({ type: "object", properties: {
+      data: { type: "object", additionalProperties: true,
+        description: "Step data; structure uses the real InstitutionService templates for the declared type (university department, polytechnic technology, custom explicit classes). Website step carries childSafetyAcknowledged for minor-serving types." },
+      expectedVersion: int({ minimum: 1 }),
+    } }, "Steps run in order; a failed step leaves prior state unchanged."),
+    responses: {
+      "200": ok("Updated draft with progress/nextStep, screen and portsBound.",
+        { type: "object", additionalProperties: true }),
+      "404": err("404 NOT_FOUND."),
+      "409": err("409 STEP_OUT_OF_ORDER / VERSION_CONFLICT / STRUCTURE_RESET_UNAVAILABLE."),
+      "409": err("409 SUBDOMAIN_TAKEN / EIIN_ALREADY_CLAIMED."),
+      "422": err("422 VALIDATION / SUBDOMAIN_RESERVED."),
+      "503": err("503 STRUCTURE_FAILED (no partial structure kept) / SUBDOMAIN_UNAVAILABLE."),
+    },
+  },
+  "POST /api/v1/institutions/onboarding/:id/complete": {
+    summary: "Complete onboarding (all mandatory steps; still not public)",
+    requestBody: jsonBody({ type: "object", properties: {
+      expectedVersion: int({ minimum: 1 }) } },
+      "Completion is not publication: ops approval is separate."),
+    responses: {
+      "200": ok("Completed draft, isPublic false, public read still 404, screen and portsBound.",
+        { type: "object", additionalProperties: true }),
+      "404": err("404 NOT_FOUND."),
+      "409": err("409 INCOMPLETE (missing steps named) / VERSION_CONFLICT / SUBDOMAIN_TAKEN."),
+    },
+  },
+  "POST /api/v1/institutions/onboarding/:id/admin/accept": {
+    summary: "Accept a pending institution-admin assignment",
+    requestBody: jsonBody({ type: "object", properties: {} },
+      "No body fields are read; only the named account can accept."),
+    responses: {
+      "200": ok("Draft with the accepted admin, screen and portsBound.",
+        { type: "object", additionalProperties: true }),
+      "404": err("404 NOT_FOUND — no pending assignment for this account."),
+    },
+  },
+  "POST /api/v1/institutions/onboarding/:id/transfer": {
+    summary: "Owner: request ownership transfer mid-setup",
+    requestBody: jsonBody({ type: "object",
+      required: ["toAccountId"],
+      properties: { toAccountId: str({ maxLength: 128 }),
+        reason: nullableStr() } },
+      "Old owner stays responsible until the new admin accepts."),
+    responses: {
+      "200": ok("Draft with pending transfer, screen and portsBound.",
+        { type: "object", additionalProperties: true }),
+      "403": err("403 FORBIDDEN — owner only."),
+      "404": err("404 NOT_FOUND."),
+    },
+  },
+  "POST /api/v1/institutions/onboarding/:id/transfer/accept": {
+    summary: "Accept an ownership transfer",
+    requestBody: jsonBody({ type: "object", properties: {} },
+      "No body fields are read."),
+    responses: {
+      "200": ok("Draft under the new owner; old owner loses write access.",
+        { type: "object", additionalProperties: true }),
+      "404": err("404 NOT_FOUND — no pending transfer for this account."),
+    },
+  },
+  "POST /api/v1/institutions/onboarding/:id/subdomain/change-request": {
+    summary: "Request a subdomain change after completion (ops-approved)",
+    requestBody: jsonBody({ type: "object",
+      required: ["newSubdomain"],
+      properties: { newSubdomain: str({ minLength: 3, maxLength: 40 }),
+        reason: nullableStr() } },
+      "The old name stays held after approval (hijack protection)."),
+    responses: {
+      "200": ok("Draft with pending subdomain change, screen and portsBound.",
+        { type: "object", additionalProperties: true }),
+      "404": err("404 NOT_FOUND."),
+      "422": err("422 SUBDOMAIN_RESERVED / SUBDOMAIN_TAKEN / VALIDATION."),
+      "503": err("503 SUBDOMAIN_UNAVAILABLE."),
+    },
+  },
+  "POST /api/v1/institutions/onboarding/:id/verify-eiin": {
+    summary: "Verify EIIN through the verification port (none wired: 503)",
+    requestBody: jsonBody({ type: "object", properties: {} },
+      "EIIN is a claim until a real provider proves it."),
+    responses: {
+      "200": ok("Draft with eiinStatus verified only on provider proof, otherwise still unverified.",
+        { type: "object", additionalProperties: true }),
+      "403": err("403 FORBIDDEN — owner or ops only."),
+      "404": err("404 NOT_FOUND."),
+      "409": err("409 EIIN_ALREADY_CLAIMED."),
+      "422": err("422 VALIDATION — no EIIN on the profile."),
+      "503": err("503 VERIFICATION_UNAVAILABLE — no EIIN provider bound by default; nothing claimed verified."),
+    },
+  },
+  "POST /api/v1/institutions/onboarding/:id/ops/approve-publication": {
+    summary: "Ops: approve publication of a completed institution",
+    requestBody: jsonBody({ type: "object",
+      required: ["reason"],
+      properties: { reason: str({ minLength: 3, maxLength: 300 }) } },
+      "Self-approval is forbidden; child-safety acknowledgement required for minor-serving types."),
+    responses: {
+      "200": ok("Published draft; public read now answers with verification state explicit (unverified EIIN hidden).",
+        { type: "object", additionalProperties: true }),
+      "403": err("403 PERMISSION_DENIED (no platform.tenant.review) or SELF_APPROVAL_FORBIDDEN."),
+      "404": err("404 NOT_FOUND."),
+      "409": err("409 NOT_COMPLETED / CHILD_SAFETY_REQUIRED / EIIN_ALREADY_CLAIMED."),
+    },
+  },
+  "POST /api/v1/institutions/onboarding/:id/ops/approve-subdomain-change": {
+    summary: "Ops: approve a subdomain change (old name held)",
+    requestBody: jsonBody({ type: "object",
+      required: ["reason"],
+      properties: { reason: str({ minLength: 3, maxLength: 300 }) } },
+      "Self-approval is forbidden."),
+    responses: {
+      "200": ok("Draft on the new subdomain; the old name remains held and cannot be claimed.",
+        { type: "object", additionalProperties: true }),
+      "403": err("403 PERMISSION_DENIED or SELF_APPROVAL_FORBIDDEN."),
+      "404": err("404 NOT_FOUND."),
+      "409": err("409 SUBDOMAIN_TAKEN."),
+      "422": err("422 VALIDATION — no pending change."),
+    },
+  },
+  "GET /api/v1/institutions/public/:subdomain": {
+    summary: "Public institution page data (published only)",
+    responses: {
+      "200": ok("Published institution: type labels, district, verificationStatus (EIIN shown only when verified), structure counts, page list, screen and portsBound.",
+        obj(["institution", "screen", "portsBound"], {
+          institution: { type: "object", additionalProperties: true },
+          screen: { type: "object", additionalProperties: true },
+          portsBound: { type: "object", additionalProperties: true },
+        })),
+      "404": err("404 NOT_FOUND — unknown, draft, completed-but-unpublished, or held subdomain (existence not leaked)."),
     },
   },
 

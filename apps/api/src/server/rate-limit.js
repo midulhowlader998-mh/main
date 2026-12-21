@@ -208,7 +208,10 @@ export function strictRateLimitBucket(method, pathname) {
     if (/^\/api\/v1\/sso\/(token|introspect|revoke)$/.test(pathname)) {
       return { bucket: "sso", keySuffix: "" };
     }
-    const webhook = /^\/api\/v1\/([a-z][a-z0-9-]*)\/webhooks\/([^/]+)$/.exec(pathname);
+    // Legacy /api/v1/<module>/webhooks/<provider> plus steps 116-120
+    // /api/v1/webhooks/payments/<provider>.
+    const webhook = /^\/api\/v1\/([a-z][a-z0-9-]*)\/webhooks\/([^/]+)$/.exec(pathname) ??
+      /^\/api\/v1\/(webhooks)\/payments\/([^/]+)$/.exec(pathname);
     if (webhook) {
       // Per module+provider: a flooding gateway cannot starve another.
       return { bucket: "webhook", keySuffix: `:${webhook[1]}/${webhook[2]}` };
@@ -227,7 +230,11 @@ export function strictRateLimitBucket(method, pathname) {
   }
   if (method === "GET" &&
       (pathname === "/api/v1/domains/slug/check" ||
-       pathname === "/api/v1/domains/slug/suggestions")) {
+       pathname === "/api/v1/domains/slug/suggestions" ||
+       // Steps 36-40: tenant slug availability is the same
+       // enumeration surface; the creation layer's per-account
+       // slug-check budget sits on top of this per-IP bucket.
+       /^\/api\/v1\/tenants\/slug-check\/[^/]+$/.test(pathname))) {
     return { bucket: "slug", keySuffix: "" }; // availability enumeration
   }
   return null;
@@ -270,23 +277,31 @@ export function createPostgresRateLimitStore(adapter, { table = "rate_limit_buck
   const hashKey = (key) => createHash("sha256").update(String(key)).digest("hex");
   return Object.freeze({
     shared: true,
-    async hit(key, { max, windowMs, now = Date.now() }) {
+    // Steps 141-145: one atomic hit can carry a cost (upload size
+    // units). An oversize first hit in an empty window is allowed
+    // and counted in full (count === cost), matching the category
+    // service's empty-bucket rule; later hits must fit under max.
+    supportsCost: true,
+    async hit(key, { max, windowMs, now = Date.now(), cost = 1 }) {
+      if (!Number.isInteger(cost) || cost < 1 || cost > 10_000) {
+        throw new TypeError(`rate-limit cost must be an integer 1..10000: ${cost}`);
+      }
       const windowStart = Math.floor(now / windowMs) * windowMs;
       const resetAt = windowStart + windowMs;
       const { rows } = await adapter.query(
         `INSERT INTO ${table} (bucket_key, window_start, hit_count, reset_at)
-         VALUES ($1, $2, 1, $3)
+         VALUES ($1, $2, $5, $3)
          ON CONFLICT (bucket_key, window_start)
-         DO UPDATE SET hit_count = LEAST(${table}.hit_count + 1, $4)
+         DO UPDATE SET hit_count = LEAST(${table}.hit_count + $5, $4)
          RETURNING hit_count`,
         [hashKey(key), new Date(windowStart).toISOString(),
-         new Date(resetAt).toISOString(), max + 1],
+         new Date(resetAt).toISOString(), max + cost, cost],
       );
       const count = Number(rows?.[0]?.hit_count);
       if (!Number.isInteger(count) || count < 1) {
         throw new TypeError("rate-limit store query returned no hit_count");
       }
-      const allowed = count <= max;
+      const allowed = count <= max || count === cost;
       return {
         allowed,
         limit: max,

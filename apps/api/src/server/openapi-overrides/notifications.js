@@ -1,5 +1,5 @@
 /**
- * notifications core-route OpenAPI schema overrides (9 operations).
+ * notifications core-route OpenAPI schema overrides (11 operations, steps 71-75 cursor/read-all/open).
  * Split out of the former single openapi-overrides.js in Wave 28
  * (auto-push per-file limit); provenance/honesty rules are in the
  * aggregator header, ../openapi-overrides.js. Merged there with
@@ -47,13 +47,26 @@ const notificationPreferences = obj(
   },
 );
 
+const notificationAction = {
+  type: ["object", "null"],
+  properties: {
+    type: str(), id: { type: ["string", "null"] }, path: str({
+      description: "Internal absolute path only; external or protocol-relative URLs are refused at enqueue (400 ACTION_INVALID).",
+    }),
+  },
+  required: ["type", "id", "path"],
+  additionalProperties: false,
+};
+
 const notificationInboxItem = obj(
   ["deliveryId", "notificationId", "templateId", "category", "subject",
-   "body", "createdAt", "deliveredAt", "readAt"],
+   "body", "action", "priority", "createdAt", "deliveredAt", "readAt"],
   {
     deliveryId: str(), notificationId: str(), templateId: str(),
     category: { type: "string", enum: notificationCategories },
     subject: str(), body: str(),
+    action: notificationAction,
+    priority: int(),
     createdAt: dateTime(), deliveredAt: dateTime(),
     readAt: nullableDateTime(),
   },
@@ -97,7 +110,7 @@ const notificationDelivery = obj(
 const notificationRecord = obj(
   ["id", "tenantId", "userId", "senderId", "templateId", "category",
    "locale", "vars", "rendered", "idempotencyKey", "dedupeKey",
-   "priority", "createdAt"],
+   "priority", "action", "createdAt"],
   {
     id: str(), tenantId: str(), userId: str(),
     senderId: nullableStr({ description: "Session account, forced server-side on HTTP enqueue." }),
@@ -122,6 +135,7 @@ const notificationRecord = obj(
     idempotencyKey: nullableStr(),
     dedupeKey: nullableStr(),
     priority: int({ description: "Higher is processed first." }),
+    action: notificationAction,
     createdAt: dateTime(),
   },
 );
@@ -137,20 +151,65 @@ export const NOTIFICATIONS_OVERRIDES = Object.freeze({
   // is in_app only over HTTP (external destinations never come from a
   // request body) and category is never body-supplied.
   "GET /api/v1/notifications/inbox": {
-    summary: "The caller's delivered in-app inbox in the bound tenant",
+    summary: "The caller's delivered in-app inbox in the bound tenant (cursor paginated)",
     parameters: [
       queryParam("unreadOnly", { type: "string", enum: ["true", "false"] },
         "Only the literal \"true\" filters to unread; every other value is off."),
       queryParam("limit", { type: "string" },
-        "Read with Number(), floored, default 50, clamped to 1-100; a non-numeric value falls back to 50. Never an error."),
+        "Strict integer 1-100, default 50. Anything else is 400 INVALID_REQUEST (steps 71-75: no silent clamp)."),
+      queryParam("cursor", { type: "string" },
+        "Opaque cursor from a previous nextCursor; malformed or foreign cursors are 400 CURSOR_INVALID."),
+      queryParam("locale", { type: "string", enum: ["bn", "en"] },
+        "Screen-string locale; default bn."),
     ],
     responses: {
-      "200": ok("Newest first, with the caller's total unread count.", obj(
-        ["items", "unreadCount"], {
+      "200": ok("Newest first page with totals, next cursor, bn/en screen strings and the honest push state (no_provider until a push provider is configured and proven).", obj(
+        ["items", "total", "unreadCount", "nextCursor", "screen", "push"], {
           items: { type: "array", items: notificationInboxItem },
+          total: int({ minimum: 0 }),
+          unreadCount: int({ minimum: 0 }),
+          nextCursor: { type: ["string", "null"] },
+          screen: { type: "object" },
+          push: obj(["status", "label"], {
+            status: { type: "string", enum: ["no_provider", "configured"] },
+            label: str(),
+          }),
+        })),
+      "400": err("400 INVALID_REQUEST / INVALID_CURSOR — strict pagination inputs."),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate."),
+    },
+  },
+
+  "POST /api/v1/notifications/inbox/read-all": {
+    summary: "Mark all of the caller's unread inbox notifications read",
+    requestBody: jsonBody({ type: "object", properties: {} },
+      "No body fields are read; tenant and user come from the session. Idempotent: a second call marks 0."),
+    responses: {
+      "200": ok("How many were marked and the remaining unread count.", obj(
+        ["marked", "unreadCount"], {
+          marked: int({ minimum: 0 }),
           unreadCount: int({ minimum: 0 }),
         })),
       "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate."),
+    },
+  },
+
+  "POST /api/v1/notifications/inbox/:notificationId/open": {
+    summary: "Open one inbox notification: marks read, returns its internal action",
+    requestBody: jsonBody({ type: "object", properties: {} },
+      "No body fields are read. When the host target check finds the target deleted, action is null and targetMissing is true — the client shows an honest missing state, never a dead link."),
+    responses: {
+      "200": ok("The opened item, target state and new unread count.", obj(
+        ["item", "targetMissing", "targetChecked", "unreadCount"], {
+          item: notificationInboxItem,
+          targetMissing: bool(),
+          targetChecked: bool({
+            description: "False when no host target-existence checker is wired; the action is then returned unchecked, never claimed verified.",
+          }),
+          unreadCount: int({ minimum: 0 }),
+        })),
+      "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate."),
+      "404": err("404 NOT_FOUND — no delivered in-app notification with this id for the caller."),
     },
   },
 
@@ -287,6 +346,18 @@ export const NOTIFICATIONS_OVERRIDES = Object.freeze({
             "Optional queue priority, higher first; default 0 when " +
             "absent. A non-integer (including null) is 400 INVALID_REQUEST.",
         }),
+        action: {
+          type: ["object", "null"],
+          properties: {
+            type: str(), id: { type: ["string", "null"] },
+            path: str({
+              description: "Internal absolute path only (starts with /, no //, no backslash, no scheme); anything else is 400 ACTION_INVALID.",
+            }),
+          },
+          required: ["type", "path"],
+          additionalProperties: false,
+          description: "Optional deep-link action stored with the notification and returned by inbox/open.",
+        },
         scheduledFor: {
           type: ["string", "null"], format: "date-time",
           description:
@@ -318,7 +389,7 @@ export const NOTIFICATIONS_OVERRIDES = Object.freeze({
           deliveries: { type: "array", items: notificationDelivery },
           duplicate: bool(), deduped: bool(),
         })),
-      "400": err("400 INVALID_REQUEST (missing templateId, vars shape, non-integer priority, unparseable scheduledFor), INVALID_LOCALE, or MISSING_TEMPLATE_VAR."),
+      "400": err("400 INVALID_REQUEST (missing templateId, vars shape, non-integer priority, unparseable scheduledFor), INVALID_LOCALE, MISSING_TEMPLATE_VAR, or ACTION_INVALID (non-internal action path)."),
       "403": err("403 TENANT_CONTEXT_REQUIRED / PERMISSION_DENIED — tenant gate (the tenant.content.moderate grant is checked by the router)."),
       "404": err("404 TEMPLATE_NOT_FOUND — unknown templateId."),
       "409": err("409 IDEMPOTENCY_CONFLICT — idempotencyKey already used with a different payload."),
@@ -360,7 +431,7 @@ export const NOTIFICATIONS_OVERRIDES = Object.freeze({
       "200": ok("What this run actually did.", obj(["summary"], {
         summary: obj(
           ["considered", "sent", "delivered", "failed", "retried",
-           "noProvider", "skippedKillSwitch", "deferredQuietHours"],
+           "noProvider", "skippedKillSwitch", "deferredQuietHours", "suppressed"],
           {
             considered: int({ minimum: 0 }),
             sent: int({ minimum: 0, description: "Accepted by an external provider; not delivered." }),
@@ -370,6 +441,7 @@ export const NOTIFICATIONS_OVERRIDES = Object.freeze({
             noProvider: int({ minimum: 0, description: "External channel with no provider configured; NOT sent." }),
             skippedKillSwitch: int({ minimum: 0 }),
             deferredQuietHours: int({ minimum: 0 }),
+            suppressed: int({ minimum: 0, description: "Opted out between enqueue and dispatch; not sent." }),
           }),
       })),
     },

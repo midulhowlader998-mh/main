@@ -520,6 +520,8 @@ export function attachNotificationsWriteThrough(service, pg) {
       "requeueNoProvider", "cancel", "recordReceipt", "markRead",
       // Wave 27: own-invite inbox read must persist like markRead.
       "markOwnRead",
+      // Steps 71-75: read-all/open mark read too; same persistence.
+      "markAllOwnRead", "openOwnNotification",
     ],
     collections: [
       storeMap("preferences", {

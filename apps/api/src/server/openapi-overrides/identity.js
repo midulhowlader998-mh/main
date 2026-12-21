@@ -1,5 +1,9 @@
 /**
- * identity core-route OpenAPI schema overrides (12 operations).
+ * identity core-route OpenAPI schema overrides (20 operations;
+ * steps 201-205 added the 8 identity-verification operations;
+ * steps 21-25 documented the 2 password-recovery operations, whose
+ * handlers now run through the recovery hardening layer; steps
+ * 16-20 added the 6 passkey operations).
  * Split out of the former single openapi-overrides.js in Wave 28
  * (auto-push per-file limit); provenance/honesty rules are in the
  * aggregator header, ../openapi-overrides.js. Merged there with
@@ -12,6 +16,7 @@ import {
   dateTime,
   enumOf,
   err,
+  int,
   jsonBody,
   nullableDateTime,
   nullableStr,
@@ -196,6 +201,73 @@ const termsReadinessView = {
 
 
 
+// ---- passkey (steps 16-20) ----------------------------------------------
+// WebAuthn ceremonies. The credential object is the browser's
+// PublicKeyCredential JSON form (base64url fields); the server reads
+// it field-by-field and stores only the COSE public key — the
+// private key and biometric data never reach the server. Without
+// WEBAUTHN_RP_ID/WEBAUTHN_RP_NAME/WEBAUTHN_ORIGINS every route
+// answers 503 MODULE_DISABLED (details.reason "not_configured").
+
+const passkeyView = obj(
+  ["id", "label", "createdAt", "lastUsedAt", "transports",
+    "backedUp", "cloneSuspected"],
+  {
+    id: str({ description: "Server row id; the only id list views show." }),
+    label: str({ maxLength: 120 }),
+    createdAt: dateTime(),
+    lastUsedAt: nullableDateTime(),
+    transports: arr(enumOf(
+      ["usb", "nfc", "ble", "internal", "hybrid", "smart-card"])),
+    backedUp: bool({
+      description: "True when the credential is synced/backed up.",
+    }),
+    cloneSuspected: bool({
+      description:
+        "True when a sign-counter regression was seen; revoke it.",
+    }),
+  },
+);
+
+const passkeyCredentialField = {
+  type: "object",
+  description:
+    "navigator.credentials.create()/get() result in JSON form: " +
+    "{ id, rawId, type: \"public-key\", response: { clientDataJSON, " +
+    "attestationObject | authenticatorData + signature + " +
+    "userHandle?, transports? } }, all binary fields base64url. " +
+    "Extra fields are ignored, never stored.",
+  required: ["id", "type", "response"],
+  properties: {
+    id: str({ description: "Credential id, base64url." }),
+    rawId: str({ description: "Same credential id, base64url." }),
+    type: { const: "public-key" },
+    authenticatorAttachment: str(),
+    response: {
+      type: "object",
+      properties: {
+        clientDataJSON: str({ description: "Base64url." }),
+        attestationObject: str({
+          description: "Base64url CBOR (registration only).",
+        }),
+        authenticatorData: str({
+          description: "Base64url (authentication only).",
+        }),
+        signature: str({ description: "Base64url (authentication only)." }),
+        userHandle: {
+          type: ["string", "null"],
+          description: "Base64url user handle, when the device returns one.",
+        },
+        transports: arr(str()),
+      },
+    },
+  },
+};
+
+const passkeyNotConfigured =
+  "503 MODULE_DISABLED — passkey not configured on this server " +
+  "(details.reason \"not_configured\"); no options are fabricated.";
+
 export const IDENTITY_OVERRIDES = Object.freeze({
   "POST /api/v1/auth/register": registerOverride,
 
@@ -257,6 +329,85 @@ export const IDENTITY_OVERRIDES = Object.freeze({
       "401": err("401 AUTH_INVALID — email or password incorrect (malformed email and empty/over-long password answer identically, with no field detail)."),
       "403": err("403 ACCOUNT_CLOSED — only after the password matched; never an existence oracle."),
       "429": err("429 LOGIN_LOCKED (too many failed attempts; no lockedUntil detail) or RATE_LIMITED."),
+    },
+  },
+
+  "POST /api/v1/auth/recovery": {
+    summary: "Request a password-recovery mail (steps 21-25, enumeration-safe)",
+    requestBody: jsonBody({
+      type: "object",
+      properties: {
+        email: str({
+          format: "email", maxLength: 254,
+          description:
+            "Known, unknown, closed-account, malformed and " +
+            "guard-suppressed addresses all answer the identical " +
+            "202 shape; a mail is queued only for a real account " +
+            "inside the per-email/IP/token guard budget. The token " +
+            "travels only inside the mail, never in this answer.",
+        }),
+      },
+    }, "Declared rate limit: 5/hour per IP, on top of the strict auth bucket and the recovery guard."),
+    responses: {
+      "202": ok(
+        "Accepted. delivery is honest mail state only: \"accepted\" " +
+        "when a configured mailer took the intent (or the guard " +
+        "suppressed a repeat — indistinguishable by design), " +
+        "\"not_configured\" when no mail provider is configured.",
+        obj(["accepted", "delivery"], {
+          accepted: { const: true },
+          delivery: enumOf(["accepted", "not_configured"]),
+        })),
+      "429": err("429 RATE_LIMITED — declared recovery bucket (5/hour IP) or strict auth bucket."),
+      "503": err("503 MODULE_DISABLED — identity recovery kill switch off."),
+    },
+  },
+
+  "POST /api/v1/auth/recovery/consume": {
+    summary: "Consume a recovery token and set a new password (steps 21-25)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["token", "newPassword"],
+      properties: {
+        token: str({
+          format: "password",
+          description:
+            "Single-use recovery token from the mail. Unknown, " +
+            "expired, spent, superseded and closed-account tokens " +
+            "answer the identical detail-free RECOVERY_INVALID.",
+        }),
+        newPassword: str({
+          format: "password", minLength: 10, maxLength: 128,
+          description:
+            "Same password policy as registration, plus reuse of " +
+            "the current or recent passwords is refused. A weak or " +
+            "reused password is 400 VALIDATION_ERROR and does NOT " +
+            "spend the token.",
+        }),
+      },
+    }, "Declared rate limits: 30/hour per IP and 10/hour per token hash, on top of the strict auth bucket and the recovery guard. On success every session and trusted-device record is revoked and both cookies clear."),
+    responses: {
+      "200": ok(
+        "Password replaced atomically with token spend, session/" +
+        "trusted-device revocation, MFA-challenge invalidation " +
+        "and audit record. notice is the honest password-changed " +
+        "mail state; the reset stands whatever the notice does.",
+        obj(["accountId", "revokedSessionCount", "notice"], {
+          accountId: str(),
+          revokedSessionCount: int({ minimum: 0 }),
+          notice: enumOf(["accepted", "not_configured", "failed"]),
+        }),
+        {
+          headers: {
+            "Set-Cookie": {
+              description: "Session and trusted-device cookies cleared.",
+              schema: { type: "string" },
+            },
+          },
+        }),
+      "400": err("400 RECOVERY_INVALID (uniform, detail-free) or VALIDATION_ERROR (weak/reused newPassword; token unspent)."),
+      "429": err("429 RATE_LIMITED — declared consume buckets (30/hour IP, 10/hour token hash) or strict auth bucket."),
+      "503": err("503 MODULE_DISABLED — identity recovery kill switch off."),
     },
   },
 
@@ -499,6 +650,331 @@ export const IDENTITY_OVERRIDES = Object.freeze({
       "409": err("409 TERMS_CONFLICT — retired version, or placeholder grace refused."),
       "422": err("422 TERMS_CONTENT_REJECTED — content unverified or hash mismatch."),
       "503": err("503 MODULE_DISABLED — no terms registry wired."),
+    },
+  },
+
+  "POST /api/v1/auth/passkey/register/options": {
+    summary: "Begin passkey registration (authenticated, fresh step-up)",
+    requestBody: jsonBody(
+      { type: "object", properties: {} },
+      "No body fields are read. Declared rate limits: 30/hour per IP " +
+      "and 20/hour per account, on top of the strict auth bucket. " +
+      "Cookie-authenticated write: x-csrf-token required."),
+    responses: {
+      "200": ok(
+        "PublicKeyCredentialCreationOptions JSON for " +
+        "navigator.credentials.create(). rp.id comes from server " +
+        "config, never the Host header; user.name/displayName are " +
+        "the account handle, never the email; only ES256 (-7) and " +
+        "EdDSA (-8) are offered; resident key and user verification " +
+        "are required. The challenge is single-use and expires.",
+        obj(["rp", "user", "challenge", "pubKeyCredParams", "timeout",
+          "excludeCredentials", "authenticatorSelection", "attestation"], {
+          rp: obj(["id", "name"], { id: str(), name: str() }),
+          user: obj(["id", "name", "displayName"], {
+            id: str({ description: "Random per-account user handle, base64url." }),
+            name: str(), displayName: str(),
+          }),
+          challenge: str({ description: "Base64url, single-use." }),
+          pubKeyCredParams: arr(obj(["type", "alg"], {
+            type: { const: "public-key" },
+            alg: { type: "integer", enum: [-7, -8] },
+          })),
+          timeout: int({ minimum: 1 }),
+          excludeCredentials: arr({
+            type: "object",
+            required: ["type", "id"],
+            properties: {
+              type: { const: "public-key" },
+              id: str({ description: "Own live credential id, base64url." }),
+              transports: arr(str()),
+            },
+          }),
+          authenticatorSelection: obj(
+            ["residentKey", "requireResidentKey", "userVerification"], {
+              residentKey: { const: "required" },
+              requireResidentKey: { const: true },
+              userVerification: { const: "required" },
+            }),
+          attestation: { const: "none" },
+        })),
+      "400": err("400 VALIDATION_ERROR — live passkey limit reached (details.reason \"limit_reached\"); revoke one first."),
+      "401": err("401 UNAUTHENTICATED, or MFA_REQUIRED (details.reason \"step_up_required\") when the session step-up stamp is stale — POST /api/v1/auth/step-up first."),
+      "403": err("403 CSRF_FORBIDDEN — missing/invalid x-csrf-token or disallowed Origin."),
+      "429": err("429 RATE_LIMITED — declared register-options buckets or strict auth bucket."),
+      "503": err(passkeyNotConfigured + " Also MODULE_DISABLED when the identity kill switch freezes mutations."),
+    },
+  },
+
+  "POST /api/v1/auth/passkey/register/verify": {
+    summary: "Finish passkey registration (authenticated, fresh step-up)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["credential"],
+      properties: {
+        credential: passkeyCredentialField,
+        label: str({
+          maxLength: 120,
+          description:
+            "Device name shown in the passkey list; control-stripped " +
+            "and bounded server-side, empty becomes \"unknown\".",
+        }),
+      },
+    }, "Declared rate limits: 30/hour per IP and 20/hour per " +
+       "account. Cookie-authenticated write: x-csrf-token required. " +
+       "An extractable challenge is spent before judging, so a " +
+       "failed ceremony cannot be retried on the same challenge."),
+    responses: {
+      "200": ok("Passkey stored (public key only).",
+        obj(["passkey"], { passkey: passkeyView })),
+      "400": err("400 VALIDATION_ERROR — live passkey limit reached (details.reason \"limit_reached\")."),
+      "401": err("401 PASSKEY_FAILED — one bare generic failure (bad attestation, wrong origin/RP, spent challenge, duplicate credential id whether own, foreign, live or revoked); internal reasons never leave. Or MFA_REQUIRED when step-up is stale."),
+      "403": err("403 CSRF_FORBIDDEN — missing/invalid x-csrf-token or disallowed Origin."),
+      "429": err("429 RATE_LIMITED — declared register-verify buckets or strict auth bucket."),
+      "503": err(passkeyNotConfigured + " Also MODULE_DISABLED when the identity kill switch freezes mutations."),
+    },
+  },
+
+  "POST /api/v1/auth/passkey/login/options": {
+    summary: "Begin usernameless passkey login (public)",
+    requestBody: jsonBody(
+      { type: "object", properties: {} },
+      "No body fields are read; the answer reveals neither account " +
+      "nor credential existence. The Origin header must exactly " +
+      "match a configured relying-party origin. Declared rate " +
+      "limit: 30/15min per IP, on top of the strict auth bucket."),
+    responses: {
+      "200": ok(
+        "PublicKeyCredentialRequestOptions JSON for " +
+        "navigator.credentials.get(): discoverable credential, " +
+        "user verification required, single-use challenge.",
+        obj(["challenge", "rpId", "allowCredentials",
+          "userVerification", "timeout"], {
+          challenge: str({ description: "Base64url, single-use." }),
+          rpId: str(),
+          allowCredentials: {
+            type: "array", maxItems: 0,
+            description: "Always empty: usernameless/discoverable.",
+          },
+          userVerification: { const: "required" },
+          timeout: int({ minimum: 1 }),
+        })),
+      "403": err("403 CSRF_FORBIDDEN — Origin header missing or not a configured relying-party origin."),
+      "429": err("429 RATE_LIMITED — declared login-options bucket or strict auth bucket."),
+      "503": err(passkeyNotConfigured),
+    },
+  },
+
+  "POST /api/v1/auth/passkey/login/verify": {
+    summary: "Finish passkey login (public; session cookie issued)",
+    requestBody: jsonBody({
+      type: "object",
+      required: ["credential"],
+      properties: {
+        credential: passkeyCredentialField,
+        deviceLabel: str({
+          description:
+            "Optional; non-string values become \"unknown\". Bounded " +
+            "server-side before storing on the session.",
+        }),
+        rememberMe: {
+          type: "boolean",
+          description:
+            "Only literal true extends the session; every other " +
+            "value means do not remember, never an error.",
+        },
+      },
+    }, "Origin header must exactly match a configured " +
+       "relying-party origin. Declared rate limit: 30/15min per IP. " +
+       "User verification is mandatory in the assertion, so no " +
+       "separate TOTP is demanded on MFA accounts and a password " +
+       "lock does not block passkey entry. A session cookie " +
+       "presented with the request is revoked on success " +
+       "(fixation defence)."),
+    responses: {
+      "200": ok(
+        "Logged in through the existing session path. Tokens travel " +
+        "only in HttpOnly cookies (session + trusted device), never " +
+        "in this body — same shape as password login.",
+        obj(["mfaRequired", "accountId", "emailVerified", "expiresAt"], {
+          mfaRequired: { const: false },
+          accountId: str(),
+          emailVerified: { type: "boolean" },
+          expiresAt: str({ format: "date-time" }),
+        }),
+        {
+          headers: {
+            "Set-Cookie": {
+              description: "HttpOnly session cookie and trusted-device cookie.",
+              schema: { type: "string" },
+            },
+          },
+        }),
+      "401": err("401 PASSKEY_FAILED — one bare generic failure for unknown/revoked credential, closed account, bad signature, wrong origin/RP, counter regression or spent challenge; the answer never says which."),
+      "403": err("403 CSRF_FORBIDDEN — Origin header missing or not a configured relying-party origin."),
+      "429": err("429 RATE_LIMITED — declared login-verify bucket or strict auth bucket."),
+      "503": err(passkeyNotConfigured),
+    },
+  },
+
+  "GET /api/v1/auth/passkeys": {
+    summary: "List own live passkeys (authenticated)",
+    responses: {
+      "200": ok(
+        "Own live credentials, newest first. Public key, credential " +
+        "id, user handle and AAGUID never appear in the view.",
+        obj(["passkeys"], { passkeys: arr(passkeyView) })),
+      "401": err("401 UNAUTHENTICATED."),
+      "429": err("429 RATE_LIMITED — declared list buckets (120/min IP + account)."),
+      "503": err(passkeyNotConfigured),
+    },
+  },
+
+  "DELETE /api/v1/auth/passkeys/:id": {
+    summary: "Revoke one own passkey (authenticated, fresh step-up)",
+    responses: {
+      "200": ok(
+        "Revoked. Idempotent for an already-revoked own credential. " +
+        "A revoked credential can never sign in or be re-registered; " +
+        "create a new passkey instead.",
+        obj(["revoked"], { revoked: { const: true } })),
+      "401": err("401 PASSKEY_FAILED — foreign and unknown ids answer identically (no existence oracle); or MFA_REQUIRED when step-up is stale."),
+      "403": err("403 CSRF_FORBIDDEN — missing/invalid x-csrf-token or disallowed Origin."),
+      "429": err("429 RATE_LIMITED — declared revoke buckets (60/hour IP + account)."),
+      "503": err(passkeyNotConfigured),
+    },
+  },
+
+  // ---- steps 201-205 identity verification ----
+  // This handler owns POST /identity/verifications; the identity
+  // core's level/evidenceRef stub route is retired in wiring.js.
+  "POST /api/v1/identity/verifications": {
+    summary: "Submit an identity-verification case (human review)",
+    requestBody: jsonBody({ type: "object",
+      required: ["subjectType", "subjectId", "documents"],
+      properties: {
+        subjectType: enumOf(["institution", "teacher", "student",
+          "guardian", "staff"]),
+        subjectId: str({ maxLength: 128,
+          description: "Own account unless tenant/platform admin submits for another; institution subjects bind to the actor." }),
+        documents: arr({ type: "object", additionalProperties: true,
+          description: "documentType (policy-required set), fileRef (never returned), contentType jpeg/png/webp/pdf, sizeBytes 1KB-10MB, checksumSha256, uploadComplete true, fileName, headerHex magic bytes, capturedVia upload|mobile_camera." }),
+        idempotencyKey: nullableStr(),
+      } }, "Body role/tenant/status/applicantId are ignored; a session tenant context is required."),
+    responses: {
+      "201": ok("The submitted case (status submitted, policy pinned, document metadata without fileRef), screen and portsBound. Submission never approves anyone.",
+        obj(["case", "screen", "portsBound"], {
+          case: { type: "object", additionalProperties: true },
+          screen: { type: "object", additionalProperties: true },
+          portsBound: { type: "object", additionalProperties: true },
+        })),
+      "400": err("400 VALIDATION_FAILED / DOCUMENTS_INCOMPLETE / DOCUMENT_CONTENT_MISMATCH / REASON_REQUIRED."),
+      "403": err("403 TENANT_REQUIRED (no bound tenant context) or FORBIDDEN (submitting for another without admin role)."),
+      "409": err("409 DUPLICATE_ACTIVE_CASE / IDEMPOTENCY_CONFLICT / ACCOUNT_CLOSED."),
+      "413": err("413 DOCUMENT_TOO_LARGE — over 10MB."),
+      "415": err("415 DOCUMENT_TYPE_NOT_ALLOWED — only JPEG/PNG/WebP/PDF."),
+      "429": err("429 RATE_LIMITED — submissions per hour."),
+      "503": err("503 AUDIT_UNAVAILABLE / ACCOUNT_CHECK_NOT_CONFIGURED — audit is written before the mutation; failure creates nothing."),
+    },
+  },
+  "GET /api/v1/identity/verifications/queue": {
+    summary: "Reviewer: verification queue (own tenant; platform admin all)",
+    responses: {
+      "200": ok("Queue rows without any fileRef, empty queue stated honestly, KYC-blocked notice on the screen, portsBound.",
+        obj(["queue", "screen", "portsBound"], {
+          queue: { type: "object", additionalProperties: true },
+          screen: { type: "object", additionalProperties: true },
+          portsBound: { type: "object", additionalProperties: true },
+        })),
+      "403": err("403 FORBIDDEN — reviewer only (platform_admin or tenant owner/admin; identity_reviewer is not self-granted)."),
+    },
+  },
+  "GET /api/v1/identity/verifications/:id": {
+    summary: "Applicant/reviewer: one verification case",
+    responses: {
+      "200": ok("Case view; applicant sees bn+en rejection reason without reviewer id, document refs never appear.",
+        obj(["case", "screen", "portsBound"], {
+          case: { type: "object", additionalProperties: true },
+          screen: { type: "object", additionalProperties: true },
+          portsBound: { type: "object", additionalProperties: true },
+        })),
+      "404": err("404 CASE_NOT_FOUND — unknown, another tenant's, or another applicant's case (existence not leaked)."),
+    },
+  },
+  "POST /api/v1/identity/verifications/:id/claim": {
+    summary: "Reviewer: claim a case for review",
+    requestBody: jsonBody({ type: "object", properties: {
+      expectedVersion: int({ minimum: 1 }) } },
+      "Optimistic concurrency: a stale version conflicts."),
+    responses: {
+      "200": ok("Case under_review with screen and portsBound.",
+        { type: "object", additionalProperties: true }),
+      "403": err("403 FORBIDDEN — reviewer only."),
+      "404": err("404 CASE_NOT_FOUND."),
+      "409": err("409 VERSION_CONFLICT / CASE_ALREADY_DECIDED / SELF_REVIEW_FORBIDDEN / CASE_EXPIRED."),
+    },
+  },
+  "POST /api/v1/identity/verifications/:id/decisions": {
+    summary: "Reviewer: approve or reject with a recorded reason",
+    requestBody: jsonBody({ type: "object",
+      required: ["decision", "expectedVersion"],
+      properties: {
+        decision: enumOf(["approve", "reject"]),
+        reasonCode: nullableStr({ description: "Required on reject: document_unclear|document_mismatch|document_expired|wrong_document|suspected_forgery|other (other needs reasonDetail)." }),
+        reasonDetail: nullableStr(),
+        expectedVersion: int({ minimum: 1 }),
+      } }, "Decisions are append-only; a provider signal alone never approves."),
+    responses: {
+      "200": ok("Decided case with screen and portsBound.",
+        { type: "object", additionalProperties: true }),
+      "400": err("400 REASON_REQUIRED / VALIDATION_FAILED."),
+      "403": err("403 FORBIDDEN — reviewer only; own case is SELF_REVIEW_FORBIDDEN."),
+      "404": err("404 CASE_NOT_FOUND."),
+      "409": err("409 CASE_ALREADY_DECIDED / VERSION_CONFLICT / CASE_EXPIRED / ACCOUNT_CLOSED (case withdrawn, never approved)."),
+      "429": err("429 RATE_LIMITED — decisions per hour."),
+    },
+  },
+  "POST /api/v1/identity/verifications/:id/resubmit": {
+    summary: "Applicant: resubmit corrected documents after rejection",
+    requestBody: jsonBody({ type: "object",
+      required: ["documents"],
+      properties: {
+        documents: arr({ type: "object", additionalProperties: true }),
+        expectedVersion: int({ minimum: 1 }),
+      } }, "Old decision and superseded documents are preserved."),
+    responses: {
+      "200": ok("Case back to submitted, submissionCount incremented, screen and portsBound.",
+        { type: "object", additionalProperties: true }),
+      "400": err("400 DOCUMENTS_INCOMPLETE / VALIDATION_FAILED."),
+      "404": err("404 CASE_NOT_FOUND."),
+      "409": err("409 CASE_NOT_RESUBMITTABLE / CASE_LOCKED / VERSION_CONFLICT."),
+    },
+  },
+  "POST /api/v1/identity/verifications/:id/provider-check": {
+    summary: "Reviewer: ask the KYC provider (none wired: honest 503)",
+    requestBody: jsonBody({ type: "object", properties: {} },
+      "No body fields are read."),
+    responses: {
+      "200": ok("Provider signal recorded for the reviewer; status unchanged (never auto-approve).",
+        { type: "object", additionalProperties: true }),
+      "403": err("403 FORBIDDEN — reviewer only."),
+      "404": err("404 CASE_NOT_FOUND."),
+      "503": err("503 KYC_PROVIDER_NOT_CONFIGURED (default: no provider contract) / KYC_PROVIDER_UNAVAILABLE; case unchanged."),
+    },
+  },
+  "POST /api/v1/identity/verifications/:id/documents/:docId/access": {
+    summary: "Reviewer: one-time 5-minute document access grant",
+    requestBody: jsonBody({ type: "object", properties: {} },
+      "No body fields are read; no direct document link exists."),
+    responses: {
+      "201": ok("Actor-bound single-use grant (token shown once, stored hashed) and portsBound. Redeeming bytes needs a bound filePort.",
+        obj(["grant", "portsBound"], {
+          grant: { type: "object", additionalProperties: true },
+          portsBound: { type: "object", additionalProperties: true },
+        })),
+      "403": err("403 FORBIDDEN — reviewer only."),
+      "404": err("404 CASE_NOT_FOUND / DOCUMENT_NOT_FOUND."),
+      "503": err("503 FILE_ACCESS_NOT_CONFIGURED (default: no filePort bound, no grant issued) / AUDIT_UNAVAILABLE — grant is audited before issue."),
     },
   },
 
