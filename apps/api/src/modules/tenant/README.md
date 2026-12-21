@@ -51,6 +51,15 @@ Behaviour that is implemented and test-covered:
   labels resolve to that tenant, unknown/foreign/nested hosts get
   `HOST_NOT_FOUND` and no tenant data.
 - Export contains only the caller's own tenant and its members.
+- Platform tenant list (Wave 30): `GET /api/v1/tenants/platform-list`
+  behind `platform.tenant.read` (anon 401, signed-in without the
+  grant 403, permission re-checked in the service). Newest first,
+  `?status=&kind=&limit=` (1–200, default 50) `&offset=`, honest
+  `total`; closed tenants included. Rows carry only
+  id/slug/name/kind/status/memberCount/maxMembers/createdAt/updatedAt
+  — no creator or member identity. Distinct from
+  `GET /api/v1/tenants`, which stays own-memberships only. Reads stay
+  up while the kill switch is off, like every tenant read.
 - SEC-11: review activation (`platform.tenant.review`) and
   suspension/reactivation (`platform.tenant.suspend`) are platform
   decisions — a tenant owner/admin cannot activate or un-suspend

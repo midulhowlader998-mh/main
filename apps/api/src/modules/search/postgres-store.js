@@ -23,15 +23,36 @@ import { tokenize, detectLanguage } from "./normalize.js";
  * been exercised by the tests (recording fake pool).
  *
  * Isolation: search_documents/search_postings are FORCE RLS (0002).
- * A tenant document's writes run through db.withTenant(tenantId);
- * tenantless (public/private/shared) writes and the whole-index
- * hydrate run on the plain connection, which must therefore be the
- * BYPASSRLS service role -- under the app role hydrate would see
- * only published-public + own-tenant documents and must not be used
- * to build the index. canView() in the service remains the privacy
- * gate for results/counts/facets/suggestions; this layer never
- * returns documents to a viewer. tenant/owner/shared ids are UUID
- * columns, so they must be UUIDs in production.
+ * Wave 29 split (the adapter surface createTenantModuleAdapter
+ * routes on): only a PUBLISHED tenant-visibility document write
+ * runs through db.withTenant(tenantId) -- that is the one shape
+ * the SELECT policy makes visible to its own tenant, so the
+ * ON CONFLICT upsert and the postings EXISTS check can see the
+ * row they write. Every other document shape runs on the plain
+ * connection (service role when roles are on), exactly as the
+ * 0002 header requires: tenantless documents, public/private/
+ * shared documents (even with a tenantId -- RLS has no
+ * app.account_id, so owner/shared privacy is service-enforced
+ * after canView()), and draft/archived documents. A transition
+ * INTO published-tenant from a shape the SELECT policy hid
+ * (draft/private/shared/public, or another tenant) is likewise
+ * plain-connection work: under main_app the existing row is
+ * invisible and the ON CONFLICT upsert would fail closed on a
+ * legitimate publish. The write-through passes the before
+ * record so the store can tell a steady-state tenant edit
+ * (app path) from that boundary crossing (service path);
+ * direct callers changing a document's shape/tenant must pass
+ * { before } the same way, or the write fails closed under
+ * main_app instead of silently downgrading. Owner purge
+ * (deleteOwnerDocuments, cross-tenant by definition), kill
+ * switch (search_settings has no write policy) and the
+ * whole-index hydrate also stay plain: under the app role
+ * hydrate would see only published-public + own-tenant
+ * documents and must not be used to build the index. canView()
+ * in the service remains the privacy gate for results/counts/
+ * facets/suggestions; this layer never returns documents to a
+ * viewer. tenant/owner/shared ids are UUID columns, so they
+ * must be UUIDs in production.
  *
  * Postings store normalized/stemmed terms from normalize.js only,
  * never raw user text (0001). reputation is NUMERIC(4,3): values
@@ -113,11 +134,28 @@ export class PostgresSearchStore {
     catch (err) { throw mapDbError(err) ?? err; }
   }
 
-  /** Tenant document: RLS context. Tenantless: service connection. */
-  async #scoped(tenantId, fn) {
-    if (tenantId !== null && tenantId !== undefined &&
-        typeof this.db.withTenant === "function") {
-      return this.db.withTenant(tenantId, fn);
+  /**
+   * The one app-path shape: published + tenant visibility + a
+   * tenant id (see header). Everything else is service work.
+   */
+  static #appPathShape(doc) {
+    return Boolean(doc?.tenantId) &&
+      doc.visibility === "tenant" &&
+      (doc.status ?? "published") === "published";
+  }
+
+  /**
+   * Route one document write: app path only for a steady-state
+   * published-tenant document (new, or before already had that
+   * shape under the same tenant); plain transaction otherwise.
+   */
+  async #scoped(doc, before, fn) {
+    const steady = PostgresSearchStore.#appPathShape(doc) &&
+      (before === null || before === undefined ||
+        (PostgresSearchStore.#appPathShape(before) &&
+          before.tenantId === doc.tenantId));
+    if (steady && typeof this.db.withTenant === "function") {
+      return this.db.withTenant(doc.tenantId, fn);
     }
     return this.db.transaction(fn);
   }
@@ -128,8 +166,8 @@ export class PostgresSearchStore {
    * Accepts the service document shape; defaults mirror
    * validateDocument (visibility private, status published).
    */
-  async upsertDocument(doc, { at } = {}) {
-    return this.#guard(() => this.#scoped(doc.tenantId ?? null, async (tx) => {
+  async upsertDocument(doc, { at, before = null } = {}) {
+    return this.#guard(() => this.#scoped(doc, before, async (tx) => {
       const fields = fieldTokens(doc);
       const now = at ?? new Date().toISOString();
       const params = [
@@ -174,9 +212,17 @@ export class PostgresSearchStore {
     }));
   }
 
-  /** Privacy deletion; postings cascade. Works while killed, like the service. */
-  async deleteDocument(id, { tenantId = null } = {}) {
-    return this.#guard(() => this.#scoped(tenantId, async (tx) => {
+  /**
+   * Privacy deletion; postings cascade. Works while killed, like
+   * the service. Pass the deleted record's visibility/status
+   * (the write-through does) so only a published-tenant document
+   * deletes on the app path; a bare { tenantId } keeps the old
+   * tenant-scoped shape for direct callers.
+   */
+  async deleteDocument(id, { tenantId = null, visibility, status } = {}) {
+    const doc = { tenantId, visibility: visibility ?? "tenant",
+      status: status ?? "published" };
+    return this.#guard(() => this.#scoped(doc, doc, async (tx) => {
       const { rows } = await tx.query(
         "DELETE FROM search_documents WHERE id = $1 RETURNING id", [id]);
       return rows.length > 0;

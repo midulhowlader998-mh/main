@@ -117,3 +117,43 @@ test("hydrate: tenant doc invisible to other tenant, visible to owner; kill swit
   assert.equal(own.total, 1);
   assert.equal(own.results[0].priceMinor, 10000);
 });
+
+test("Wave 29 split: only published-tenant steady state carries tenant context", async () => {
+  const oneDoc = [{ match: "INSERT INTO search_documents" },
+    { match: "DELETE FROM search_postings" },
+    { match: "INSERT INTO search_postings" }];
+  const { store, calls } = fakeStore([
+    ...oneDoc, ...oneDoc, ...oneDoc, ...oneDoc, ...oneDoc,
+    { match: "DELETE FROM search_documents WHERE id", rows: [{ id: "d" }] },
+    { match: "DELETE FROM search_documents WHERE id", rows: [{ id: "d" }] },
+  ]);
+  const base = { ...doc, title: "Alpha", body: "", tags: [] };
+  const contexts = () => calls
+    .filter((c) => c.sql.includes("set_config('app.tenant_id'"))
+    .map((c) => c.params[0]);
+  // Tenantless public, private-with-tenant, draft tenant: plain.
+  await store.upsertDocument({ ...base, id: "d-public",
+    tenantId: null, visibility: "public" }, { at: AT });
+  await store.upsertDocument({ ...base, id: "d-private",
+    visibility: "private" }, { at: AT });
+  await store.upsertDocument({ ...base, id: "d-draft",
+    status: "draft" }, { at: AT });
+  assert.deepEqual(contexts(), [],
+    "tenantless/private/draft documents stayed plain (service)");
+  // Boundary crossing draft -> published-tenant: plain, because
+  // the existing row is SELECT-invisible under main_app.
+  await store.upsertDocument({ ...base, id: "d-draft" },
+    { at: AT, before: { ...base, id: "d-draft", status: "draft" } });
+  assert.deepEqual(contexts(), [],
+    "publish transition stayed plain (service)");
+  // Steady-state published-tenant edit: tenant context.
+  await store.upsertDocument({ ...base, id: "d-draft", title: "Beta" },
+    { at: AT, before: { ...base, id: "d-draft" } });
+  assert.deepEqual(contexts(), [TENANT]);
+  // Delete: published-tenant scoped, private plain.
+  await store.deleteDocument("d-draft", { tenantId: TENANT,
+    visibility: "tenant", status: "published" });
+  await store.deleteDocument("d-private", { tenantId: TENANT,
+    visibility: "private", status: "published" });
+  assert.deepEqual(contexts(), [TENANT, TENANT]);
+});
