@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { ReputationLedger, verifyChain } from "./ledger.js";
-import { EVENT_TYPES, validateEventInput } from "./events.js";
+import { EVENT_TYPES, validateEventInput, cleanReason, weightOf } from "./events.js";
+import { buildExplanation, assertExplanationViewer, DISPUTE_WINDOW_MS }
+  from "./explanation.js";
 import { computeScore } from "./score.js";
 import { checkAntiGaming } from "./anti-gaming.js";
 import { BADGES, qualifyingBadges } from "./badges.js";
@@ -10,7 +12,20 @@ import { defaultPrivacy, validatePrivacy, canView, signCredential,
 import { fail } from "./errors.js";
 
 const SYSTEM_ROLES = new Set(["system", "ops", "moderator"]);
-const DISPUTE_WINDOW_MS = 90 * 86_400_000;
+const OPS_ROLES = new Set(["system", "ops"]);
+// Bookkeeping entries are born only inside moderation/dispute flows;
+// accepting them through recordEvent would let a caller forge a
+// clearance, rejection or dispute note.
+const INTERNAL_ONLY = new Set(["event_cleared", "event_rejected",
+  "dispute_opened", "dispute_resolved"]);
+// actorRole is enforced whenever the caller supplies it (the
+// reputation-owned routes always do). Legacy host wiring that does
+// not pass a role yet keeps its HTTP permission gate as the
+// boundary; see design doc coordinator follow-ups.
+function assertRole(actorRole, allowed, what) {
+  if (actorRole !== undefined && !allowed.has(actorRole))
+    fail("FORBIDDEN", `${what} requires a ${[...allowed].join("/")} role`);
+}
 
 /**
  * Orchestrates ledger + anti-gaming + disputes + badges + privacy.
@@ -33,7 +48,9 @@ export class ReputationService {
 
   // Kill-switch: stops all writes and credential issuance; reads keep working
   // so surfaces degrade to read-only trust instead of breaking.
-  setEnabled(enabled, { by, reason } = {}) {
+  setEnabled(enabled, { by, reason, actorRole } = {}) {
+    assertRole(actorRole, OPS_ROLES, "the kill-switch");
+    if (!by) fail("INVALID_STATE", "kill-switch changes require an actor");
     if (!enabled && !reason) fail("INVALID_STATE", "disabling requires a reason");
     this.#enabled = Boolean(enabled);
     this.#killReason = enabled ? null : { by, reason, at: new Date(this.now()).toISOString() };
@@ -45,14 +62,36 @@ export class ReputationService {
     if (!this.#enabled) fail("MODULE_DISABLED", "reputation module is disabled (kill-switch)");
   }
 
-  recordEvent(input, { actorRole = "member" } = {}) {
+  recordEvent(input, { actorRole = "member", historicalImport = false } = {}) {
     this.#assertEnabled();
     const event = validateEventInput(input, { now: this.now() });
     const def = EVENT_TYPES[event.type];
+    if (INTERNAL_ONLY.has(event.type))
+      fail("FORBIDDEN",
+        `${event.type} is recorded only by the moderation/dispute flow`);
     if (def.system && !SYSTEM_ROLES.has(actorRole))
       fail("FORBIDDEN", `${event.type} can only be recorded by system/ops/moderator`);
-    if (def.targets && !this.ledger.get(event.targetEventId))
-      fail("NOT_FOUND", "targetEventId does not exist in the ledger");
+    // Server time is authoritative: a backdated event is born outside
+    // the 90-day dispute window and evades velocity/ring windows.
+    // Historical import is a system-only, explicit act.
+    if (input?.createdAt !== undefined &&
+        Date.parse(event.createdAt) < this.now() - 5 * 60_000) {
+      if (!historicalImport)
+        fail("INVALID_EVENT",
+          "createdAt is server-assigned; backdating is not accepted");
+      if (!OPS_ROLES.has(actorRole))
+        fail("FORBIDDEN", "historical import requires a system/ops role");
+    }
+    if (def.targets) {
+      const target = this.ledger.get(event.targetEventId);
+      if (!target) fail("NOT_FOUND", "targetEventId does not exist in the ledger");
+      if (target.subjectId !== event.subjectId)
+        fail("INVALID_EVENT", "targetEventId belongs to a different subject");
+      if (event.type === "sanction_lifted" && target.type !== "sanction")
+        fail("INVALID_EVENT", "sanction_lifted must target a sanction");
+      if (event.type === "event_reversed" && weightOf(target) === 0)
+        fail("INVALID_EVENT", "event_reversed must target a scored event");
+    }
     // Idempotent retry short-circuits before anti-gaming (which would
     // otherwise see its own first append as a duplicate). The ledger still
     // rejects same-key/different-payload.
@@ -69,14 +108,24 @@ export class ReputationService {
   }
 
   // Moderator verdict on a flagged entry, recorded as a new ledger entry.
-  moderateEvent(eventId, { by, decision, reason } = {}) {
+  moderateEvent(eventId, { by, decision, reason, actorRole } = {}) {
     this.#assertEnabled();
+    assertRole(actorRole, SYSTEM_ROLES, "moderation");
     const target = this.ledger.get(eventId);
     if (!target) fail("NOT_FOUND", "event not found");
     if (by === target.actorId || by === target.subjectId)
       fail("SELF_ADJUDICATION", "a party to the event cannot moderate it");
     if (!["clear", "reject"].includes(decision)) fail("INVALID_STATE", "decision must be clear|reject");
-    if (decision === "reject" && !reason) fail("INVALID_STATE", "rejecting requires a reason");
+    // Moderation is the review of a flagged entry, once. Rejecting an
+    // accepted event goes through dispute/event_reversed, with the
+    // safeguards those paths carry.
+    if (target.disposition !== "flagged")
+      fail("INVALID_STATE", "only a flagged event can be moderated");
+    if (this.ledger.all().some((e) => e.targetEventId === eventId &&
+        ["event_cleared", "event_rejected", "event_reversed"].includes(e.type)))
+      fail("INVALID_STATE", "this event was already moderated");
+    if (decision === "reject")
+      reason = cleanReason(reason, { field: "rejecting" });
     const { entry } = this.ledger.append({ subjectId: target.subjectId, actorId: by,
       type: decision === "clear" ? "event_cleared" : "event_rejected",
       context: target.context, targetEventId: eventId,
@@ -98,6 +147,21 @@ export class ReputationService {
     return { subjectId, ...computeScore(this.ledger.forSubject(subjectId),
       { now: this.now(), halfLifeDays: this.halfLifeDays, context,
         excludedIds: this.#suspendedIds(subjectId) }) };
+  }
+
+  /**
+   * The subject's own ledger, explained (see explanation.js).
+   * Only the subject or ops/moderator/system may read it; another
+   * member probing someone else's reasons gets FORBIDDEN.
+   */
+  getExplanation(subjectId, { viewerId, viewerRole, context } = {}) {
+    const privilegedViewer = assertExplanationViewer(subjectId,
+      { viewerId, viewerRole });
+    return buildExplanation({ subjectId,
+      entries: this.ledger.forSubject(subjectId),
+      disputes: this.listDisputes(subjectId),
+      now: this.now(), halfLifeDays: this.halfLifeDays, context,
+      privilegedViewer });
   }
 
   refreshBadges(subjectId) {
@@ -126,12 +190,22 @@ export class ReputationService {
     if (!target) fail("NOT_FOUND", "event not found");
     if (openedBy !== target.subjectId)
       fail("FORBIDDEN", "only the subject of an event can dispute it");
-    if (!reason) fail("INVALID_STATE", "a dispute requires a reason");
+    if (weightOf(target) === 0)
+      fail("INVALID_STATE", "a record-only entry cannot be disputed");
+    if (target.disposition === "flagged" &&
+        !this.ledger.all().some((e) => e.type === "event_cleared" &&
+          e.targetEventId === eventId))
+      fail("INVALID_STATE",
+        "a flagged event is awaiting moderation and does not count yet");
+    // One dispute per event, ever. Opening suspends the event, so
+    // open -> withdraw -> reopen (or reopening after a final
+    // decision) would let a subject hide a harmful event forever.
+    if ([...this.#disputes.values()].some((d) => d.eventId === eventId))
+      fail("DUPLICATE_DISPUTE",
+        "a dispute already exists for this event; it cannot be disputed again");
     if (this.now() - Date.parse(target.createdAt) > DISPUTE_WINDOW_MS)
       fail("DISPUTE_WINDOW_CLOSED", "events can be disputed within 90 days");
-    if ([...this.#disputes.values()].some((d) => d.eventId === eventId &&
-        !["withdrawn", "final_upheld", "final_rejected"].includes(d.state)))
-      fail("DUPLICATE_DISPUTE", "an active dispute already exists for this event");
+    reason = cleanReason(reason, { field: "a dispute" });
     const dispute = { id: randomUUID(), eventId, subjectId: target.subjectId,
       actorId: target.actorId, openedBy, reason, state: "open", appealedOnce: false,
       history: [Object.freeze({ state: "open", by: openedBy, reason,
@@ -144,6 +218,9 @@ export class ReputationService {
 
   transitionDispute(disputeId, to, opts = {}) {
     this.#assertEnabled();
+    if (["under_review", "upheld", "rejected", "final_upheld",
+        "final_rejected"].includes(to))
+      assertRole(opts.actorRole, SYSTEM_ROLES, "dispute decisions");
     const dispute = this.#disputes.get(disputeId);
     if (!dispute) fail("NOT_FOUND", "dispute not found");
     transitionDispute(dispute, to, { ...opts, now: this.now() });

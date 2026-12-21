@@ -147,7 +147,7 @@ test("dispute: suspends event, upheld excludes it, no self-adjudication", () => 
 test("dispute: rejected restores event; loser appeals once; final decision sticks", () => {
   const s = svc();
   const { entry } = s.recordEvent(review("a1", "s1", 1));
-  const d = s.openDispute(entry.id, { openedBy: "s1", reason: "unfair" });
+  const d = s.openDispute(entry.id, { openedBy: "s1", reason: "this review is unfair" });
   s.transitionDispute(d.id, "under_review", { by: "mod1" });
   s.transitionDispute(d.id, "rejected", { by: "mod1", reason: "order verified" });
   assert.equal(s.getScore("s1").events, 1); // restored
@@ -163,12 +163,16 @@ test("dispute: withdraw by opener only; old events cannot be disputed", () => {
   let now = Date.now();
   const s = svc({ now: () => now });
   const { entry } = s.recordEvent(review("a1", "s1", 2));
-  const d = s.openDispute(entry.id, { openedBy: "s1", reason: "x" });
+  const d = s.openDispute(entry.id, { openedBy: "s1", reason: "this review is wrong" });
   assert.throws(() => s.transitionDispute(d.id, "withdrawn", { by: "mod1" }), /opener/);
   s.transitionDispute(d.id, "withdrawn", { by: "s1" });
   assert.equal(s.getScore("s1").events, 1);
+  // Withdrawing is final: the suspend/restore cycle cannot repeat.
+  assert.throws(() => s.openDispute(entry.id,
+    { openedBy: "s1", reason: "trying again here" }), /already exists/);
+  const late = s.recordEvent(review("a2", "s1", 2)).entry;
   now += 91 * DAY;
-  assert.throws(() => s.openDispute(entry.id, { openedBy: "s1", reason: "late" }), /90 days/);
+  assert.throws(() => s.openDispute(late.id, { openedBy: "s1", reason: "too late now" }), /90 days/);
 });
 
 test("badges: derived, awarded once, non-permanent revoked when criteria break", () => {

@@ -26,6 +26,40 @@ export const decayFactor = (ageMs, halfLifeDays = DEFAULT_HALF_LIFE_DAYS) =>
   Math.pow(0.5, Math.max(0, ageMs) / (halfLifeDays * DAY));
 
 /**
+ * Per-entry contribution breakdown: the single calculation both the
+ * score and the subject-facing explanation read from, so the rows a
+ * subject sees always sum to the raw score they are shown. Entries
+ * that do not count (flagged, excluded, duplicate verification) are
+ * absent here; explanation.js labels why.
+ */
+export function contributionBreakdown(entries, { now = Date.now(),
+  halfLifeDays = DEFAULT_HALF_LIFE_DAYS, context, excludedIds } = {}) {
+  const effective = resolveEffective(entries, { excludedIds })
+    .filter((e) => !context || e.context === context)
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  const perActor = new Map();
+  const rows = [];
+  let verificationCounted = false;
+  for (const e of effective) {
+    if (e.type === "verification_completed") {
+      if (verificationCounted) {
+        rows.push({ entry: e, weight: weightOf(e), decay: 0, repeatIndex: 0,
+          contribution: 0, counted: false, skipReason: "duplicate_verification" });
+        continue;
+      }
+      verificationCounted = true;
+    }
+    const n = (perActor.get(e.actorId) ?? 0) + 1;
+    perActor.set(e.actorId, n);
+    const decay = decayFactor(now - Date.parse(e.createdAt), halfLifeDays);
+    const contribution = weightOf(e) * decay / Math.sqrt(n);
+    rows.push({ entry: e, weight: weightOf(e), decay, repeatIndex: n,
+      contribution, counted: true });
+  }
+  return { effective, rows, distinctActors: perActor.size };
+}
+
+/**
  * Score 0-1000, neutral 500. Contributions decay with a half-life (old glory
  * and old sins both fade), repeat contributions from the same actor diminish
  * as 1/sqrt(n) (one fan or one enemy cannot dominate), and verification
@@ -34,33 +68,26 @@ export const decayFactor = (ageMs, halfLifeDays = DEFAULT_HALF_LIFE_DAYS) =>
  */
 export function computeScore(entries, { now = Date.now(), halfLifeDays = DEFAULT_HALF_LIFE_DAYS,
   context, excludedIds } = {}) {
-  const effective = resolveEffective(entries, { excludedIds })
-    .filter((e) => !context || e.context === context)
-    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
-  const perActor = new Map();
-  let raw = 0, positive = 0, negative = 0, verificationCounted = false;
+  const { effective, rows, distinctActors } = contributionBreakdown(entries,
+    { now, halfLifeDays, context, excludedIds });
+  let raw = 0, positive = 0, negative = 0;
   const byContext = Object.fromEntries(CONTEXTS.map((c) => [c, { events: 0, raw: 0 }]));
   const counts = {};
-  for (const e of effective) {
-    if (e.type === "verification_completed") {
-      if (verificationCounted) continue;
-      verificationCounted = true;
-    }
-    const n = (perActor.get(e.actorId) ?? 0) + 1;
-    perActor.set(e.actorId, n);
-    const contribution = weightOf(e) * decayFactor(now - Date.parse(e.createdAt), halfLifeDays)
-      / Math.sqrt(n);
-    raw += contribution;
-    if (contribution > 0) positive += contribution; else negative += -contribution;
-    byContext[e.context].events++; byContext[e.context].raw += contribution;
+  for (const row of rows) {
+    if (!row.counted) continue;
+    const e = row.entry;
+    raw += row.contribution;
+    if (row.contribution > 0) positive += row.contribution;
+    else negative += -row.contribution;
+    byContext[e.context].events++; byContext[e.context].raw += row.contribution;
     counts[e.type] = (counts[e.type] ?? 0) + 1;
   }
-  let score = Math.round(500 + 500 * Math.tanh(raw / 50));
+  const uncappedScore = Math.round(500 + 500 * Math.tanh(raw / 50));
+  let score = uncappedScore;
   // An active (not lifted, not decayed away) sanction caps trust hard.
   const sanctionActive = effective.some((e) => e.type === "sanction" &&
     now - Date.parse(e.createdAt) < halfLifeDays * DAY);
   if (sanctionActive) score = Math.min(score, 299);
-  const distinctActors = perActor.size;
   const confidence = Math.round((1 - Math.exp(-distinctActors / 10)) * 100) / 100;
   const tier = effective.length < 3 ? "new"
     : sanctionActive || score < 400 ? "at_risk"
@@ -68,7 +95,7 @@ export function computeScore(entries, { now = Date.now(), halfLifeDays = DEFAULT
     : score >= 700 ? "trusted"
     : score >= 550 ? "established" : "emerging";
   for (const c of CONTEXTS) byContext[c].raw = Math.round(byContext[c].raw * 100) / 100;
-  return { score, tier, confidence, raw: Math.round(raw * 100) / 100,
+  return { score, uncappedScore, tier, confidence, raw: Math.round(raw * 100) / 100,
     positive: Math.round(positive * 100) / 100, negative: Math.round(negative * 100) / 100,
     events: effective.length, distinctActors, counts, byContext, sanctionActive,
     halfLifeDays, computedAt: new Date(now).toISOString() };
