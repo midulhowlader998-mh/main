@@ -7,3 +7,6 @@ export * from "./results.js";
 export * from "./service.js";
 export * from "./routes.js";
 export * from "./postgres-store.js";
+export * as institutionExam from "./institution-exam/index.js";
+export * as institutionResult from "./institution-result/index.js";
+export * as questionBank from "./question-bank/index.js";
