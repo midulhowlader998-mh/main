@@ -6478,6 +6478,126 @@
         }
       }
     },
+    "/api/v1/creators/{slug}/portfolio": {
+      "get": {
+        "operationId": "portfolio_get_api_v1_creators_by_slug_portfolio",
+        "summary": "GET /api/v1/creators/:slug/portfolio",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "portfolio"
+        ],
+        "x-module": "portfolio",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/creators/{slug}/reputation": {
+      "get": {
+        "operationId": "reputation_get_api_v1_creators_by_slug_reputation",
+        "summary": "GET /api/v1/creators/:slug/reputation",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "reputation"
+        ],
+        "x-module": "reputation",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/creators/{slug}/reputation/screen": {
+      "get": {
+        "operationId": "reputation_get_api_v1_creators_by_slug_reputation_screen",
+        "summary": "GET /api/v1/creators/:slug/reputation/screen",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "reputation"
+        ],
+        "x-module": "reputation",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
     "/api/v1/creators/{slug}/screen": {
       "get": {
         "operationId": "creator_get_api_v1_creators_by_slug_screen",
@@ -9752,106 +9872,3 @@
                                   "reason",
                                   "at"
                                 ],
-                                "properties": {
-                                  "reviewerId": {
-                                    "type": "string"
-                                  },
-                                  "decision": {
-                                    "type": "string",
-                                    "enum": [
-                                      "approved",
-                                      "rejected"
-                                    ]
-                                  },
-                                  "reason": {
-                                    "description": "As sent (null when absent on an approval)."
-                                  },
-                                  "at": {
-                                    "type": "string",
-                                    "format": "date-time"
-                                  }
-                                },
-                                "additionalProperties": false
-                              }
-                            },
-                            "additionalProperties": false
-                          }
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "description": "403 FORBIDDEN — a moderator who is not the owner.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "404 NOT_FOUND — unknown slug/version, or caller is neither owner nor moderator.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "422": {
-            "description": "422 INVALID_TRANSITION — only approved versions publish.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "503": {
-            "description": "503 MODULE_DISABLED — publishing/module kill switch is off.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/developer/listings/{slug}/versions/{version}/review": {
-      "post": {
-        "operationId": "developer_post_api_v1_developer_listings_by_slug_versions_by_version_review",
-        "summary": "Review a submitted listing version (moderator)",

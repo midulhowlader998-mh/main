@@ -123,7 +123,7 @@
     },
     {
       "name": "freelance",
-      "description": "81 operation(s) registered by the \"freelance\" module."
+      "description": "121 operation(s) registered by the \"freelance\" module."
     },
     {
       "name": "identity",
@@ -167,7 +167,7 @@
     },
     {
       "name": "portfolio",
-      "description": "41 operation(s) registered by the \"portfolio\" module."
+      "description": "80 operation(s) registered by the \"portfolio\" module."
     },
     {
       "name": "rbac",
@@ -175,7 +175,7 @@
     },
     {
       "name": "reputation",
-      "description": "19 operation(s) registered by the \"reputation\" module."
+      "description": "36 operation(s) registered by the \"reputation\" module."
     },
     {
       "name": "safety",

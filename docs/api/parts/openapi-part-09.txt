@@ -1,3 +1,106 @@
+                                "properties": {
+                                  "reviewerId": {
+                                    "type": "string"
+                                  },
+                                  "decision": {
+                                    "type": "string",
+                                    "enum": [
+                                      "approved",
+                                      "rejected"
+                                    ]
+                                  },
+                                  "reason": {
+                                    "description": "As sent (null when absent on an approval)."
+                                  },
+                                  "at": {
+                                    "type": "string",
+                                    "format": "date-time"
+                                  }
+                                },
+                                "additionalProperties": false
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "403 FORBIDDEN — a moderator who is not the owner.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404 NOT_FOUND — unknown slug/version, or caller is neither owner nor moderator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "422 INVALID_TRANSITION — only approved versions publish.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "description": "503 MODULE_DISABLED — publishing/module kill switch is off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/developer/listings/{slug}/versions/{version}/review": {
+      "post": {
+        "operationId": "developer_post_api_v1_developer_listings_by_slug_versions_by_version_review",
+        "summary": "Review a submitted listing version (moderator)",
         "description": "Verified session plus the RBAC grant `platform.content.moderate` (deny-by-default; tenant.* codes also need a session-bound tenant).",
         "tags": [
           "developer"
@@ -1014,6 +1117,1026 @@
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/v1/disputes": {
+      "get": {
+        "operationId": "freelance_get_api_v1_disputes",
+        "summary": "GET /api/v1/disputes",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "freelance"
+        ],
+        "x-module": "freelance",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      },
+      "post": {
+        "operationId": "freelance_post_api_v1_disputes",
+        "summary": "POST /api/v1/disputes",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "freelance"
+        ],
+        "x-module": "freelance",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/disputes/{id}": {
+      "get": {
+        "operationId": "freelance_get_api_v1_disputes_by_id",
+        "summary": "GET /api/v1/disputes/:id",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "freelance"
+        ],
+        "x-module": "freelance",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/disputes/{id}/acknowledge": {
+      "post": {
+        "operationId": "freelance_post_api_v1_disputes_by_id_acknowledge",
+        "summary": "POST /api/v1/disputes/:id/acknowledge",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "freelance"
+        ],
+        "x-module": "freelance",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/disputes/{id}/appeal": {
+      "post": {
+        "operationId": "freelance_post_api_v1_disputes_by_id_appeal",
+        "summary": "POST /api/v1/disputes/:id/appeal",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "freelance"
+        ],
+        "x-module": "freelance",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/disputes/{id}/assign-appeal-decider": {
+      "post": {
+        "operationId": "freelance_post_api_v1_disputes_by_id_assign_appeal_decider",
+        "summary": "POST /api/v1/disputes/:id/assign-appeal-decider",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "freelance"
+        ],
+        "x-module": "freelance",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/disputes/{id}/assign-decider": {
+      "post": {
+        "operationId": "freelance_post_api_v1_disputes_by_id_assign_decider",
+        "summary": "POST /api/v1/disputes/:id/assign-decider",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "freelance"
+        ],
+        "x-module": "freelance",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/disputes/{id}/close-appeal-window": {
+      "post": {
+        "operationId": "freelance_post_api_v1_disputes_by_id_close_appeal_window",
+        "summary": "POST /api/v1/disputes/:id/close-appeal-window",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "freelance"
+        ],
+        "x-module": "freelance",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/disputes/{id}/decide": {
+      "post": {
+        "operationId": "freelance_post_api_v1_disputes_by_id_decide",
+        "summary": "POST /api/v1/disputes/:id/decide",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "freelance"
+        ],
+        "x-module": "freelance",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/disputes/{id}/decide-appeal": {
+      "post": {
+        "operationId": "freelance_post_api_v1_disputes_by_id_decide_appeal",
+        "summary": "POST /api/v1/disputes/:id/decide-appeal",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "freelance"
+        ],
+        "x-module": "freelance",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/disputes/{id}/decision-screen": {
+      "get": {
+        "operationId": "freelance_get_api_v1_disputes_by_id_decision_screen",
+        "summary": "GET /api/v1/disputes/:id/decision-screen",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "freelance"
+        ],
+        "x-module": "freelance",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/disputes/{id}/evidence": {
+      "post": {
+        "operationId": "freelance_post_api_v1_disputes_by_id_evidence",
+        "summary": "POST /api/v1/disputes/:id/evidence",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "freelance"
+        ],
+        "x-module": "freelance",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/disputes/{id}/execute": {
+      "post": {
+        "operationId": "freelance_post_api_v1_disputes_by_id_execute",
+        "summary": "POST /api/v1/disputes/:id/execute",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "freelance"
+        ],
+        "x-module": "freelance",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/disputes/{id}/reopen-evidence": {
+      "post": {
+        "operationId": "freelance_post_api_v1_disputes_by_id_reopen_evidence",
+        "summary": "POST /api/v1/disputes/:id/reopen-evidence",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "freelance"
+        ],
+        "x-module": "freelance",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/disputes/{id}/respond": {
+      "post": {
+        "operationId": "freelance_post_api_v1_disputes_by_id_respond",
+        "summary": "POST /api/v1/disputes/:id/respond",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "freelance"
+        ],
+        "x-module": "freelance",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/disputes/{id}/review": {
+      "post": {
+        "operationId": "freelance_post_api_v1_disputes_by_id_review",
+        "summary": "POST /api/v1/disputes/:id/review",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "freelance"
+        ],
+        "x-module": "freelance",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/disputes/{id}/review-screen": {
+      "get": {
+        "operationId": "freelance_get_api_v1_disputes_by_id_review_screen",
+        "summary": "GET /api/v1/disputes/:id/review-screen",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "freelance"
+        ],
+        "x-module": "freelance",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/disputes/{id}/settlement": {
+      "post": {
+        "operationId": "freelance_post_api_v1_disputes_by_id_settlement",
+        "summary": "POST /api/v1/disputes/:id/settlement",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "freelance"
+        ],
+        "x-module": "freelance",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/disputes/{id}/settlement/respond": {
+      "post": {
+        "operationId": "freelance_post_api_v1_disputes_by_id_settlement_respond",
+        "summary": "POST /api/v1/disputes/:id/settlement/respond",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "freelance"
+        ],
+        "x-module": "freelance",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
+          }
+        }
+      }
+    },
+    "/api/v1/disputes/{id}/withdraw": {
+      "post": {
+        "operationId": "freelance_post_api_v1_disputes_by_id_withdraw",
+        "summary": "POST /api/v1/disputes/:id/withdraw",
+        "description": "Verified session plus the RBAC grant `tenant.resource.read` (deny-by-default; tenant.* codes also need a session-bound tenant).",
+        "tags": [
+          "freelance"
+        ],
+        "x-module": "freelance",
+        "x-permission": "tenant.resource.read",
+        "x-schema-status": "envelope-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObjectBody"
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "2XX": {
+            "$ref": "#/components/responses/Success"
           }
         }
       }
@@ -8837,978 +9960,3 @@
                                 "maximum": 5
                               },
                               "text": {
-                                "type": "string",
-                                "maxLength": 2000
-                              },
-                              "sellerReply": {
-                                "type": "string",
-                                "maxLength": 2000
-                              },
-                              "visible": {
-                                "type": "boolean"
-                              },
-                              "createdAt": {
-                                "type": "integer",
-                                "minimum": 0,
-                                "description": "Epoch milliseconds."
-                              },
-                              "updatedAt": {
-                                "type": "integer",
-                                "minimum": 0,
-                                "description": "Epoch milliseconds."
-                              }
-                            },
-                            "additionalProperties": false
-                          }
-                        },
-                        "total": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "page": {
-                          "type": "integer",
-                          "minimum": 1
-                        },
-                        "pageSize": {
-                          "type": "integer",
-                          "minimum": 1,
-                          "maximum": 100
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      }
-    },
-    "/api/v1/earning/listings/{id}/submit": {
-      "post": {
-        "operationId": "earning_post_api_v1_earning_listings_by_id_submit",
-        "summary": "Submit a draft/rejected listing for platform review",
-        "description": "Any verified session.",
-        "tags": [
-          "earning"
-        ],
-        "x-module": "earning",
-        "x-permission": "authenticated",
-        "x-schema-status": "documented",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "description": "No body fields are read; an empty JSON object (or empty body) is the whole request and unknown fields are ignored.",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {}
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "In review; reviewNote cleared.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "id",
-                        "slug",
-                        "title",
-                        "description",
-                        "category",
-                        "priceMinor",
-                        "currency",
-                        "affiliateBps",
-                        "status",
-                        "ratingCount",
-                        "ratingAverage",
-                        "createdAt",
-                        "updatedAt",
-                        "publishedAt",
-                        "sellerId",
-                        "reviewNote"
-                      ],
-                      "properties": {
-                        "id": {
-                          "type": "string"
-                        },
-                        "slug": {
-                          "type": "string",
-                          "description": "Derived from the title at creation; immutable."
-                        },
-                        "title": {
-                          "type": "string",
-                          "maxLength": 160
-                        },
-                        "description": {
-                          "type": "string",
-                          "maxLength": 10000
-                        },
-                        "category": {
-                          "type": "string",
-                          "enum": [
-                            "course",
-                            "ebook",
-                            "software",
-                            "template",
-                            "theme",
-                            "plugin",
-                            "audio",
-                            "video",
-                            "design_asset",
-                            "consulting",
-                            "other_digital"
-                          ],
-                          "description": "Digital only — there is no physical-goods category."
-                        },
-                        "priceMinor": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "description": "Integer minor units; 0 means free."
-                        },
-                        "currency": {
-                          "type": "string",
-                          "pattern": "^[A-Z]{3}$",
-                          "description": "Uppercase ISO code (e.g. BDT); lowercase is refused, never uppercased."
-                        },
-                        "affiliateBps": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "maximum": 10000,
-                          "description": "Affiliate commission in basis points of the paid amount."
-                        },
-                        "status": {
-                          "type": "string",
-                          "enum": [
-                            "draft",
-                            "in_review",
-                            "published",
-                            "rejected",
-                            "suspended",
-                            "archived"
-                          ]
-                        },
-                        "ratingCount": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "description": "Visible reviews only."
-                        },
-                        "ratingAverage": {
-                          "type": "number",
-                          "minimum": 0,
-                          "maximum": 5,
-                          "description": "0 when unrated; otherwise 1-5, 2dp."
-                        },
-                        "createdAt": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "description": "Epoch milliseconds."
-                        },
-                        "updatedAt": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "description": "Epoch milliseconds."
-                        },
-                        "publishedAt": {
-                          "type": [
-                            "integer",
-                            "null"
-                          ],
-                          "minimum": 0,
-                          "description": "Epoch milliseconds or null."
-                        },
-                        "sellerId": {
-                          "type": "string"
-                        },
-                        "reviewNote": {
-                          "type": "string",
-                          "description": "Review/suspension note; cleared on submit/reinstate."
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "400 VALIDATION — description under 20 chars.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "description": "403 FORBIDDEN — only the seller can do this to their listing.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "404 NOT_FOUND — no such listing.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "409 INVALID_STATE — only draft/rejected listings can be submitted.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "503": {
-            "description": "503 MODULE_DISABLED — earning listings (or module) kill-switch off; reads stay available.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/earning/listings/{slug}": {
-      "get": {
-        "operationId": "earning_get_api_v1_earning_listings_by_slug",
-        "summary": "Read a listing by slug (unpublished: seller only)",
-        "description": "Public: no session required.",
-        "tags": [
-          "earning"
-        ],
-        "x-module": "earning",
-        "x-permission": "public",
-        "x-schema-status": "documented",
-        "security": [],
-        "parameters": [
-          {
-            "name": "slug",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The listing; sellerId/reviewNote present only for the seller's own read.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "id",
-                        "slug",
-                        "title",
-                        "description",
-                        "category",
-                        "priceMinor",
-                        "currency",
-                        "affiliateBps",
-                        "status",
-                        "ratingCount",
-                        "ratingAverage",
-                        "createdAt",
-                        "updatedAt",
-                        "publishedAt"
-                      ],
-                      "properties": {
-                        "id": {
-                          "type": "string"
-                        },
-                        "slug": {
-                          "type": "string",
-                          "description": "Derived from the title at creation; immutable."
-                        },
-                        "title": {
-                          "type": "string",
-                          "maxLength": 160
-                        },
-                        "description": {
-                          "type": "string",
-                          "maxLength": 10000
-                        },
-                        "category": {
-                          "type": "string",
-                          "enum": [
-                            "course",
-                            "ebook",
-                            "software",
-                            "template",
-                            "theme",
-                            "plugin",
-                            "audio",
-                            "video",
-                            "design_asset",
-                            "consulting",
-                            "other_digital"
-                          ],
-                          "description": "Digital only — there is no physical-goods category."
-                        },
-                        "priceMinor": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "description": "Integer minor units; 0 means free."
-                        },
-                        "currency": {
-                          "type": "string",
-                          "pattern": "^[A-Z]{3}$",
-                          "description": "Uppercase ISO code (e.g. BDT); lowercase is refused, never uppercased."
-                        },
-                        "affiliateBps": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "maximum": 10000,
-                          "description": "Affiliate commission in basis points of the paid amount."
-                        },
-                        "status": {
-                          "type": "string",
-                          "enum": [
-                            "draft",
-                            "in_review",
-                            "published",
-                            "rejected",
-                            "suspended",
-                            "archived"
-                          ]
-                        },
-                        "ratingCount": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "description": "Visible reviews only."
-                        },
-                        "ratingAverage": {
-                          "type": "number",
-                          "minimum": 0,
-                          "maximum": 5,
-                          "description": "0 when unrated; otherwise 1-5, 2dp."
-                        },
-                        "createdAt": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "description": "Epoch milliseconds."
-                        },
-                        "updatedAt": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "description": "Epoch milliseconds."
-                        },
-                        "publishedAt": {
-                          "type": [
-                            "integer",
-                            "null"
-                          ],
-                          "minimum": 0,
-                          "description": "Epoch milliseconds or null."
-                        },
-                        "sellerId": {
-                          "type": "string",
-                          "description": "Present only when the caller is the seller reading their own listing by slug; stripped for everyone else."
-                        },
-                        "reviewNote": {
-                          "type": "string",
-                          "description": "Present only for the seller's own slug read; stripped otherwise."
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "404 NOT_FOUND — unknown slug, or an unpublished listing read by anyone but its seller.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      }
-    },
-    "/api/v1/earning/my/affiliate": {
-      "get": {
-        "operationId": "earning_get_api_v1_earning_my_affiliate",
-        "summary": "Affiliate stats counted from orders and ledger",
-        "description": "Any verified session.",
-        "tags": [
-          "earning"
-        ],
-        "x-module": "earning",
-        "x-permission": "authenticated",
-        "x-schema-status": "documented",
-        "responses": {
-          "200": {
-            "description": "Attributed/paid orders and net commission per currency.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "attributedOrders",
-                        "paidOrders",
-                        "commissionByCurrency"
-                      ],
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "attributedOrders": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "paidOrders": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "commissionByCurrency": {
-                          "type": "object",
-                          "additionalProperties": {
-                            "type": "integer"
-                          },
-                          "description": "Net credited commission (refund debits subtracted), signed minor units per currency."
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "description": "404 NOT_FOUND — no affiliate account for this user.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      }
-    },
-    "/api/v1/earning/my/balance": {
-      "get": {
-        "operationId": "earning_get_api_v1_earning_my_balance",
-        "summary": "Available (post-hold) and pending balance",
-        "description": "Any verified session.",
-        "tags": [
-          "earning"
-        ],
-        "x-module": "earning",
-        "x-permission": "authenticated",
-        "x-schema-status": "documented",
-        "responses": {
-          "200": {
-            "description": "Balance counted from the ledger.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "currency",
-                        "availableMinor",
-                        "pendingMinor"
-                      ],
-                      "properties": {
-                        "currency": {
-                          "type": "string",
-                          "pattern": "^[A-Z]{3}$",
-                          "description": "Uppercase ISO code (e.g. BDT); lowercase is refused, never uppercased."
-                        },
-                        "availableMinor": {
-                          "type": "integer",
-                          "description": "Withdrawable now; may be negative after a post-payout refund."
-                        },
-                        "pendingMinor": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "description": "Earned but still inside the hold window (default 7 days, or until receipt confirmation)."
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "400 VALIDATION — currency shape.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        },
-        "parameters": [
-          {
-            "name": "currency",
-            "in": "query",
-            "required": false,
-            "description": "Default BDT; must match ^[A-Z]{3}$ or 400 VALIDATION.",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ]
-      }
-    },
-    "/api/v1/earning/my/entitlements": {
-      "get": {
-        "operationId": "earning_get_api_v1_earning_my_entitlements",
-        "summary": "List the caller's live entitlements",
-        "description": "Any verified session.",
-        "tags": [
-          "earning"
-        ],
-        "x-module": "earning",
-        "x-permission": "authenticated",
-        "x-schema-status": "documented",
-        "responses": {
-          "200": {
-            "description": "Non-revoked entitlements, newest first (data is the array itself).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "required": [
-                          "id",
-                          "buyerId",
-                          "listingId",
-                          "orderId",
-                          "grantedAt",
-                          "revokedAt"
-                        ],
-                        "properties": {
-                          "id": {
-                            "type": "string"
-                          },
-                          "buyerId": {
-                            "type": "string"
-                          },
-                          "listingId": {
-                            "type": "string"
-                          },
-                          "orderId": {
-                            "type": "string"
-                          },
-                          "grantedAt": {
-                            "type": "integer",
-                            "minimum": 0,
-                            "description": "Epoch milliseconds."
-                          },
-                          "revokedAt": {
-                            "type": [
-                              "integer",
-                              "null"
-                            ],
-                            "minimum": 0,
-                            "description": "Epoch milliseconds or null."
-                          }
-                        },
-                        "additionalProperties": false
-                      }
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      }
-    },
-    "/api/v1/earning/my/ledger": {
-      "get": {
-        "operationId": "earning_get_api_v1_earning_my_ledger",
-        "summary": "List the caller's ledger entries, newest first",
-        "description": "Any verified session.",
-        "tags": [
-          "earning"
-        ],
-        "x-module": "earning",
-        "x-permission": "authenticated",
-        "x-schema-status": "documented",
-        "responses": {
-          "200": {
-            "description": "Ledger page (append-only; debits are negative).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "items",
-                        "total",
-                        "page",
-                        "pageSize"
-                      ],
-                      "properties": {
-                        "items": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "required": [
-                              "id",
-                              "accountId",
-                              "type",
-                              "amountMinor",
-                              "currency",
-                              "orderId",
-                              "payoutId",
-                              "availableAt",
-                              "createdAt",
-                              "note"
-                            ],
-                            "properties": {
-                              "id": {
-                                "type": "string"
-                              },
-                              "accountId": {
-                                "type": "string"
-                              },
-                              "type": {
-                                "type": "string",
-                                "enum": [
-                                  "sale_credit",
-                                  "platform_fee",
-                                  "affiliate_commission",
-                                  "refund_debit",
-                                  "payout_debit",
-                                  "payout_reversal"
-                                ]
-                              },
-                              "amountMinor": {
-                                "type": "integer",
-                                "description": "Signed minor units."
-                              },
-                              "currency": {
-                                "type": "string",
-                                "pattern": "^[A-Z]{3}$",
-                                "description": "Uppercase ISO code (e.g. BDT); lowercase is refused, never uppercased."
-                              },
-                              "orderId": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "payoutId": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "availableAt": {
-                                "type": "integer",
-                                "minimum": 0,
-                                "description": "Epoch milliseconds."
-                              },
-                              "createdAt": {
-                                "type": "integer",
-                                "minimum": 0,
-                                "description": "Epoch milliseconds."
-                              },
-                              "note": {
-                                "type": "string"
-                              }
-                            },
-                            "additionalProperties": false
-                          }
-                        },
-                        "total": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "page": {
-                          "type": "integer",
-                          "minimum": 1
-                        },
-                        "pageSize": {
-                          "type": "integer",
-                          "minimum": 1,
-                          "maximum": 100
-                        }
-                      },
-                      "additionalProperties": false
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "format": "uuid"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        },
-        "parameters": [
-          {
-            "name": "currency",
-            "in": "query",
-            "required": false,
-            "description": "Optional exact currency filter; not validated.",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "page",
-            "in": "query",
-            "required": false,
-            "description": "Read with Number(); a non-integer or < 1 value is coerced to page 1, never an error.",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "pageSize",
-            "in": "query",
-            "required": false,
-            "description": "Read with Number(); default 20, integers clamped to 1-100, non-integers fall back to 20.",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ]
-      }
-    },
-    "/api/v1/earning/my/listings": {
-      "get": {
-        "operationId": "earning_get_api_v1_earning_my_listings",
-        "summary": "List the caller's own listings, any status",
-        "description": "Any verified session.",
-        "tags": [
-          "earning"
-        ],
-        "x-module": "earning",
-        "x-permission": "authenticated",
-        "x-schema-status": "documented",
-        "responses": {
-          "200": {
-            "description": "Own listings, newest first.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "requestId"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "items",
-                        "total",
-                        "page",
-                        "pageSize"
-                      ],
-                      "properties": {
-                        "items": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "required": [
-                              "id",
-                              "slug",
-                              "title",
-                              "description",
-                              "category",
-                              "priceMinor",
-                              "currency",

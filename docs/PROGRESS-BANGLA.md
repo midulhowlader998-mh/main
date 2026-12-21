@@ -818,11 +818,65 @@ QA Engineer → Security চক্র; সমস্যা পেলে Architect
   সংগ্রহ। কোনোটিই পাস বলে চালানো হয়নি। গ্রাহক ০, আয়
   ০, পাইলট ০।
 
+## ধাপ ৪৪১–৪৬৫-এর গোনা প্রমাণ
+
+- পাঁচ বিষয় সমান্তরাল চক্র, সংঘর্ষ নেই: এসক্রো অবস্থা
+  `freelance/escrow-status` ৩০/৩০, বিরোধ
+  `freelance/dispute` ৩৬/৩৬, সুনাম সংযোগ
+  `reputation/reputation-link` ৩০/৩০, পোর্টফোলিও
+  `portfolio/portfolio-items` ২২/২২, ব্যক্তিগত প্রজেক্ট
+  `portfolio/personal-project` ২১/২১ — মোট ১৩৯/১৩৯,
+  Coordinator নিজে চালিয়ে যাচাই। স্থিতিশীলতা যাচাইয়ের
+  পর merge।
+- Coordinator ৯৬টি route জীবন্ত পথে বসিয়েছেন (এসক্রো
+  ২০, বিরোধ ২০, সুনাম সংযোগ ১৭, পোর্টফোলিও ১৯,
+  প্রজেক্ট ২০), প্রতিটি ঠিক একবার, নতুন RBAC code ছাড়া;
+  মডিউল নাম freelance/reputation/portfolio (ভুয়া নাম
+  নেই), catalog ৪৯-ই থাকে। Router ১৭৫৭ → ১৮৫৩। দুই
+  সংঘর্ষ মেলানো: সুনাম ingest জীবন্ত reputation-core
+  route-এর সঙ্গে মিলত বলে `reputation/link/events`-এ,
+  আর `portfolio-reports` OpenAPI operationId সংঘর্ষে
+  `portfolio-item-reports` নামে — জীবন্ত route অক্ষত।
+- ভূমিকা tenant membership থেকে প্রতি অনুরোধে; ops
+  read-all tenant route-এ বাঁধা নয়। কোনো tenant
+  ব্যবহারকারী ops/মধ্যস্থতাকারী/সিদ্ধান্তদাতা/সুনাম
+  মডারেটর-ingestor/পোর্টফোলিও মডারেটর নন — আসল grant
+  না আসা পর্যন্ত ওই পথগুলো বাতিল, টাকা বা সুনাম মুখের
+  কথায় সরে না।
+- বাঁধা বনাম আটকানো সৎ: সুনাম সংযোগের audit chain ও
+  slugPort প্রকাশিত ক্রিয়েটর প্রোফাইলে (ঘটনা না থাকলে
+  score null/new), পোর্টফোলিও তৈরিতে কেবল নথিভুক্ত
+  ক্রিয়েটর slug (দাবি-করা slug বাতিল, না থাকলে সৎ
+  ৪০৯), প্রজেক্ট ভাগে আসল tenant membership যাচাই;
+  এসক্রোর contract/provider বাঁধা নয় (তৈরি সৎ ৫০৩,
+  কখনো held/paid নয়), বিরোধের contract/escrow/scan
+  বাঁধা নয় (খোলা সৎ ৫০৩), সুনাম source verification
+  বাঁধা নয়, পোর্টফোলিওর file/verified-work বাঁধা নয়
+  (সৎ ৫০৩, badge null), প্রজেক্ট scanner বাঁধা নয়
+  (`unverified_no_port`, download বন্ধ)।
+- pg-proof পুনঃগণনা: scope ১১১ → ১১৬ (১১৫ মডিউল scope +
+  platform; নতুন freelance-escrow-status,
+  freelance-dispute, reputation-reputation-link,
+  portfolio-portfolio-items, portfolio-personal-project),
+  migration ১৯৩ → ১৯৮, প্রতিটির down আছে (আসল PostgreSQL
+  প্রয়োগ প্রমাণিত নয়)।
+- গোনা ফল: merge regression আসল HTTP-তে ২/২, syntax
+  ১৪০৯/১৪০৯, OpenAPI ১৮৫৩ operation (৬৬৯ আসল schema,
+  ১১৮৪ envelope-only), ১৬২৭ path, ৪৯ মডিউল, drift নেই;
+  পুরো রিপো ৪৫৭৫/৪৫৭৫ পাস, ব্যর্থ ০, typecheck ত্রুটি ০।
+  বিস্তারিত `docs/qa/steps-0441-0465-merge-qa.md`।
+- আটকানো: আসল PostgreSQL migration/RLS ও জীবন্ত pg-proof,
+  এসক্রোর চুক্তি উৎস ও লাইসেন্সপ্রাপ্ত provider, বিরোধের
+  চুক্তি/escrow/scan, ops/mediator/moderator grant, সুনাম
+  উৎস-যাচাই, পোর্টফোলিওর file/verified-work, প্রজেক্ট
+  scanner, ওয়েব/মোবাইল পর্দা, স্থায়ী সংগ্রহ। কোনোটিই
+  পাস বলে চালানো হয়নি। গ্রাহক ০, আয় ০, পাইলট ০।
+
 ## পরের ধাপ
 
-ধাপ ৪৪১ থেকে সমান্তরাল ৫ বিষয় (২৫ ধাপ): এসক্রো অবস্থা
-(৪৪১–৪৪৫), বিরোধ (৪৪৬–৪৫০), সুনাম সংযোগ (৪৫১–৪৫৫),
-পোর্টফোলিও (৪৫৬–৪৬০), ব্যক্তিগত প্রজেক্ট (৪৬১–৪৬৫) —
+ধাপ ৪৬৬ থেকে সমান্তরাল ৫ বিষয় (২৫ ধাপ): অ্যাফিলিয়েট
+(৪৬৬–৪৭০), কুপন (৪৭১–৪৭৫), বান্ডল (৪৭৬–৪৮০),
+কমিউনিটি গ্রুপ (৪৮১–৪৮৫), ফোরাম (৪৮৬–৪৯০) —
 পরস্পর-ছোঁয়াহীন ফাইল, যৌথ ফাইল Coordinator-এর, প্রতি
 বিষয়ে Architect → Developer → QA → Security, সংঘর্ষে থামা,
-মান আগে। বাকি ধাপ ৪৪১–১০০০, বাকি ১১২ বিষয়।
+মান আগে। বাকি ধাপ ৪৬৬–১০০০, বাকি ১০৭ বিষয়।

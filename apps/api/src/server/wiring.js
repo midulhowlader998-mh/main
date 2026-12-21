@@ -477,6 +477,33 @@
  * or an invented rating). Freelance work + proposal
  * register after the marketplace modules so
  * GET /api/v1/jobs/:id never shadows the jobs literals.
+ *
+ * Steps 441-465 (wiring-steps-0441-0465.js): escrow status,
+ * dispute, reputation link, portfolio items and personal
+ * project mount 96 operations under freelance/reputation/
+ * portfolio (catalog stays 49), router 1757 -> 1853; all
+ * five teams finished with no collision (module tests
+ * 139/139). The reputation-link ingest spec collides with
+ * the live reputation-core POST /api/v1/reputation/events,
+ * so it mounts at POST /api/v1/reputation/link/events and
+ * the live route stays intact; portfolio-reports mounts
+ * under portfolio-item-reports (OpenAPI operationId
+ * collision with live portfolio/reports). Membership roles
+ * re-read per
+ * request; ops read-all is not bound over tenant routes and
+ * no tenant user is escrow/dispute ops, a mediator/decider,
+ * a reputation moderator/ingestor or a portfolio moderator
+ * (actorRole member, isModerator/isOps false until a real
+ * staff grant exists). Reputation-link audit binds to the
+ * tenant audit chain and its slugPort to published creator
+ * profiles; portfolio creation carries the actor's recorded
+ * creator slug only; personal-project shares check real
+ * tenant membership. Escrow contract/provider, dispute
+ * contract/escrow/scan, reputation source verification,
+ * portfolio file/verified-work and personal-project file
+ * scanning stay unbound by default (honest 503, score null,
+ * badge null, attachment unverified_no_port — never fake
+ * success, held/paid money or an invented rating).
  */
 import { createApp } from "./app.js";
 import { sessionTokenFromHeaders } from "./session.js";
@@ -658,6 +685,13 @@ import {
   createFreelanceWorkWiring, FREELANCE_WORK_ROUTE_PERMISSIONS,
   createProposalWiring, PROPOSAL_ROUTE_PERMISSIONS,
 } from "./wiring-steps-0416-0440.js";
+import {
+  createEscrowStatusWiring, ESCROW_STATUS_ROUTE_PERMISSIONS,
+  createDisputeWiring, DISPUTE_ROUTE_PERMISSIONS,
+  createReputationLinkWiring, REPUTATION_LINK_ROUTE_PERMISSIONS,
+  createPortfolioItemWiring, PORTFOLIO_ITEM_ROUTE_PERMISSIONS,
+  createPersonalProjectWiring, PERSONAL_PROJECT_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0441-0465.js";
 
 export { PASSKEY_RATE_LIMITS } from "./passkey-wiring.js";
 
@@ -1122,6 +1156,26 @@ export async function createWiredApp({
   reviewDeps = {},
   freelanceWorkDeps = {},
   proposalDeps = {},
+  // Steps 441-465 host seams: escrowStatusDeps { service,
+  // contractPort, providerPort }, disputeDeps { service,
+  // contractPort, escrowPort, scanPort }, reputationLinkDeps
+  // { service, auditSink, sourcePort, slugPort },
+  // portfolioItemDeps { service, filePort, verifiedWorkPort,
+  // resolveCreatorSlug }, personalProjectDeps { service,
+  // userDirectory, fileScanner }. Reputation-link audit +
+  // slug, portfolio recorded creator slug and personal-
+  // project tenant-membership directory defaults bind to the
+  // real tenant audit chain, creator-profile store and
+  // tenant membership; escrow contract/provider, dispute
+  // contract/escrow/scan, reputation source, portfolio
+  // file/verified-work and project scanner ports stay
+  // unbound by default (honest blocked states, never
+  // held/paid/verified).
+  escrowStatusDeps = {},
+  disputeDeps = {},
+  reputationLinkDeps = {},
+  portfolioItemDeps = {},
+  personalProjectDeps = {},
   persistent = false,
   // Wave 17: { env } | { pool } | { adapter } — see postgres-wiring.js.
   // null (default) keeps the in-memory path exactly as before;
@@ -3862,6 +3916,85 @@ export async function createWiredApp({
     },
   });
   freelanceWork431Ref = freelanceWork431;
+  // ---- steps 441-465 construction ----
+  // No tenant user is escrow/dispute ops, a mediator/decider,
+  // a reputation moderator/ingestor or a portfolio moderator:
+  // actorRole is "member" and isModerator/isOps stay false
+  // until a real staff/moderator grant exists, so ops,
+  // decider-assignment, ingestion, moderation and formula
+  // routes refuse tenant users. Membership itself is still
+  // re-read per request by steps341Actor.
+  const memberActor441 = steps341Actor(() => "member");
+  // Escrow contract + provider: host-only, unbound by
+  // default (creation honest 503 CONTRACT_UNAVAILABLE, list
+  // counted-empty, nothing is ever held/released/refunded).
+  const escrowStatus441 = createEscrowStatusWiring({
+    ...escrowStatusDeps,
+    ...(escrowStatusDeps.clock ? {}
+      : { clock: () => nowMs() }),
+    resolveActor: memberActor441,
+  });
+  // Dispute contract + escrow freeze/settle/unfreeze + scan:
+  // host-only, unbound by default (opening honest 503, list
+  // counted-empty, a decision could never read paid).
+  const dispute446 = createDisputeWiring({
+    ...disputeDeps,
+    ...(disputeDeps.clock ? {} : { clock: () => nowMs() }),
+    resolveActor: memberActor441,
+  });
+  // Reputation-link source verification: host-only, unbound
+  // by default (ingestion refuses tenant users and would
+  // answer honest 503, score null). Audit binds to the
+  // tenant chain; slugPort reads published creator profiles
+  // only (recorded owner is the subject, no profile is an
+  // honest 404).
+  const reputationLink451 = createReputationLinkWiring({
+    ...reputationLinkDeps,
+    ...(reputationLinkDeps.now ? {}
+      : { now: () => nowMs() }),
+    ...(reputationLinkDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("reputation_link", "eventId",
+        "reputation_link") }),
+    ...(reputationLinkDeps.slugPort ? {} : {
+      slugPort: {
+        resolveSlug: ({ tenantId, slug }) => {
+          const p = creatorProfile406.service
+            .profileBySlug(tenantId, slug);
+          if (!p || p.status !== "published") return null;
+          return { tenantId, subjectId: p.ownerId };
+        },
+      } }),
+    resolveActor: memberActor441,
+  });
+  // Portfolio file + verified-work: host-only, unbound by
+  // default (platform-completed claim and media honest 503,
+  // badge null). Creation carries the actor's recorded
+  // creator slug only, never a body-claimed slug.
+  const portfolioItems456 = createPortfolioItemWiring({
+    ...portfolioItemDeps,
+    ...(portfolioItemDeps.clock ? {}
+      : { clock: () => nowMs() }),
+    ...(portfolioItemDeps.resolveCreatorSlug ? {} : {
+      resolveCreatorSlug: (ctx, actor) =>
+        creatorProfile406.service.state.profiles.find((p) =>
+          p.tenantId === actor.tenantId &&
+          p.ownerId === ctx.accountId)?.slug ?? null }),
+    resolveActor: memberActor441,
+  });
+  // Personal-project file scanner: host-only, unbound by
+  // default (attachment unverified_no_port, download not
+  // allowed). Share recipients must be recorded members of
+  // the same tenant.
+  const personalProject461 = createPersonalProjectWiring({
+    ...personalProjectDeps,
+    ...(personalProjectDeps.userDirectory ? {} : {
+      userDirectory: async ({ tenantId, userId }) => {
+        const role = await tenant.membershipRole(tenantId, userId)
+          .catch(() => null);
+        return role ? { exists: true, tenantId } : null;
+      } }),
+    resolveActor: memberActor441,
+  });
   const app = await createApp({
     hostGuard: (ctx) => hostGuardRef ? hostGuardRef(ctx) : undefined,
     modulesDir,
@@ -5055,6 +5188,18 @@ export async function createWiredApp({
     { name: "freelance", routes: freelanceWork431.routes });
   app.registry.registerModule(
     { name: "freelance", routes: proposal436.routes });
+  // ---- steps 441-465: escrow status, dispute, reputation
+  // link, portfolio items, personal project ----
+  app.registry.registerModule(
+    { name: "freelance", routes: escrowStatus441.routes });
+  app.registry.registerModule(
+    { name: "freelance", routes: dispute446.routes });
+  app.registry.registerModule(
+    { name: "reputation", routes: reputationLink451.routes });
+  app.registry.registerModule(
+    { name: "portfolio", routes: portfolioItems456.routes });
+  app.registry.registerModule(
+    { name: "portfolio", routes: personalProject461.routes });
   const aiEarning = registerAiEarningModules(app, {
     identity, rbac, now, aiDeps, earningDeps,
   });
@@ -5272,6 +5417,16 @@ export async function createWiredApp({
       freelanceWorkWiring: freelanceWork431,
       proposal436: proposal436.service,
       proposalWiring: proposal436,
+      escrowStatus441: escrowStatus441.service,
+      escrowStatusWiring: escrowStatus441,
+      dispute446: dispute446.service,
+      disputeWiring: dispute446,
+      reputationLink451: reputationLink451.service,
+      reputationLinkWiring: reputationLink451,
+      portfolioItems456: portfolioItems456.service,
+      portfolioItemWiring: portfolioItems456,
+      personalProject461: personalProject461.service,
+      personalProjectWiring: personalProject461,
       ...education, ...marketplace, ...aiEarning, ...infra, ...growth,
     },
     persistence: persistent ? "injected" : pg ? "postgres-partial" : "in-memory",
