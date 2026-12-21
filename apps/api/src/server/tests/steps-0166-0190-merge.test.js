@@ -152,7 +152,7 @@ test("166-190 routes mounted once with exact gates; anonymous refused", async ()
       assert.ok(!summary.wired.includes(phantom), phantom);
     assert.deepEqual(summary.noEntry, []);
     assert.equal(summary.discovered, 49); // +certificate, +safety (266-290) // +academic (211-215)
-    assert.equal(app.router.size, 1657); // +88 steps 391-415, +49 steps 366-390, +22 steps 341-365, +34 steps 316-340 // +87 steps 291-315 // +84 steps 266-290 // +38 net steps 191-215, +88 steps 216-240 routes
+    assert.equal(app.router.size, 1757); // +100 steps 416-440, +88 steps 391-415, +49 steps 366-390, +22 steps 341-365, +34 steps 316-340 // +87 steps 291-315 // +84 steps 266-290 // +38 net steps 191-215, +88 steps 216-240 routes
     // No write/apply shortcut exists for anyone.
     assert.ok(!list.some((r) =>
       (r.path.includes("/admin/accessibility") && r.method !== "GET") ||
