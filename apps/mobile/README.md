@@ -1,4 +1,4 @@
-# MAIN Mobile (Wave 20 Dev2, Wave 22 Dev3, Wave 23 Dev5, Wave 24 Dev5, Wave 25 Dev5, Wave 26 Dev5, Wave 27 Dev5, Wave 28 Dev5) — code only, no APK
+# MAIN Mobile (Wave 20 Dev2, Wave 22 Dev3, Wave 23 Dev5, Wave 24 Dev5, Wave 25 Dev5, Wave 26 Dev5, Wave 27 Dev5, Wave 28 Dev5, Wave 30 Dev5) — code only, no APK
 
 Mobile app **code structure** for the MAIN platform. This folder contains
 **no APK, AAB or IPA**, no `android/`/`ios/` native projects, no signing
@@ -28,6 +28,12 @@ apps/mobile/
     kill-switch.js      platform kill-switch state/flows (audit/toggle gate)
     ops-summary.js      ops summary state/flow: readiness + module state
                         behind the platform.audit.read gate (Wave 28)
+    kill-switch-post-only.js  POST-only kill-switch systems (search/
+                        reputation/miniapps): state from each system's
+                        audit-gated read, re-read proof (Wave 29)
+    ops-tenants.js      ops tenant actions: own-membership list +
+                        exact-id manual form behind platform.tenant.*
+                        (activate/suspend/reactivate, Wave 30)
     screens.js          pure screen models the shell renders (no JSX)
     index.js            public surface for the shell
   tests/                api-client / i18n-navigation-session / screens-structure /
@@ -389,3 +395,82 @@ cd apps/mobile && npm test   # Node >= 22.18, no install needed
   real-server E2E (member forbidden + public shape only; ops
   detail, honestly not-ready in-memory boot naming the failing
   gates, 39/39 modules counted). Mobile suite 101/101.
+
+## POST-only kill-switch systems (Wave 29)
+
+- Platform ops tenant list was checked first and honestly does
+  not exist server-side: `platform.tenant.read` is in the RBAC
+  catalog but no route uses it; `GET /api/v1/tenants` is
+  `listMyTenants` (own memberships only), so it is never shown
+  as a platform list. This wave instead covers the POST-only
+  kill-switch systems.
+- `src/kill-switch-post-only.js` (route `kill-switch-post-only`,
+  deep link `main://kill-switch-post-only`): search, reputation
+  and miniapps have no GET snapshot pair — toggling is POST-only
+  (`platform.kill_switch.toggle`). State comes from each
+  system's own audit-gated read (`platform.audit.read`): search
+  `GET /search/stats` (enabled + killedTenants), reputation
+  `GET /reputation/status` (enabled + killReason), miniapps
+  `GET /miniapps/audit` — no direct state read exists there, so
+  state is audit-derived from the last
+  `platform.killed`/`platform.revived` event, labelled as such,
+  and stays unknown (`enabled: null`, both explicit set actions
+  offered) when the log holds no such event; absence is never
+  read as enabled.
+- Gate/reason/proof discipline matches kill-switch.js: own
+  platform permissions first, forbidden = zero state calls and
+  loaded state dropped; partial read failure stays partial with
+  verbatim errors; reason rules are the server's own (search
+  records none — none asked or sent; reputation disable-only;
+  miniapps always), refused locally with zero network; a toggle
+  counts only after the state re-read shows the new value.
+- Tests: `tests/kill-switch-post-only.test.js` (10: catalog
+  drift vs module catalog + snapshot systems, client parsing /
+  invariants, audit-derived unknown, gate, partial failure,
+  local refusals, stale re-read, screen bn/en one toggle, i18n
+  parity) plus a real-server E2E (member forbidden + raw 403s;
+  ops load with miniapps honestly unknown; search/reputation/
+  miniapps kill+revive with re-read proof). Mobile suite
+  112/112.
+
+## Ops tenant actions (Wave 30)
+
+- `src/ops-tenants.js` (route `ops-tenants`, deep link
+  `main://ops-tenants`, profile entry for `platform.tenant.*`
+  holders): mobile mirror of web `#/ops/tenants`. The platform
+  tenant list endpoint still does not exist server-side
+  (`platform.tenant.read` is catalog-only; Dev1 is building it
+  this wave and this model does not depend on it), so the rows
+  are the caller's own memberships (`GET /tenants`), labelled as
+  such with the missing endpoint stated plainly; a foreign
+  tenant is acted on only by its exact id in the manual form.
+- Gate from the server's effective platform permissions:
+  read-only shows the own list with no control, review unlocks
+  only activate (pending_review), suspend unlocks only
+  suspend (draft/pending_review/active) + reactivate
+  (suspended, restoring the suspended-from status); none of
+  the three is `forbidden` with zero tenant calls and loaded
+  rows dropped. Suspension always sends an explicit boolean
+  (the route reads anything except explicit false as suspend;
+  the client refuses a non-boolean locally, zero network), and
+  the answer must name the same tenant in the promised status
+  or it is `bad_response`.
+- Status is never flipped locally: refusals
+  (`PERMISSION_DENIED` / `TENANT_NOT_FOUND` /
+  `INVALID_TRANSITION`) show the server code + bn/en message
+  verbatim with rows standing; success counts only after the
+  own list is re-read (own row must agree; a foreign tenant's
+  result stands on the server answer and the notice says so;
+  a failed/disagreeing re-read claims no confirmation). A
+  manual reactivate on a non-suspended tenant is the server's
+  call (its restore falls back to draft), as on web.
+- Tests: `tests/ops-tenants.test.js` (12: gate, counted load,
+  status×permission actions, form validation, zero-network
+  local refusals, re-read/foreign/unconfirmed, verbatim
+  refusal, wire boolean + answer cross-checks, screen bn/en
+  one toggle, i18n parity) plus a real-server E2E (member
+  forbidden + raw 403s incl. unknown id; ops unknown-id and
+  illegal-move refusals verbatim; foreign activate/suspend/
+  reactivate with member re-read proof; own-tenant activate
+  re-read-confirmed). Native shell/device not seen — this is
+  the framework-agnostic core only, no APK.

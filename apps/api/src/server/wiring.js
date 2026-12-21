@@ -81,14 +81,20 @@
  * createApp() alone keeps the honest auth stub; `node server.js`
  * runs this wired app.
  *
- * Session -> tenant context: a login starts with NO tenant context.
- * Creating a tenant or POST /api/v1/tenants/context binds the session
- * to that tenant (server-side map keyed by session id, never a header
- * or body value). The verifier revalidates membership + tenant status
- * on EVERY request, so removal/suspension takes effect immediately;
- * logout, session revoke, closure and recovery clear bindings.
- * Dotted tenant.* gates check the bound tenant: acting in another
- * tenant requires switching context first, even for its owner.
+ * Session -> tenant context (session design 2.7): a login starts
+ * with NO tenant context. Creating a tenant or
+ * POST /api/v1/tenants/context binds the tenant onto the session
+ * RECORD itself (identity repository setSessionTenant; never a
+ * header or body value, and no process-local map — a restart or a
+ * second instance keeps the binding wherever the session store is
+ * durable). The verifier revalidates membership + tenant status on
+ * EVERY request; a binding that no longer validates is cleared from
+ * the record and that request proceeds contextless, so
+ * removal/suspension takes effect on the session's next request.
+ * Logout, session revoke, closure and recovery revoke the session,
+ * so its binding dies with the record. Dotted tenant.* gates check
+ * the bound tenant: acting in another tenant requires switching
+ * context first, even for its owner.
  *
  * Membership <-> RBAC: tenant membership is the authority for system
  * tenant roles. Create/invite-accept/change-role/remove mirror into
@@ -119,8 +125,10 @@
  * a restart loses accounts, tenants and assignments. Readiness says
  * so (persistence check fails, /health/ready 503) until the caller
  * injects durable repositories/store and declares persistent: true.
- * The session-context map is likewise single-process memory; losing
- * it only means users switch tenant context again.
+ * The tenant-context binding lives on the session record (2.7), so
+ * it is exactly as durable as the identity repository — in the
+ * default in-memory mode a restart loses sessions and bindings
+ * together, never one without the other.
  *
  * Wave 17 Dev1 — database mode: createWiredApp({ database: { env } })
  * (server.js passes process.env, so DATABASE_URL turns it on) wires
@@ -149,12 +157,231 @@
  * not_configured both fail it honestly. Caller-injected
  * identityDeps.mailer / notifications email provider always win.
  * No mail option: previous behaviour exactly (no mailer, no check).
+ *
+ * Steps 21-25 / 31-35 / 36-40 (steps-0021-0040-wiring.js): the
+ * password-recovery layer replaces the identity core's recovery
+ * handlers (same two public routes, same declared rate limits, plus
+ * the mail-flood guard, reuse refusal and one atomic completion);
+ * the permission matrix mounts its guarded grid/export/cell routes,
+ * the old GET /rbac/matrix now requires platform.rbac.read without a
+ * tenantId, and the effective-permission cache backs the dotted
+ * checker; tenant creation runs through the creation layer
+ * (POST /api/v1/tenants requires an idempotency key, header or body,
+ * and answers the tenant view plus the creation result; replay is
+ * 200, fresh creation 201) with creation-status and slug-check
+ * routes mounted before GET /tenants/:id. Database mode uses the
+ * PostgreSQL adapters (identity migration 0008, tenant migration
+ * 0006 must be applied); repository mode holds recovery history /
+ * audit and creation records in this process and readiness says so
+ * through the persistence check.
+ *
+ * Steps 16-20 passkey (passkey-wiring.js): the six WebAuthn routes
+ * mount on the identity module. Config comes from
+ * WEBAUTHN_RP_ID/WEBAUTHN_RP_NAME/WEBAUTHN_ORIGINS (passkey: { env },
+ * server.js passes process.env) or identityDeps.passkey
+ * { config | env | repo | onPasskeyEvent }; absent config answers
+ * an honest 503 MODULE_DISABLED (reason not_configured), partial
+ * config aborts boot. Configured RP origins join the CORS
+ * allowlist and the public login routes re-check Origin exactly.
+ * A proven assertion issues its session through identity's
+ * existing issueSession path (issueSessionForVerifiedAccount);
+ * database mode stores credentials/challenges in PostgreSQL
+ * (identity migration 0007), otherwise in memory, and readiness
+ * persistence says which. Real device/browser WebAuthn and a real
+ * RP domain are not proven here.
+ *
+ * Steps 91-115 (wiring-steps-0091-0095 / 0096-0100 / 0101-0105 /
+ * 0111-0115): wallet ledger history/reversal and balance reads mount
+ * on the SAME WalletService money-wiring created (never a second
+ * store); billing plans mount beside billing with
+ * platform.billing.plan.manage (platform_super_admin only in the
+ * catalog), resolvers from RBAC + tenant membership + the tenant
+ * record's kind, paymentAvailable false and no usage port (no real
+ * merchant, no real usage counts — honest 503s, never invented);
+ * the payment adapter mounts beside payments with invoicePort bound
+ * to the existing billing invoices (amount/currency/tenant/payer
+ * from the server record) and NO merchant registered (checkout
+ * 503 PROVIDER_NOT_CONFIGURED, no attempt) and no ledgerPort /
+ * markPaid (the wallet has no generic double-entry host method and
+ * billing has no mark-paid method, so a verified payment would
+ * honestly stay settlement_pending). Steps 106-110 invoices mount
+ * as ONE unified surface (money-wiring mountInvoiceReads: false):
+ * list/detail merge the legacy billing invoices with the new
+ * module's, pay/pdf are the new module's with unbound ports
+ * answering honest 503s; app.js carries the {status, headers,
+ * bodyBytes} binary answer path for the PDF route. Routes register
+ * under the existing wallet / balance / billing / payments module
+ * names (balance is a real discovered module; no phantom catalog
+ * entries).
+ *
+ * Steps 116-140 (wiring-steps-0116-0120 / 0121-0125 / 0126-0130 /
+ * 0131-0135 / 0136-0140): webhook verification mounts raw-body
+ * (app.js route.rawBody, signature-verified only) with attemptPort
+ * bound to the SAME payment-adapter attempt store and no provider
+ * registered (merchant 0; settlement ports unbound ->
+ * settlement_pending, never fake-paid); refunds bind invoicePort to
+ * the legacy billing invoices, no merchant adapter (approved refunds
+ * park approved_awaiting_provider); payouts mount with the single
+ * hold path = this module's reservation and ledger/destination ports
+ * honestly unbound (binding wallet entries would double-hold against
+ * wallet requestPayout); tax rules mount with no seeded rule and no
+ * tenant-profile port (preview honest 503, no invented rate); search
+ * core mounts beside legacy search with no sourcePort (reindex honest
+ * 503, index fed host-side only). Routes register under the existing
+ * payments / billing / search module names.
+ *
+ * Steps 141-165 (wiring-steps-0141-0145 / 0146-0150 / 0151-0155 /
+ * 0156-0160 / 0161-0165): the category rate-limit layer is the one
+ * authority for login subject/IP and search/upload/payment/general
+ * user/tenant/IP, replacing the server auth-strict and declared
+ * login IP buckets on the paths it covers (aggregate global/account
+ * ceilings and the sso/webhook/slug/invite strict buckets remain);
+ * observability mounts with real api/database/mail/backup/rate-limit
+ * probes and request/error/latency feeds, notify/audit ports unbound
+ * (not_configured, never claimed sent); backup mounts with source/
+ * storage/key ports honestly unbound (run 503 + recorded failure +
+ * observability alert, no download/delete route, no scheduler by
+ * default); restore drills mount with backupPort bound to the real
+ * backup service (manifest counts/migration version still missing,
+ * so a verified backup stops at BACKUP_MANIFEST_INCOMPLETE) and no
+ * restore environment (503, no fabricated report); the error
+ * catalog mounts read-only and enriches every catalog-known API
+ * error envelope in server/errors.js. Routes register under the
+ * platform / observability / backup module names.
+ *
+ * Steps 166-190 (wiring-steps-0166-0170 / 0171-0175 / 0176-0180 /
+ * 0181-0185 / 0186-0190): accessibility report mounts read-only
+ * under design (platform_admin all tenants, tenant owner/admin own
+ * tenant, host-only registration/checks, no_data until real screens
+ * register); the API-contract registry mounts under platform with
+ * its published document at /developer/api-contract/openapi.json
+ * (the live ops route-table document keeps /api/v1/openapi.json;
+ * writer is admin-only live, QA test results come from platform_ops
+ * staff, self-registered developers gain nothing); the data-model
+ * registry mounts read-only with migration status bound live to the
+ * migrations service; migrations + rollback share one role-scoped
+ * status route (admin sees both sections, QA/auditor rollback only),
+ * no apply/execute shortcut exists, backup ports bind to the real
+ * backup service, and runner/drill/executor/approval/audit ports
+ * stay honestly unbound until the host injects them. Routes
+ * register under the design / platform module names.
+ *
+ * Steps 191-215 (wiring-steps-0191-0195 / 0196-0200 / 0201-0205 /
+ * 0206-0210 / 0211-0215): the central kill switch mounts with no
+ * seeded flag and no audit port (a global change has no tenant
+ * audit chain; change answers honest 503 until the host binds
+ * one, security checks have no switch at all); secret protection
+ * mounts status/rotate with no declared secret and no vault
+ * (specific *_NOT_CONFIGURED 503s, values never accepted or
+ * shown); identity verification retires the identity core's stub
+ * submit route onto the document/decision handler, accountPort
+ * bound to the real identity service and auditPort to the real
+ * per-tenant audit chain, KYC/file ports unbound (provider-check
+ * honest 503, approval human-only); institution onboarding mounts
+ * the wizard beside the existing institution routes with
+ * subdomain availability bound to real tenant slugs + reserved
+ * names, EIIN verification unbound (unverified claim, public read
+ * 404 until ops-approved publication; no tenant/DNS provisioning
+ * claimed); classes mount under the new academic module with
+ * membership-derived roles and auditSink bound to the tenant
+ * audit chain (onboarding institution_classes stay a separate
+ * record until provisioning joins them). Routes register under
+ * the platform / identity / institution / academic module names.
+ *
+ * Steps 216-240 (wiring-steps-0216-0240.js): sections, subjects,
+ * teacher invitations, website draft and routine mount 88
+ * operations under the existing academic / institution /
+ * site-builder names (catalog stays 46). Membership-derived roles
+ * as in classes (manager->staff, member->student, viewer->
+ * guardian; narrow teacher view unbound, stated); guardian
+ * childIds and routine class/section ids derive from real
+ * class/section membership. Audit sinks bind to the tenant audit
+ * chain; class/subject/assignment/subject-duty ports bind to the
+ * real classes/subjects stores. Invitee accept/decline/mine are
+ * authenticated with the tenant taken from the invitation record
+ * and role forced to invitee; notifier/institutionDirectory/
+ * accountDirectory stay unbound by default (mail honestly
+ * not_sent_no_provider, email-invite acceptance blocked until the
+ * host binds an account directory). Website publish review is
+ * platform.tenant.review ops-only, public read serves only an
+ * ops-approved snapshot.
+ *
+ * Steps 241-265 (wiring-steps-0241-0265.js): academic attendance,
+ * notice and institution exam mount 35 operations under academic /
+ * communication (real new discovered module, catalog 46 -> 47) /
+ * exam; admission's 5 and fees' 8 new operations mount through
+ * education-wiring on the shared services (discount routes open
+ * only with their write-through list + collection). Net router
+ * 1245 -> 1293; old top-level attendance (/attendance) and online
+ * exam (/exam) keep distinct scopes, nothing retired. A manager
+ * with real teacher proof (class/section/subject assignment) acts
+ * as teacher for these topics; class/section/child ids derive
+ * from membership. Audit sinks bind to the tenant audit chain;
+ * attendance roster and notice audience checkers bind to real
+ * class/section stores. Calendar and attachment checkers stay
+ * unbound by default (closed days / attachment existence honestly
+ * unchecked); guardian/notice delivery is outbox pending only.
+ *
+ * Steps 266-290 (wiring-steps-0266-0290.js): institution result and
+ * question bank mount under exam, certificate and child safety are
+ * real new discovered modules (catalog 47 -> 49), course catalog
+ * mounts under learning — 84 operations, router 1293 -> 1377; old
+ * online exam and learning-certificate scopes stay distinct,
+ * nothing retired. Membership roles + teacher proof as in steps
+ * 241-265; course actor maps admin->institution_admin and
+ * student/guardian/staff->learner, age claims bind from the
+ * child-safety store. Certificate verify is public (hashed caller
+ * key, module rate limit). safety_officer and course_reviewer are
+ * not bound to self-registered accounts (report review honestly
+ * FORBIDDEN live until a staff grant exists); course entitlements,
+ * marks pull, image/PDF/evidence storage and notification delivery
+ * stay unbound by default (pending states, never fake success).
+ *
+ * Steps 291-315 (wiring-steps-0291-0315.js): lesson, book
+ * catalog, learning progress, course assessment and language
+ * learning mount 87 operations under learning/books/language
+ * (catalog stays 49), router 1377 -> 1464; the two colliding
+ * duplicate implementations (books/library, language/academy)
+ * were retired out of the repo, one winner per topic by counted
+ * tests + spec fit. Membership roles + teacher proof as in
+ * steps 241-265; guardian child links are child-safety
+ * verified-only in this cycle, age claims bind from the
+ * child-safety store. Lesson enrollment access, progress
+ * structure/enrollments and assessment course access bind to
+ * the real course-catalog store (active enrollment only);
+ * progress guardian/teacher scope binds to verified links /
+ * class teacher membership. Book entitlements + file delivery,
+ * lesson exercise/media, progress completion verifier and
+ * language content/evidence/speech/SRS stay unbound by default
+ * (pending_payment / blocked / unavailable, never fake success);
+ * lesson/book reviewers are not bound to self-registered
+ * accounts.
+ *
+ * Steps 316-340 (wiring-steps-0316-0340.js): practice, mistake
+ * notebook, streak, AI teacher and guardian link mount 34
+ * operations under learning/guardian (catalog stays 49),
+ * router 1464 -> 1498; the colliding duplicate
+ * safety/parent-link was retired out of the repo, one winner
+ * per topic by counted tests + spec fit. Membership roles +
+ * teacher proof as in steps 241-265; guardian child links are
+ * verified-only (child-safety verified plus active
+ * guardian-link links), age claims bind from the child-safety
+ * store (unknown age never invented). Mistake attempts bind
+ * to the real practice-answer and released assessment-answer
+ * stores; streak activity verification binds to the real
+ * practice/assessment/mistake-review stores; practice
+ * guardian/roster, mistake/streak guardian/teacher scope bind
+ * to verified links / class teacher membership. Practice
+ * question source + written grader, streak learner profiles,
+ * AI provider + lesson source + exam state and guardian
+ * evidence stay unbound by default (honest 503 / pending /
+ * declared default, never fake success or canned AI answers);
+ * safety_officer is not bound to self-registered accounts.
  */
 import { createApp } from "./app.js";
-import { rbacPermissionChecker } from "./permissions.js";
 import { sessionTokenFromHeaders } from "./session.js";
 import { createHash } from "node:crypto";
-import { HttpError } from "./errors.js";
+import { HttpError, setActiveErrorCatalog } from "./errors.js";
 import { RateLimiter, normalizeRateLimitConfig } from "./rate-limit.js";
 import {
   IdentityService, InMemoryIdentityRepository, identityRoutes,
@@ -176,7 +403,132 @@ import { CORE_SCHEMA_OVERRIDES } from "./openapi-overrides.js";
 import { registerInfraModules } from "./infra-wiring.js";
 import { registerGrowthModules, identityUserProfileProvider } from "./growth-wiring.js";
 import { createServerMail } from "./mail-wiring.js";
+import { createMailHonestStateWiring } from "./wiring-steps-0076-0080.js";
 import { createDefaultTermsRegistry, consentKindFor } from "./terms-registry.js";
+import {
+  buildPasswordRecovery, buildPermissionMatrix, buildTenantCreation,
+  matrixCachePermissionChecker,
+} from "./steps-0021-0040-wiring.js";
+import { buildPasskey, createPasskeyRoutes } from "./passkey-wiring.js";
+import { createReservedNamesWiring } from "./wiring-steps-0046-0050.js";
+import {
+  createProfileWiring, dropReplacedProfileRoutes,
+} from "./wiring-steps-0051-0055.js";
+import { createAvatarWiring } from "./wiring-steps-0056-0060.js";
+import {
+  createWalletLedgerWiring, WALLET_LEDGER_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0091-0095.js";
+import {
+  createBalanceWiring, BALANCE_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0096-0100.js";
+import {
+  createBillingPlanWiring, BILLING_PLAN_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0101-0105.js";
+import {
+  createInvoiceWiring, INVOICE_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0106-0110.js";
+import {
+  createPaymentAdapterWiring, PAYMENT_ADAPTER_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0111-0115.js";
+import {
+  createWebhookWiring, WEBHOOK_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0116-0120.js";
+import {
+  createRefundWiring, REFUND_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0121-0125.js";
+import {
+  createPayoutWiring, PAYOUT_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0126-0130.js";
+import {
+  createTaxWiring, TAX_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0131-0135.js";
+import {
+  createSearchCoreWiring, SEARCH_CORE_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0136-0140.js";
+import {
+  createRateLimitWiring, RATE_LIMIT_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0141-0145.js";
+import {
+  createObservabilityWiring, OBSERVABILITY_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0146-0150.js";
+import {
+  createBackupWiring, BACKUP_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0151-0155.js";
+import {
+  createRestoreDrillWiring, RESTORE_DRILL_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0156-0160.js";
+import {
+  createErrorCatalogWiring, ERROR_CATALOG_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0161-0165.js";
+import {
+  createAccessibilityWiring, ACCESSIBILITY_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0166-0170.js";
+import {
+  createApiContractWiring, API_CONTRACT_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0171-0175.js";
+import {
+  createDataModelWiring, DATA_MODEL_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0176-0180.js";
+import {
+  createMigrationWiring, MIGRATION_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0181-0185.js";
+import {
+  createRollbackWiring, ROLLBACK_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0186-0190.js";
+import {
+  createKillSwitchWiring, KILL_SWITCH_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0191-0195.js";
+import {
+  createSecretsWiring, SECRETS_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0196-0200.js";
+import {
+  createVerificationWiring, VERIFICATION_ROUTE_PERMISSIONS,
+  dropReplacedVerificationRoutes,
+} from "./wiring-steps-0201-0205.js";
+import {
+  createOnboardingWiring, ONBOARDING_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0206-0210.js";
+import {
+  createClassWiring, CLASS_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0211-0215.js";
+import {
+  createSectionWiring, SECTION_ROUTE_PERMISSIONS,
+  createSubjectWiring, SUBJECT_ROUTE_PERMISSIONS,
+  createRoutineWiring, ROUTINE_ROUTE_PERMISSIONS,
+  createTeacherInvitationWiring, TEACHER_INVITATION_ROUTE_PERMISSIONS,
+  createWebsiteDraftWiring, WEBSITE_DRAFT_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0216-0240.js";
+import {
+  createAcademicAttendanceWiring,
+  ACADEMIC_ATTENDANCE_ROUTE_PERMISSIONS,
+  createNoticeWiring, NOTICE_ROUTE_PERMISSIONS,
+  createInstitutionExamWiring, INSTITUTION_EXAM_ROUTE_PERMISSIONS,
+  ADMISSION_0246_ROUTE_PERMISSIONS, FEES_0251_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0241-0265.js";
+import {
+  createInstitutionResultWiring,
+  INSTITUTION_RESULT_ROUTE_PERMISSIONS,
+  createQuestionBankWiring, QUESTION_BANK_ROUTE_PERMISSIONS,
+  createCertificateWiring, CERTIFICATE_ROUTE_PERMISSIONS,
+  createChildSafetyWiring, CHILD_SAFETY_ROUTE_PERMISSIONS,
+  createCourseCatalogWiring, COURSE_CATALOG_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0266-0290.js";
+import {
+  createLessonWiring, LESSON_ROUTE_PERMISSIONS,
+  createBookCatalogWiring, BOOK_CATALOG_ROUTE_PERMISSIONS,
+  createProgressWiring, PROGRESS_ROUTE_PERMISSIONS,
+  createAssessmentWiring, ASSESSMENT_ROUTE_PERMISSIONS,
+  createLanguageLearningWiring, LANGUAGE_LEARNING_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0291-0315.js";
+import {
+  createPracticeWiring, PRACTICE_ROUTE_PERMISSIONS,
+  createMistakeNotebookWiring, MISTAKE_NOTEBOOK_ROUTE_PERMISSIONS,
+  createStreakWiring, STREAK_ROUTE_PERMISSIONS,
+  createAiTeacherWiring, AI_TEACHER_ROUTE_PERMISSIONS,
+  createGuardianLinkWiring, GUARDIAN_LINK_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0316-0340.js";
+
+export { PASSKEY_RATE_LIMITS } from "./passkey-wiring.js";
 
 export { createServerMail } from "./mail-wiring.js";
 
@@ -186,6 +538,37 @@ export {
 export {
   WALLET_ROUTE_PERMISSIONS, BILLING_ROUTE_PERMISSIONS, PAYMENTS_ROUTE_PERMISSIONS,
 } from "./money-wiring.js";
+export {
+  WALLET_LEDGER_ROUTE_PERMISSIONS, BALANCE_ROUTE_PERMISSIONS,
+  BILLING_PLAN_ROUTE_PERMISSIONS, INVOICE_ROUTE_PERMISSIONS,
+  PAYMENT_ADAPTER_ROUTE_PERMISSIONS,
+  WEBHOOK_ROUTE_PERMISSIONS, REFUND_ROUTE_PERMISSIONS,
+  PAYOUT_ROUTE_PERMISSIONS, TAX_ROUTE_PERMISSIONS,
+  SEARCH_CORE_ROUTE_PERMISSIONS,
+  RATE_LIMIT_ROUTE_PERMISSIONS, OBSERVABILITY_ROUTE_PERMISSIONS,
+  BACKUP_ROUTE_PERMISSIONS, RESTORE_DRILL_ROUTE_PERMISSIONS,
+  ERROR_CATALOG_ROUTE_PERMISSIONS, ACCESSIBILITY_ROUTE_PERMISSIONS,
+  API_CONTRACT_ROUTE_PERMISSIONS, DATA_MODEL_ROUTE_PERMISSIONS,
+  MIGRATION_ROUTE_PERMISSIONS, ROLLBACK_ROUTE_PERMISSIONS,
+  KILL_SWITCH_ROUTE_PERMISSIONS, SECRETS_ROUTE_PERMISSIONS,
+  VERIFICATION_ROUTE_PERMISSIONS, ONBOARDING_ROUTE_PERMISSIONS,
+  CLASS_ROUTE_PERMISSIONS,
+  SECTION_ROUTE_PERMISSIONS, SUBJECT_ROUTE_PERMISSIONS,
+  ROUTINE_ROUTE_PERMISSIONS, TEACHER_INVITATION_ROUTE_PERMISSIONS,
+  WEBSITE_DRAFT_ROUTE_PERMISSIONS,
+  ACADEMIC_ATTENDANCE_ROUTE_PERMISSIONS, NOTICE_ROUTE_PERMISSIONS,
+  INSTITUTION_EXAM_ROUTE_PERMISSIONS,
+  ADMISSION_0246_ROUTE_PERMISSIONS, FEES_0251_ROUTE_PERMISSIONS,
+  INSTITUTION_RESULT_ROUTE_PERMISSIONS,
+  QUESTION_BANK_ROUTE_PERMISSIONS, CERTIFICATE_ROUTE_PERMISSIONS,
+  CHILD_SAFETY_ROUTE_PERMISSIONS, COURSE_CATALOG_ROUTE_PERMISSIONS,
+  LESSON_ROUTE_PERMISSIONS, BOOK_CATALOG_ROUTE_PERMISSIONS,
+  PROGRESS_ROUTE_PERMISSIONS, ASSESSMENT_ROUTE_PERMISSIONS,
+  LANGUAGE_LEARNING_ROUTE_PERMISSIONS,
+  PRACTICE_ROUTE_PERMISSIONS, MISTAKE_NOTEBOOK_ROUTE_PERMISSIONS,
+  STREAK_ROUTE_PERMISSIONS, AI_TEACHER_ROUTE_PERMISSIONS,
+  GUARDIAN_LINK_ROUTE_PERMISSIONS,
+};
 export {
   COMMUNITY_ROUTE_PERMISSIONS, CHAT_ROUTE_PERMISSIONS,
   SUPPORT_ROUTE_PERMISSIONS, NOTIFICATION_ROUTE_PERMISSIONS,
@@ -241,9 +624,29 @@ const RBAC_ERROR_BN = {
   ASSIGNMENT_CONFLICT: "এই ভূমিকা বরাদ্দ ইতিমধ্যে আছে",
   CUSTOM_ROLE_EXISTS: "এই নামে কাস্টম ভূমিকা ইতিমধ্যে আছে",
   MODULE_DISABLED: "এই সেবা সাময়িকভাবে বন্ধ আছে",
+  // Steps 31-35 permission matrix.
+  UNKNOWN_PERMISSION: "এই অনুমতি পাওয়া যায়নি",
+  SCOPE_MISMATCH: "এই অনুমতি এই পরিধিতে প্রযোজ্য নয়",
+  PERMISSION_NOT_DELEGATABLE: "এই অনুমতি কাস্টম ভূমিকায় দেওয়া যায় না",
+  SYSTEM_ROLE_IMMUTABLE: "সিস্টেম ভূমিকা বদলানো যায় না",
+  MATRIX_VERSION_CONFLICT: "অনুমতি ম্যাট্রিক্স বদলে গেছে; আবার পড়ে চেষ্টা করুন",
+  MATRIX_EMPTY_ROLE: "ভূমিকার শেষ অনুমতি তোলা যায় না",
+  DELEGATION_EXCEEDS_ACTOR: "নিজের নেই এমন অনুমতি দেওয়া যায় না",
+  DELEGATION_LIMIT: "এই বরাদ্দ আপনার ক্ষমতার বাইরে",
+  TENANT_REQUIRED: "প্রতিষ্ঠান নির্দিষ্ট করতে হবে",
+  INVALID_SCOPE: "পরিধি সঠিক নয়",
+  INVALID_ACTION: "কাজটি সঠিক নয়",
+  INVALID_ID: "পরিচয় সঠিক নয়",
+  INVALID_REASON: "কারণ সঠিক নয়",
+  AUDIT_HOOK_FAILED: "অডিট লেখা যায়নি; বদল প্রয়োগ হয়নি",
+  // Steps 26-30 role lifecycle (oracle + optimistic concurrency).
+  TARGET_NOT_TENANT_MEMBER: "ভূমিকা দিতে হলে আগে তাকে প্রতিষ্ঠানের সদস্য করতে হবে",
+  ACCOUNT_NOT_FOUND: "এই আইডির কোনো অ্যাকাউন্ট নেই",
+  VERSION_REQUIRED: "ভূমিকার বর্তমান সংস্করণ (expectedVersion) দিতে হবে",
+  VERSION_CONFLICT: "ভূমিকাটি বদলে গেছে; আবার পড়ে চেষ্টা করুন",
+  MEMBERSHIP_CHECK_FAILED: "সদস্যতা যাচাই করা যায়নি; কিছু বরাদ্দ হয়নি",
+  ACCOUNT_CHECK_FAILED: "অ্যাকাউন্ট যাচাই করা যায়নি; কিছু বরাদ্দ হয়নি",
 };
-
-const MAX_SESSION_CONTEXTS = 10_000;
 
 const LOGIN_AUDIT_OUTCOMES = Object.freeze({
   success: "success",
@@ -347,6 +750,151 @@ export async function createWiredApp({
   automationDeps = {},
   analyticsDeps = {},
   auditDeps = {},
+  // Steps 96-115 host seams: balanceDeps { snapshots, onAlert,
+  // enabled, maxEntries } (ledger truth stays money.wallet),
+  // billingPlanDeps { service, usagePort } (paymentAvailable is
+  // forced false here — no merchant adapter is wired),
+  // paymentAdapterDeps { service, providers, ledgerPort,
+  // invoicePort, returnUrlOrigins } (host-only merchant
+  // registration; default registers none).
+  balanceDeps = {},
+  billingPlanDeps = {},
+  paymentAdapterDeps = {},
+  invoiceDeps = {},
+  // Steps 116-140 host seams: webhookDeps { service, providers,
+  // attemptPort, invoicePort, ledgerPort }, refundDeps { service,
+  // providers, invoicePort, ledgerPort, entitlementPort },
+  // payoutDeps { service, provider, ledger, destinations },
+  // taxDeps { service, tenantProfile }, searchCoreDeps { service,
+  // sourcePort }. Defaults register no provider and bind only the
+  // real same-store ports named in the header; absent providers/ports
+  // answer honest blocked states, never fake success.
+  webhookDeps = {},
+  refundDeps = {},
+  payoutDeps = {},
+  taxDeps = {},
+  searchCoreDeps = {},
+  // Steps 141-165 host seams: rateLimitDeps { service, store, rules,
+  // auditPort, enabled } (store defaults to the server limiter's
+  // shared store; enabled defaults to rateLimit.enabled),
+  // observabilityDeps { service, notifyPort, auditPort },
+  // backupDeps { service, sourcePort, storagePort, keyPort,
+  // auditPort, alertPort, scheduleIntervalMs } (ports unbound by
+  // default -> honest 503), restoreDrillDeps { service, backupPort,
+  // restorePort, auditPort } (backupPort defaults to the real backup
+  // service; restorePort unbound -> honest 503),
+  // errorCatalogDeps { service, extraEntries, legacyEntries }.
+  rateLimitDeps = {},
+  observabilityDeps = {},
+  backupDeps = {},
+  restoreDrillDeps = {},
+  errorCatalogDeps = {},
+  // Steps 166-190 host seams: accessibilityDeps { service, now },
+  // apiContractDeps { service, now }, dataModelDeps { service,
+  // extraDefinitions }, migrationDeps { service, applied,
+  // runnerPort, backupPort, auditPort, alertPort } (backup/audit/
+  // alert default to the real backup service + observability;
+  // runnerPort host-only, see wiring-steps-0181-0185),
+  // rollbackDeps { service, backupPort, drillPort, executorPort,
+  // approvalPort, auditPort, store } (backup defaults to the real
+  // backup service; the rest unbound -> honest 503 gates).
+  accessibilityDeps = {},
+  apiContractDeps = {},
+  dataModelDeps = {},
+  migrationDeps = {},
+  rollbackDeps = {},
+  // Steps 191-215 host seams: killSwitchDeps { service, flags,
+  // auditPort } (no flag seeded, audit unbound -> change 503),
+  // secretsDeps { service, definitions, vaultPort, consumerPort,
+  // auditPort } (none declared/bound by default),
+  // verificationDeps { service, accountPort, auditPort, kycPort,
+  // filePort } (account/audit default to identity + tenant audit
+  // chain; kyc/file unbound -> honest 503),
+  // onboardingDeps { service, structurePort, subdomainPort,
+  // verificationPort } (subdomain defaults to tenant slug +
+  // reserved names; EIIN verification unbound),
+  // classDeps { service, auditSink } (auditSink defaults to the
+  // tenant audit chain).
+  killSwitchDeps = {},
+  secretsDeps = {},
+  verificationDeps = {},
+  onboardingDeps = {},
+  classDeps = {},
+  // Steps 216-240 host seams: sectionDeps { service, auditSink,
+  // classLookup }, subjectDeps { service, auditSink, classDirectory,
+  // enrollmentDirectory, guardianDirectory }, routineDeps { service,
+  // auditSink, assignmentChecker }, teacherInvitationDeps { service,
+  // auditSink, notifier, institutionDirectory, subjectDirectory,
+  // accountDirectory }, websiteDraftDeps { service, auditSink,
+  // themes }. Audit + class/subject ports default to the real
+  // tenant audit chain and classes/subjects stores; notifier,
+  // institutionDirectory and accountDirectory stay unbound by
+  // default (honest blocked states, never fake sent/verified).
+  sectionDeps = {},
+  subjectDeps = {},
+  routineDeps = {},
+  teacherInvitationDeps = {},
+  websiteDraftDeps = {},
+  // Steps 241-265 host seams: academicAttendanceDeps { service,
+  // auditSink, rosterChecker, calendarChecker }, noticeDeps
+  // { service, auditSink, audienceChecker, attachmentChecker },
+  // institutionExamDeps { service, auditSink }. Audit + roster +
+  // audience default to the real tenant audit chain and class/
+  // section stores; calendar/attachment stay unbound by default.
+  academicAttendanceDeps = {},
+  noticeDeps = {},
+  institutionExamDeps = {},
+  // Steps 266-290 host seams: institutionResultDeps { service,
+  // auditSink }, questionBankDeps { service, auditSink },
+  // certificateDeps { service, auditSink }, childSafetyDeps
+  // { service, auditSink }, courseCatalogDeps { service, auditSink,
+  // entitlements }. Audit defaults to the tenant audit chain;
+  // entitlements stay unbound by default (paid = pending_payment).
+  institutionResultDeps = {},
+  questionBankDeps = {},
+  certificateDeps = {},
+  childSafetyDeps = {},
+  courseCatalogDeps = {},
+  // Steps 291-315 host seams: lessonDeps { service, auditSink,
+  // entitlements, exercises, media, externalAllowlist },
+  // bookCatalogDeps { service, auditSink, entitlements,
+  // fileDelivery }, progressDeps { service, auditSink, structure,
+  // enrollments, guardianLinks, teacherScope,
+  // completionVerifier }, assessmentDeps { service, auditSink,
+  // courseAccess }, languageLearningDeps { service, auditSink,
+  // contentSource, evidenceVerifier, speechJudge, childSafety,
+  // srsPort }. Audit defaults to the tenant audit chain; lesson
+  // enrollment access, progress structure/enrollments/guardian/
+  // teacher scope, assessment course access and language
+  // child-safety check default to the real course-catalog /
+  // child-safety / class stores. Book entitlements + file
+  // delivery, lesson exercises/media, progress completion
+  // verifier and language content/evidence/speech/SRS stay
+  // unbound by default (honest blocked states).
+  lessonDeps = {},
+  bookCatalogDeps = {},
+  progressDeps = {},
+  assessmentDeps = {},
+  languageLearningDeps = {},
+  // Steps 316-340 host seams: practiceDeps { service, auditSink,
+  // questionSource, writtenGrader, guardianLinks, roster },
+  // mistakeNotebookDeps { service, auditSink, attempts,
+  // guardianLinks, teacherScope }, streakDeps { service,
+  // auditSink, activityVerifier, guardianLinks, teacherScope,
+  // learnerProfiles }, aiTeacherDeps { service, auditSink,
+  // provider, lessonSource, examState }, guardianLinkDeps
+  // { service, auditSink, evidencePort }. Audit defaults to the
+  // tenant audit chain; guardian/teacher scope, mistake attempts
+  // and streak activity verification default to the real
+  // verified-link / class / practice / assessment stores.
+  // Question source, written grader, learner profiles, AI
+  // provider/lesson/exam ports and guardian evidence stay
+  // unbound by default (honest blocked states).
+  practiceDeps = {},
+  mistakeNotebookDeps = {},
+  streakDeps = {},
+  aiTeacherDeps = {},
+  guardianLinkDeps = {},
   persistent = false,
   // Wave 17: { env } | { pool } | { adapter } — see postgres-wiring.js.
   // null (default) keeps the in-memory path exactly as before;
@@ -356,9 +904,14 @@ export async function createWiredApp({
   // workerIntervalMs? } — see mail-wiring.js. null (default) keeps
   // the no-mailer behaviour; server.js passes { env: process.env }.
   mail = null,
+  // Steps 16-20: { env } — WEBAUTHN_RP_ID/WEBAUTHN_RP_NAME/
+  // WEBAUTHN_ORIGINS; server.js passes process.env. Absent config
+  // mounts the routes answering honest 503 not_configured.
+  passkey = null,
   now = null,
 } = {}) {
   if (persistent && !(identityDeps.repo && tenantDeps.repo && rbacDeps.store &&
+      identityDeps.passwordRecovery?.store && tenantDeps.creation?.store &&
       learningDeps.service && coursesDeps.service && booksDeps.service &&
       (walletDeps.store || walletDeps.service) &&
       (billingDeps.store || billingDeps.service) && paymentsDeps.service &&
@@ -376,9 +929,12 @@ export async function createWiredApp({
       (earningDeps.service || earningDeps.store) &&
       filesDeps.service && auditDeps.service && domainsDeps.service &&
       languageDeps.service && ssoDeps.service && adsDeps.service &&
-      automationDeps.service && analyticsDeps.service)) {
+      automationDeps.service && analyticsDeps.service &&
+      balanceDeps.snapshots && billingPlanDeps.service &&
+      paymentAdapterDeps.service && invoiceDeps.service)) {
     throw new TypeError(
       "persistent: true requires injected identityDeps.repo, tenantDeps.repo, rbacDeps.store, " +
+      "identityDeps.passwordRecovery.store, tenantDeps.creation.store, " +
       "learningDeps.service, coursesDeps.service, booksDeps.service, " +
       "walletDeps.store/service, billingDeps.store/service, paymentsDeps.service, " +
       "communityDeps.service, chatDeps.service, supportDeps.service, " +
@@ -391,7 +947,8 @@ export async function createWiredApp({
       "bookingDeps.service, aiDeps.service/ledger, earningDeps.service/store, " +
       "filesDeps.service, auditDeps.service (+tenantId login chain), " +
       "domainsDeps.service, languageDeps.service, ssoDeps.service, " +
-      "adsDeps.service, automationDeps.service and analyticsDeps.service — " +
+      "adsDeps.service, automationDeps.service, analyticsDeps.service, " +
+      "balanceDeps.snapshots, billingPlanDeps.service, paymentAdapterDeps.service and invoiceDeps.service — " +
       "the in-memory defaults must never be declared durable",
     );
   }
@@ -402,6 +959,12 @@ export async function createWiredApp({
   // PG adapters or packages/db. Boot failures propagate — no
   // silent fallback to in-memory after DATABASE_URL was set.
   const callerAuditService = auditDeps.service;
+  // Steps 21-40 adapters must not split databases: the PostgreSQL
+  // recovery/creation stores are used only when the identity/tenant
+  // repository itself came from postgres wiring, never alongside a
+  // caller-injected repository that may live elsewhere.
+  const callerIdentityRepo = identityDeps.repo;
+  const callerTenantRepo = tenantDeps.repo;
   let pg = null;
   if (database !== null && database !== undefined) {
     if (typeof database !== "object") {
@@ -548,8 +1111,26 @@ export async function createWiredApp({
   // it without a restart.
   const termsRegistry = identityDeps.termsRegistry ??
     createDefaultTermsRegistry();
+  // The tenant-context binding lives on the session record (session
+  // design 2.7), written/read through the identity repository port
+  // (setSessionTenant / listSessions). identity.authenticate() does
+  // not return the session's tenantId and IdentityService exposes no
+  // setSessionTenant wrapper, so the wiring — which constructs the
+  // service — keeps the repository reference it injected. If
+  // identity later returns tenantId from authenticate() and exposes
+  // the wrapper, this reach-in and the per-request listSessions read
+  // below both go away.
+  const {
+    repo: injectedIdentityRepo,
+    passwordRecovery: passwordRecoveryOptions = {},
+    passkey: passkeyOptions = {},
+    profile: profileOptions = {},
+    avatar: avatarOptions = {},
+    ...identityRest
+  } = identityDeps;
+  const identityRepo = injectedIdentityRepo ?? new InMemoryIdentityRepository();
   const identity = new IdentityService({
-    repo: new InMemoryIdentityRepository(),
+    repo: identityRepo,
     termsRegistry,
     ...(now ? { now } : {}),
     ...(loginAuditBound
@@ -561,7 +1142,7 @@ export async function createWiredApp({
             ((error, event) => logger?.error?.("login audit append failed", error, event)),
         }
       : {}),
-    ...identityDeps,
+    ...identityRest,
   });
   // Wave 27: invite -> in-app notification. SEC-37: blind
   // identifier invites (ghost/unverified/member/at-cap) never reach
@@ -626,8 +1207,14 @@ export async function createWiredApp({
         `invite ${invite.id})`, err);
     }
   };
+  const {
+    repo: injectedTenantRepo,
+    creation: tenantCreationOptions = {},
+    ...tenantRest
+  } = tenantDeps;
+  const tenantRepo = injectedTenantRepo ?? new InMemoryTenantRepository();
   const tenant = new TenantService({
-    repo: new InMemoryTenantRepository(),
+    repo: tenantRepo,
     // Wave 26: invite-by-email/handle resolution. Host-only; the
     // tenant endpoint answers one uniform shape either way, so this
     // never becomes an existence oracle (SEC-37: the owner's invite
@@ -639,11 +1226,15 @@ export async function createWiredApp({
       identity.resolveAccountIdForInvite(kind, value),
     onInviteCreated: notifyTenantInvite,
     ...(now ? { now } : {}),
-    ...tenantDeps,
+    ...tenantRest,
   });
   // Postgres mode injects a write-through-wrapped service
   // (rbacDeps.service); in-memory mode builds one over the store.
-  const { service: injectedRbac, ...rbacOptions } = rbacDeps;
+  const {
+    service: injectedRbac,
+    permissionMatrix: permissionMatrixOptions = {},
+    ...rbacOptions
+  } = rbacDeps;
   const rbac = injectedRbac ?? new RbacService({
     store: new RbacStore(),
     ...(now ? { now: () => now().getTime() } : {}),
@@ -658,19 +1249,158 @@ export async function createWiredApp({
     ssoDeps.service.userProfileProvider = identityUserProfileProvider(identity);
   }
 
-  // sessionId -> { accountId, tenantId }; insertion order = eviction order.
-  const sessionContexts = new Map();
-  const bindContext = (sessionId, accountId, tenantId) => {
-    if (!sessionId || !accountId || !tenantId) return;
-    sessionContexts.delete(sessionId);
-    sessionContexts.set(sessionId, { accountId, tenantId });
-    while (sessionContexts.size > MAX_SESSION_CONTEXTS) {
-      sessionContexts.delete(sessionContexts.keys().next().value);
+  // ---- steps 21-25 / 31-35 / 36-40 construction ----
+  // PostgreSQL adapters only when the repository itself came from
+  // postgres wiring (see callerIdentityRepo/callerTenantRepo above);
+  // a caller-injected repository keeps the repository-mode adapters
+  // even when a database is configured for other modules.
+  const recoveryDb = pg && !callerIdentityRepo ? pg.serviceAdapter : null;
+  const creationDb = pg && !callerTenantRepo ? pg.serviceAdapter : null;
+  const passwordRecovery = buildPasswordRecovery({
+    identity,
+    identityRepo,
+    db: recoveryDb,
+    // configured mirrors identity's real mailer: the server mail
+    // bundle's, or a caller-injected identityDeps.mailer.
+    mailerConfigured: Boolean(identityRest.mailer),
+    sendPasswordChangedNotice:
+      serverMail?.sendPasswordChangedNotice ??
+      (typeof identityRest.mailer?.sendPasswordChangedNotice === "function"
+        ? (email) => identityRest.mailer.sendPasswordChangedNotice(email)
+        : null),
+    options: passwordRecoveryOptions,
+    now,
+    logger,
+  });
+  const permissionMatrix = buildPermissionMatrix({
+    rbac, options: permissionMatrixOptions, now,
+  });
+  // Steps 16-20 passkey construction (passkey-wiring.js). The
+  // PostgreSQL repository is used only when the identity repository
+  // itself came from postgres wiring (recoveryDb rule above);
+  // partial WEBAUTHN_* config throws here and aborts boot.
+  const passkeyWiring = buildPasskey({
+    identity,
+    identityRepo,
+    db: recoveryDb,
+    options: passkeyOptions,
+    envBundle: passkey,
+    audit: auditConfigured
+      ? { service: auditDeps.service, tenantId: auditDeps.tenantId }
+      : null,
+    persistent,
+    now,
+    logger,
+  });
+  const tenantCreation = buildTenantCreation({
+    tenant,
+    tenantRepo,
+    identity,
+    db: creationDb,
+    tenantConfig: tenantRest.config ?? {},
+    planLimits: tenantRest.planLimits,
+    options: tenantCreationOptions,
+    now,
+  });
+  // Steps 46-50: one joint reserved-names service gates tenant
+  // creation (slug + institution name), handle registration and
+  // the subdomain layer; fail-closed on any check failure.
+  const reservedNames = createReservedNamesWiring({
+    db: creationDb,
+    resolvePlatformPermissions: (accountId) =>
+      rbac.effectivePermissions(accountId, { scope: "platform" }),
+    logger,
+  });
+  if (creationDb) await reservedNames.hydrate();
+  let domainsDynamicRef = null;
+  const reservedGate = async (context, name) => {
+    // Names added through the old domains reserved route block
+    // every entry point too — one list, not two.
+    if (domainsDynamicRef?.has?.(String(name).trim().toLowerCase())) {
+      throw new HttpError(422, "NAME_RESERVED",
+        "This name is reserved or too similar to a reserved name.",
+        "এই নাম সংরক্ষিত, অথবা সংরক্ষিত নামের খুব কাছাকাছি।",
+        { field: context });
+    }
+    try {
+      await reservedNames.assertAllowed(context, name);
+    } catch (err) {
+      throw new HttpError(err.status ?? 503, err.code ?? "RESERVED_LIST_UNAVAILABLE",
+        err.message, err.messageBn ?? "নাম যাচাই সাময়িকভাবে বন্ধ আছে।",
+        err.details ?? undefined);
     }
   };
-  const clearContexts = (predicate) => {
-    for (const [sessionId, binding] of sessionContexts) {
-      if (predicate(sessionId, binding)) sessionContexts.delete(sessionId);
+  // Steps 56-60 avatar + 51-55 profile. No storage/processor/
+  // scanner provider is configured by default: avatar publish
+  // answers honest blocked_* 503, never a fake publish. Caller
+  // injects providers via identityDeps.avatar.
+  let profileServiceRef = null;
+  const avatarWiring = createAvatarWiring({ ...avatarOptions, logger,
+    canViewAvatar: async (accountId) => {
+      if (!profileServiceRef) return false;
+      const view = await profileServiceRef.getOwnProfile(accountId);
+      return view?.visibility?.avatar === "public";
+    } });
+  let sessionConfigRef = null;
+  const profileWiring = createProfileWiring({
+    ...(recoveryDb ? { db: recoveryDb } : { identityRepo }),
+    identity, tenant, rbac,
+    avatarPort: avatarWiring.avatarPort,
+    resolveViewer: async (ctx) => {
+      if (!sessionConfigRef) return null;
+      const token = sessionTokenFromHeaders(ctx.headers, sessionConfigRef);
+      if (!token) return null;
+      try {
+        const verified = await identity.authenticate(token);
+        const sessions = await identityRepo.listSessions(verified.accountId);
+        const mine = sessions.find((s) => s.id === verified.sessionId);
+        return { accountId: verified.accountId, tenantId: mine?.tenantId ?? null };
+      } catch { return null; }
+    },
+    ...profileOptions,
+  });
+
+  // Tenant context on the session record (session design 2.7). No
+  // process-local map and no silent eviction: the binding is the
+  // session row's tenantId, written with setSessionTenant (own live
+  // session only) and read back per request. authenticate() does
+  // not return tenantId (see identityRepo above), so the read is
+  // listSessions(accountId) + find by session id — the account's own
+  // sessions only, so a binding can never be read across accounts.
+  const nowIso = () => (now ? now() : new Date()).toISOString();
+
+  // Bind after tenant create / context switch. A failed write is an
+  // error, never a success claim (2.7): the tenant operation itself
+  // committed, but the answer must not pretend the context stuck —
+  // the client re-reads /auth/me and sees the truth.
+  const bindContext = async (sessionId, accountId, tenantId) => {
+    if (!sessionId || !accountId || !tenantId) {
+      throw new Error("tenant context bind requires session, account and tenant");
+    }
+    const bound = await identityRepo.setSessionTenant(
+      accountId, sessionId, tenantId, nowIso());
+    if (!bound) {
+      throw new Error("tenant context bind failed: session is not live");
+    }
+  };
+
+  // Clear one session's binding. Failure is logged and reported to
+  // the caller as false; the request still proceeds contextless
+  // (tenant paths fail closed, ordinary paths are not blocked).
+  const clearContext = async (accountId, sessionId, why) => {
+    try {
+      const cleared = await identityRepo.setSessionTenant(
+        accountId, sessionId, null, nowIso());
+      if (!cleared) {
+        logger?.error?.(
+          `tenant context clear did not apply (${why}, session ${sessionId})`);
+        return false;
+      }
+      return true;
+    } catch (err) {
+      logger?.error?.(
+        `tenant context clear failed (${why}, session ${sessionId})`, err);
+      return false;
     }
   };
 
@@ -683,17 +1413,39 @@ export async function createWiredApp({
       return null; // revoked/expired/closed: plain 401, no detail leak
     }
     let tenantId = null;
-    const binding = sessionContexts.get(verified.sessionId);
-    if (binding && binding.accountId === verified.accountId) {
+    // Prefer a tenantId on the authenticate() answer if identity
+    // ever returns one; today it does not, so read the record.
+    let boundTenantId = typeof verified.tenantId === "string" && verified.tenantId !== ""
+      ? verified.tenantId : null;
+    if (boundTenantId === null && verified.tenantId === undefined) {
+      try {
+        const sessions = await identityRepo.listSessions(verified.accountId);
+        const mine = sessions.find((s) => s.id === verified.sessionId);
+        boundTenantId = typeof mine?.tenantId === "string" && mine.tenantId !== ""
+          ? mine.tenantId : null;
+      } catch (err) {
+        // Binding unreadable: proceed contextless (tenant gates deny)
+        // rather than failing every authenticated request, and log —
+        // never silently invent or keep a context.
+        logger?.error?.(
+          `tenant context read failed (session ${verified.sessionId})`, err);
+        boundTenantId = null;
+      }
+    }
+    if (boundTenantId !== null) {
       try {
         // Revalidate membership + status every request: removal or
-        // suspension unbinds immediately, no stale context survives.
-        tenantId = (await tenant.switchContext(verified.accountId, binding.tenantId)).tenantId;
+        // suspension unbinds, no stale context survives (2.7).
+        tenantId = (await tenant.switchContext(verified.accountId, boundTenantId)).tenantId;
       } catch {
-        sessionContexts.delete(verified.sessionId);
+        // Membership/status no longer validates: clear the binding
+        // from the record and proceed contextless. A failed clear
+        // is logged inside clearContext; the request is contextless
+        // either way.
+        await clearContext(verified.accountId, verified.sessionId,
+          "membership revalidation failed");
+        tenantId = null;
       }
-    } else if (binding) {
-      sessionContexts.delete(verified.sessionId);
     }
     return {
       accountId: verified.accountId, sessionId: verified.sessionId, tenantId,
@@ -703,11 +1455,1310 @@ export async function createWiredApp({
     };
   };
 
+  // ---- steps 141-165 construction (before createApp: the category
+  // rate-limit layer and the observability feed plug into app.js) ----
+  const platformCan = (ctx, code) => Boolean(ctx?.accountId) &&
+    rbac.can(ctx.accountId, code, { tenantId: null }) === true;
+  const nowMs = () => (now ? now().getTime() : Date.now());
+  const rateLimitConfig141 = normalizeRateLimitConfig(effectiveRateLimit);
+
+  // 161-165: error catalog; bound as the active envelope catalog so
+  // host-registered codes enrich answers too.
+  const errors161 = createErrorCatalogWiring({
+    ...errorCatalogDeps,
+    isPlatformAdmin: (ctx) =>
+      platformCan(ctx, "platform.system.configure"),
+  });
+  setActiveErrorCatalog(errors161.service);
+
+  // 146-150: observability. notify/audit ports host-only (no alert
+  // destination, no designated platform audit chain yet).
+  const observability146 = createObservabilityWiring({
+    ...observabilityDeps,
+    ...(observabilityDeps.now ? {} : { now: nowMs }),
+    resolveRole: (ctx) =>
+      platformCan(ctx, "platform.system.configure") ? "platform_admin"
+      : platformCan(ctx, "platform.audit.read") &&
+          platformCan(ctx, "platform.reserved_names.manage")
+        ? "operations" : "member",
+    beforeHealth: async () => {
+      await observability146.service.runHealthChecks();
+      if (requestMetrics.total > 0) {
+        await observability146.service.recordMetric({
+          name: "request_count", value: requestMetrics.total });
+        await observability146.service.recordMetric({
+          name: "error_count", value: requestMetrics.errors });
+        await observability146.service.recordMetric({
+          name: "latency_ms",
+          value: Math.round(requestMetrics.latencyTotalMs /
+            Math.max(1, requestMetrics.total)) });
+      }
+    },
+  });
+  const recordObservabilityError = (input) => {
+    try { observability146.service.recordError(input); }
+    catch { /* a bad label must never break the caller */ }
+  };
+  // Request/error/latency aggregates fed by the app.js pipeline hook.
+  const requestMetrics = { total: 0, errors: 0, latencyTotalMs: 0 };
+  const onRequestComplete = ({ method, path, route, status,
+    errorCode, tenantId, durationMs }) => {
+    if (method === "OPTIONS" || path === "/health" ||
+        path?.startsWith("/health/")) return;
+    requestMetrics.total += 1;
+    requestMetrics.latencyTotalMs += durationMs ?? 0;
+    if (status >= 500) {
+      requestMetrics.errors += 1;
+      const moduleName = String(route ?? path ?? "")
+        .split("/").filter(Boolean)[2] ?? "api";
+      recordObservabilityError({
+        module: /^[a-z][a-z0-9_-]{1,63}$/.test(moduleName)
+          ? moduleName : "api",
+        code: /^[A-Z][A-Z0-9_]{1,63}$/.test(errorCode ?? "")
+          ? errorCode : "INTERNAL",
+        severity: "error",
+        tenantId: tenantId ?? null,
+        location: route ?? path ?? null,
+        context: { statusCode: status, method, route: route ?? path },
+      });
+    }
+  };
+
+  // 151-155: backup, ports honestly unbound unless the host binds
+  // them. The failure alert lands in the observability dashboard by
+  // default; an external alert destination is still unbound.
+  const backup151 = createBackupWiring({
+    ...backupDeps,
+    ...(backupDeps.now ? {} : { now: nowMs }),
+    ...(backupDeps.alertPort ? {} : {
+      alertPort: {
+        raise: (alert) => recordObservabilityError({
+          module: "backup",
+          code: /^[A-Z][A-Z0-9_]{1,63}$/.test(alert?.code ?? "")
+            ? alert.code : "INTERNAL",
+          severity: "critical",
+          location: "backup/run",
+        }),
+      },
+    }),
+    isPlatformAdmin: (ctx) =>
+      platformCan(ctx, "platform.system.configure"),
+  });
+
+  // 156-160: restore drills. backupPort defaults to the real backup
+  // service: real verification state/checksum/file count, but no
+  // table counts or migration version exist in the backup manifest
+  // yet, so a verified backup honestly stops at
+  // BACKUP_MANIFEST_INCOMPLETE. restorePort unbound by default.
+  const restore156 = createRestoreDrillWiring({
+    ...restoreDrillDeps,
+    ...(restoreDrillDeps.now ? {} : { now: nowMs }),
+    ...(restoreDrillDeps.backupPort ? {} : {
+      backupPort: {
+        getArtifact: async (id) => {
+          let runs;
+          try {
+            runs = backup151.service.listRuns(
+              { accountId: "system", role: "platform_admin" },
+              { limit: 100 }).runs;
+          } catch { return null; }
+          const run = runs.find((r) => r.id === id);
+          if (!run) return null;
+          return {
+            id: run.id,
+            verificationStatus: run.status === "verified"
+              ? "passed" : "failed",
+            encrypted: true,
+            checksum: run.artifact?.sha256 ?? "",
+            fileCount: run.artifact?.fileCount ?? null,
+            migrationVersion: null,
+            tableCounts: null,
+            includesSecretKeys: false,
+          };
+        },
+      },
+    }),
+    ...(restoreDrillDeps.auditPort ? {} : {
+      auditPort: {
+        record: async (event) => {
+          if (event?.type === "restore_drill.finished" &&
+              event.status !== "passed") {
+            recordObservabilityError({
+              module: "restore-drill",
+              code: event.status === "teardown_failed"
+                ? "TEARDOWN_FAILED" : "DRILL_NOT_PASSED",
+              severity: event.status === "teardown_failed"
+                ? "critical" : "error",
+              location: "restore-drills",
+            });
+          }
+        },
+      },
+    }),
+    resolveRole: (ctx) =>
+      platformCan(ctx, "platform.system.configure") ? "platform_admin"
+      : platformCan(ctx, "platform.audit.export") ? "security_auditor"
+      : platformCan(ctx, "platform.audit.read") &&
+          platformCan(ctx, "platform.reserved_names.manage")
+        ? "qa_engineer" : "member",
+  });
+
+  // 141-145: category rate limit over the same shared store as the
+  // server limiter when one exists (database mode or host-injected).
+  const rateLimit141 = createRateLimitWiring({
+    ...rateLimitDeps,
+    ...(rateLimitDeps.now ? {} : {
+      now: rateLimitConfig141.now ?? nowMs }),
+    ...(rateLimitDeps.store || rateLimitDeps.service ? {} : {
+      ...(rateLimitConfig141.store
+        ? { store: rateLimitConfig141.store } : {}) }),
+    enabled: rateLimitConfig141.enabled &&
+      rateLimitDeps.enabled !== false,
+    isPlatformAdmin: (ctx) =>
+      platformCan(ctx, "platform.system.configure"),
+  });
+
+  // Real probes, run fresh on each observability health read. A
+  // missing provider is degraded, never healthy; no measurement is
+  // invented (database/mail/backup state is read live).
+  observability146.service.registerProbe("api",
+    async () => ({ status: "healthy", latencyMs: 0 }));
+  observability146.service.registerProbe("database", async () => {
+    if (!pg) return { status: "degraded" }; // in-memory persistence
+    const check = await pg.databaseCheck();
+    return { status: check.ok ? "healthy" : "down",
+      ...(Number.isFinite(check.latencyMs)
+        ? { latencyMs: check.latencyMs } : {}) };
+  });
+  observability146.service.registerProbe("mail", async () => {
+    if (!serverMail) return { status: "degraded" }; // no provider
+    const readiness = serverMail.readiness();
+    return { status: readiness.ok ? "healthy"
+      : readiness.state === "send_failed" ? "down" : "degraded" };
+  });
+  observability146.service.registerProbe("backup", async () => {
+    const configured = backup151.portsConfigured;
+    if (!configured.source || !configured.storage || !configured.key)
+      return { status: "degraded" }; // ports unbound: no backup yet
+    try {
+      const summary = backup151.service.listRuns(
+        { accountId: "system", role: "platform_admin" }).summary;
+      return { status: summary.verified > 0 &&
+        summary.awaitingVerification === 0 ? "healthy" : "degraded" };
+    } catch { return { status: "degraded" }; }
+  });
+  observability146.service.registerProbe("rate-limit",
+    async () => ({ status: rateLimit141.enabled ? "healthy" : "degraded" }));
+
+  // ---- steps 166-190 construction ----
+  // Staff role mapping shared by api-contract / migrations /
+  // rollback (no new RBAC code): platform_admin holds
+  // platform.system.configure; qa staff is platform_ops
+  // (audit.read + reserved_names.manage, the restore-drill
+  // mapping); security_auditor is platform_auditor (audit.export).
+  // Module role names differ (qa vs qa_engineer), so each wiring
+  // gets its own resolver over this one classification.
+  const staffClass166 = (ctx) =>
+    platformCan(ctx, "platform.system.configure") ? "admin"
+    : platformCan(ctx, "platform.audit.export") ? "auditor"
+    : platformCan(ctx, "platform.audit.read") &&
+        platformCan(ctx, "platform.reserved_names.manage") ? "ops"
+    : "member";
+
+  // 166-170: accessibility report. Tenant-admin scope is the
+  // session-bound tenant + owner/admin membership record; without
+  // a tenant context a tenant admin reads nothing here.
+  const accessibility166 = createAccessibilityWiring({
+    ...accessibilityDeps,
+    resolveActor: async (ctx) => {
+      if (staffClass166(ctx) === "admin")
+        return { accountId: ctx.accountId, tenantId: null,
+          role: "platform_admin" };
+      if (ctx.tenantId) {
+        const role = await tenant.membershipRole(
+          ctx.tenantId, ctx.accountId).catch(() => null);
+        if (role === "owner" || role === "admin")
+          return { accountId: ctx.accountId, tenantId: ctx.tenantId,
+            role: "tenant_admin" };
+      }
+      return { accountId: ctx.accountId, tenantId: null,
+        role: "member" };
+    },
+  });
+
+  // 171-175: API contract. Writer admin-only live; qa = ops staff.
+  const apiContract171 = createApiContractWiring({
+    ...apiContractDeps,
+    resolveRole: (ctx) => staffClass166(ctx) === "admin"
+      ? "platform_admin"
+      : staffClass166(ctx) === "ops" ? "qa" : "member",
+  });
+
+  // 186-190 first: the unified status route (181-185) embeds the
+  // rollback section, so the rollback service must exist first.
+  // backupPort defaults to the real backup service (manifest has
+  // no migration version yet -> BACKUP_VERSION_MISMATCH, honest).
+  const rollback186 = createRollbackWiring({
+    ...rollbackDeps,
+    ...(rollbackDeps.now ? {} : { now: nowMs }),
+    ...(rollbackDeps.backupPort ? {} : {
+      backupPort: {
+        getArtifact: async (id) => {
+          let runs;
+          try {
+            runs = backup151.service.listRuns(
+              { accountId: "system", role: "platform_admin" },
+              { limit: 100 }).runs;
+          } catch { return null; }
+          const run = runs.find((r) => r.id === id);
+          if (!run) return null;
+          return {
+            id: run.id,
+            verificationStatus: run.status === "verified"
+              ? "passed" : "failed",
+            encrypted: true,
+            checksum: run.artifact?.sha256 ?? "",
+            migrationVersion: null,
+          };
+        },
+      },
+    }),
+    resolveRole: (ctx) => staffClass166(ctx) === "admin"
+      ? "platform_admin"
+      : staffClass166(ctx) === "ops" ? "qa_engineer"
+      : staffClass166(ctx) === "auditor" ? "security_auditor"
+      : "member",
+  });
+
+  // 181-185: migrations gate + unified status. backupPort defaults
+  // to the real backup service's latest verified run; audit/alert
+  // land in observability (external destination still unbound);
+  // runnerPort stays host-injected (see wiring-steps-0181-0185).
+  const migrations181 = createMigrationWiring({
+    ...migrationDeps,
+    ...(migrationDeps.now ? {} : { now: nowMs }),
+    rollbackService: rollback186.service,
+    ...(migrationDeps.backupPort ? {} : {
+      backupPort: {
+        latestVerified: async () => {
+          let runs;
+          try {
+            runs = backup151.service.listRuns(
+              { accountId: "system", role: "platform_admin" },
+              { limit: 100 }).runs;
+          } catch { return null; }
+          const run = runs.find((r) => r.status === "verified");
+          return run
+            ? { id: run.id, status: "verified",
+                verifiedAt: run.verifiedAt ?? null }
+            : null;
+        },
+      },
+    }),
+    ...(migrationDeps.auditPort ? {} : {
+      auditPort: {
+        record: (entry) => {
+          if (entry?.code) recordObservabilityError({
+            module: "migrations",
+            code: /^[A-Z][A-Z0-9_]{1,63}$/.test(entry.code)
+              ? entry.code : "INTERNAL",
+            severity: "error",
+            location: "admin/migrations",
+          });
+        },
+      },
+    }),
+    ...(migrationDeps.alertPort ? {} : {
+      alertPort: {
+        raise: (alert) => recordObservabilityError({
+          module: "migrations",
+          code: /^[A-Z][A-Z0-9_]{1,63}$/.test(alert?.code ?? "")
+            ? alert.code : "INTERNAL",
+          severity: "critical",
+          location: "admin/migrations",
+        }),
+      },
+    }),
+    resolveRole: (ctx) => staffClass166(ctx) === "admin"
+      ? "platform_admin"
+      : staffClass166(ctx) === "ops" ? "qa_engineer"
+      : staffClass166(ctx) === "auditor" ? "security_auditor"
+      : "member",
+  });
+
+  // 176-180: data model, migration status bound live to 181-185.
+  const dataModel176 = createDataModelWiring({
+    ...dataModelDeps,
+    isPlatformAdmin: (ctx) => staffClass166(ctx) === "admin",
+    migrationStatus: (actor) => migrations181.service.status(actor),
+  });
+
+  let hostGuardRef = null;
+  // Steps 96-100: balance mismatch alerts append to the tenant audit
+  // chain; the audit service registers with infra below, so the sink
+  // late-binds through this ref (null until then — a mismatch still
+  // answers 409 with no amount, alert or not). Steps 201-205 and
+  // 211-215 bind their audit ports to the same late ref; a call
+  // before infra registration throws and the module answers honest
+  // AUDIT_UNAVAILABLE with no mutation.
+  let auditRef = null;
+  const tenantAuditAppend = (entry) => {
+    if (!auditRef) throw new Error("audit service not registered yet");
+    return auditRef.append(entry);
+  };
+
+  // ---- steps 191-215 construction ----
+  // Staff classification reuses staffClass166 (admin/ops/auditor/
+  // member); architect/identity_reviewer have no staff grant and
+  // stay unbound, as in steps 166-190.
+  const killSwitch191 = createKillSwitchWiring({
+    ...killSwitchDeps,
+    resolveActor: (ctx) => ({
+      accountId: ctx.accountId,
+      tenantId: ctx.tenantId ?? null,
+      role: staffClass166(ctx) === "admin" ? "platform_admin"
+        : staffClass166(ctx) === "ops" ? "qa_engineer"
+        : staffClass166(ctx) === "auditor" ? "security_auditor"
+        : "member",
+    }),
+  });
+  const secrets196 = createSecretsWiring({
+    ...secretsDeps,
+    resolveActor: (ctx) => ({
+      accountId: ctx.accountId, tenantId: null,
+      role: staffClass166(ctx) === "admin" ? "platform_admin"
+        : staffClass166(ctx) === "auditor" ? "security_auditor"
+        : "member",
+    }),
+  });
+  // 201-205: accountPort = real identity (exists + not closed);
+  // auditPort = real per-tenant audit chain, pre-mutation.
+  const verification201 = createVerificationWiring({
+    ...verificationDeps,
+    ...(verificationDeps.accountPort ? {} : {
+      accountPort: {
+        getAccountStatus: async (accountId) =>
+          await identity.hasAccount(accountId) ? "active" : "closed",
+      },
+    }),
+    ...(verificationDeps.auditPort ? {} : {
+      auditPort: {
+        record: (event) => tenantAuditAppend({
+          tenantId: event.tenantId,
+          actorId: event.actorId,
+          actorType: "user",
+          action: event.type,
+          resourceType: "verification_case",
+          resourceId: event.caseId,
+          outcome: "success",
+          metadata: {
+            ...(event.subjectType
+              ? { subjectType: event.subjectType } : {}),
+            ...(event.reasonCode
+              ? { reasonCode: event.reasonCode } : {}),
+          },
+        }),
+      },
+    }),
+    resolveActor: async (ctx) => {
+      const roles = [];
+      if (staffClass166(ctx) === "admin") roles.push("platform_admin");
+      if (ctx.tenantId) {
+        const role = await tenant.membershipRole(
+          ctx.tenantId, ctx.accountId).catch(() => null);
+        if (role === "owner" || role === "admin")
+          roles.push("tenant_admin");
+      }
+      return { accountId: ctx.accountId,
+        tenantId: ctx.tenantId ?? null, roles };
+    },
+  });
+  // 206-210: subdomain availability = real tenant slug registry +
+  // reserved names; EIIN verification stays unbound by default.
+  const onboarding206 = createOnboardingWiring({
+    ...onboardingDeps,
+    ...(onboardingDeps.now ? {}
+      : { now: () => new Date(nowMs()).toISOString() }),
+    ...(onboardingDeps.subdomainPort ? {} : {
+      subdomainPort: {
+        checkAvailable: async (subdomain) => {
+          const verdict = await reservedNames.checker(
+            { name: subdomain, context: "subdomain" })
+            .catch(() => ({ reserved: true }));
+          if (verdict.reserved) return false;
+          try {
+            const slug = await tenant.checkSlugAvailable(subdomain);
+            return slug.available === true;
+          } catch {
+            return false; // reserved/invalid slug: not available
+          }
+        },
+      },
+    }),
+    resolveActor: (ctx) => ({
+      accountId: ctx.accountId,
+      isOps: staffClass166(ctx) === "admin" ||
+        staffClass166(ctx) === "ops",
+      role: staffClass166(ctx) === "admin" ? "platform_admin"
+        : staffClass166(ctx) === "ops" ? "ops" : "member",
+    }),
+  });
+  // 211-215: membership-derived class role; auditSink = tenant
+  // audit chain (synchronous append, rollback on failure inside
+  // the module).
+  const CLASS_ROLE_BY_MEMBERSHIP = {
+    owner: "owner", admin: "admin", manager: "staff",
+    member: "student", viewer: "guardian",
+  };
+  const classes211 = createClassWiring({
+    ...classDeps,
+    ...(classDeps.now ? {} : { now: () => new Date(nowMs()) }),
+    ...(classDeps.auditSink ? {} : {
+      auditSink: (entry) => tenantAuditAppend({
+        tenantId: entry.tenantId,
+        actorId: entry.actorId,
+        actorType: "user",
+        action: entry.action,
+        resourceType: "academic_class",
+        resourceId: entry.classId ?? undefined,
+        outcome: "success",
+        metadata: { ...(entry.detail ?? {}) },
+      }),
+    }),
+    resolveActor: async (ctx) => {
+      const membership = ctx.tenantId
+        ? await tenant.membershipRole(ctx.tenantId, ctx.accountId)
+            .catch(() => null)
+        : null;
+      if (ctx.tenantId && !membership)
+        throw new HttpError(403, "PERMISSION_DENIED",
+          "classes require membership of the bound tenant",
+          "এই প্রতিষ্ঠানের সদস্য না হলে ক্লাস ব্যবহার করা যাবে না",
+          { reason: "not_tenant_member" });
+      return { accountId: ctx.accountId,
+        tenantId: ctx.tenantId ?? null,
+        role: CLASS_ROLE_BY_MEMBERSHIP[membership] ?? "student" };
+    },
+  });
+  // ---- steps 216-240 construction ----
+  // Membership-derived actor shared by the five topics. Invitee and
+  // ops hints come from wiring-steps-0216-0240 special handlers:
+  // invitee role is forced (no manager power from another tenant),
+  // ops is staff-class only. Guardian childIds / routine class and
+  // section ids derive from real class/section membership records.
+  const academicActor = async (ctx, hint = {}) => {
+    if (hint.ops) {
+      const staff = staffClass166(ctx);
+      return { accountId: ctx.accountId, tenantId: ctx.tenantId ?? null,
+        role: "ops", isOps: staff === "admin" || staff === "ops" };
+    }
+    if (hint.invitee) {
+      const account = typeof teacherInvitationDeps.accountDirectory ===
+          "function"
+        ? await teacherInvitationDeps.accountDirectory(ctx.accountId)
+            .catch(() => null)
+        : null;
+      return { accountId: ctx.accountId,
+        tenantId: hint.tenantId ?? ctx.tenantId ?? null,
+        role: "invitee",
+        email: account?.email ?? null,
+        emailVerified: account?.emailVerified === true,
+        identityVerified: account?.identityVerified === true };
+    }
+    const membership = ctx.tenantId
+      ? await tenant.membershipRole(ctx.tenantId, ctx.accountId)
+          .catch(() => null)
+      : null;
+    if (ctx.tenantId && !membership)
+      throw new HttpError(403, "PERMISSION_DENIED",
+        "this section requires membership of the bound tenant",
+        "এই প্রতিষ্ঠানের সদস্য না হলে এই অংশ ব্যবহার করা যাবে না",
+        { reason: "not_tenant_member" });
+    const role = CLASS_ROLE_BY_MEMBERSHIP[membership] ?? "student";
+    const actor = { accountId: ctx.accountId,
+      tenantId: ctx.tenantId ?? null, role };
+    if (ctx.tenantId && (role === "student" || role === "guardian")) {
+      const classMembers = [...classes211.service.memberships.values()]
+        .filter((m) => m.tenantId === ctx.tenantId &&
+          m.status === "active");
+      const myClasses = classMembers
+        .filter((m) => m.accountId === ctx.accountId)
+        .map((m) => m.classId);
+      actor.classIds = [...new Set(myClasses)];
+      actor.childIds = role === "guardian"
+        ? [...new Set(classMembers
+            .filter((m) => myClasses.includes(m.classId) &&
+              m.role === "student")
+            .map((m) => m.accountId))]
+        : [];
+      actor.sectionIds = [];
+      // Section memberships join once sections216 exists (late ref).
+      if (sections216Ref) {
+        const sectionMembers =
+          [...sections216Ref.service.memberships.values()]
+            .filter((m) => m.tenantId === ctx.tenantId &&
+              m.status === "active");
+        actor.sectionIds = [...new Set(sectionMembers
+          .filter((m) => m.accountId === ctx.accountId ||
+            actor.childIds.includes(m.accountId))
+          .map((m) => m.sectionId))];
+        if (role === "guardian")
+          actor.childIds = [...new Set([...actor.childIds,
+            ...sectionMembers
+              .filter((m) => actor.sectionIds.includes(m.sectionId))
+              .map((m) => m.accountId)])];
+      }
+    }
+    return actor;
+  };
+  let sections216Ref = null;
+  const auditSinkFor = (resourceType, idField) => (entry) =>
+    tenantAuditAppend({
+      tenantId: entry.tenantId, actorId: entry.actorId,
+      actorType: "user", action: entry.action, resourceType,
+      resourceId: entry[idField] ?? undefined, outcome: "success",
+      metadata: { ...(entry.detail ?? {}) },
+    });
+  const classRecord = (classId) =>
+    classes211.service.classes.get(classId) ?? null;
+  const sections216 = createSectionWiring({
+    ...sectionDeps,
+    ...(sectionDeps.now ? {} : { now: () => new Date(nowMs()) }),
+    ...(sectionDeps.auditSink ? {}
+      : { auditSink: auditSinkFor("academic_section", "sectionId") }),
+    ...(sectionDeps.classLookup ? {} : {
+      classLookup: (tenantId, classId) => {
+        const cls = classRecord(classId);
+        return cls && cls.tenantId === tenantId ? cls : null;
+      },
+    }),
+    resolveActor: academicActor,
+  });
+  sections216Ref = sections216;
+  const subjects221 = createSubjectWiring({
+    ...subjectDeps,
+    ...(subjectDeps.now ? {} : { now: () => new Date(nowMs()) }),
+    ...(subjectDeps.auditSink ? {}
+      : { auditSink: auditSinkFor("academic_subject", "subjectId") }),
+    ...(subjectDeps.classDirectory ? {}
+      : { classDirectory: (classId) => classRecord(classId) }),
+    ...(subjectDeps.enrollmentDirectory ? {} : {
+      enrollmentDirectory: (accountId, classId) =>
+        [...classes211.service.memberships.values()].some((m) =>
+          m.classId === classId && m.accountId === accountId &&
+          m.role === "student" && m.status === "active"),
+    }),
+    ...(subjectDeps.guardianDirectory ? {} : {
+      // Guardian truth = guardian + student membership of one class
+      // (the classes 211-215 linkage), never a payload claim.
+      guardianDirectory: (guardianId, studentId) => {
+        const rows = [...classes211.service.memberships.values()]
+          .filter((m) => m.status === "active");
+        const guardianClasses = new Set(rows
+          .filter((m) => m.accountId === guardianId &&
+            m.role === "guardian").map((m) => m.classId));
+        return rows.some((m) => m.accountId === studentId &&
+          m.role === "student" && guardianClasses.has(m.classId));
+      },
+    }),
+    resolveActor: academicActor,
+  });
+  const routine236 = createRoutineWiring({
+    ...routineDeps,
+    ...(routineDeps.now ? {} : { now: () => new Date(nowMs()) }),
+    ...(routineDeps.auditSink ? {}
+      : { auditSink: auditSinkFor("academic_routine", "routineId") }),
+    ...(routineDeps.assignmentChecker ? {} : {
+      assignmentChecker: ({ tenantId, classId, subjectId, teacherId }) =>
+        [...subjects221.service.teacherAssignments.values()].some((a) => {
+          if (a.tenantId !== tenantId || a.teacherId !== teacherId ||
+              a.status !== "active") return false;
+          const link = subjects221.service.classSubjects
+            .get(a.classSubjectId);
+          return link && link.classId === classId &&
+            link.subjectId === subjectId && link.status === "active";
+        }),
+    }),
+    resolveActor: academicActor,
+  });
+  const teacherInvitations226 = createTeacherInvitationWiring({
+    ...teacherInvitationDeps,
+    ...(teacherInvitationDeps.now
+      ? {} : { now: () => new Date(nowMs()) }),
+    ...(teacherInvitationDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("teacher_invitation", "invitationId"),
+    }),
+    ...(teacherInvitationDeps.subjectDirectory ? {} : {
+      subjectDirectory: (tenantId, institutionId, subjectId) => {
+        const s = subjects221.service.subjects.get(subjectId);
+        return Boolean(s && s.tenantId === tenantId &&
+          s.institutionId === institutionId && s.status === "active");
+      },
+    }),
+    // notifier / institutionDirectory / accountDirectory: host-only,
+    // unbound by default (see header; portsBound states it).
+    resolveActor: academicActor,
+  });
+  const websiteDraft231 = createWebsiteDraftWiring({
+    ...websiteDraftDeps,
+    ...(websiteDraftDeps.now ? {} : { now: () => new Date(nowMs()) }),
+    ...(websiteDraftDeps.auditSink ? {}
+      : { auditSink: auditSinkFor("website_draft", "draftId") }),
+    resolveActor: academicActor,
+  });
+  // ---- steps 241-265 construction ----
+  // Enriched actor: membership role as above, plus real class/
+  // section scope and child links; a manager with teacher proof
+  // (class teacher membership, section teacher row, subject
+  // teacher assignment) acts as teacher for these topics only.
+  const classMembersOf = (tenantId) =>
+    [...classes211.service.memberships.values()]
+      .filter((m) => m.tenantId === tenantId && m.status === "active");
+  const childAccountIdsFor = (tenantId, accountId) => {
+    const rows = classMembersOf(tenantId);
+    const guardianClasses = new Set(rows
+      .filter((m) => m.accountId === accountId && m.role === "guardian")
+      .map((m) => m.classId));
+    return [...new Set(rows
+      .filter((m) => m.role === "student" &&
+        guardianClasses.has(m.classId))
+      .map((m) => m.accountId))];
+  };
+  const steps241Actor = async (ctx) => {
+    const actor = await academicActor(ctx);
+    if (!ctx.tenantId) return actor;
+    const rows = classMembersOf(ctx.tenantId);
+    const myRows = rows.filter((m) => m.accountId === ctx.accountId);
+    const sectionMembers =
+      [...sections216.service.memberships.values()]
+        .filter((m) => m.tenantId === ctx.tenantId &&
+          m.status === "active");
+    const sectionTeachers =
+      [...sections216.service.teachers.values()]
+        .filter((x) => x.tenantId === ctx.tenantId &&
+          x.status === "active");
+    const assignments =
+      [...subjects221.service.teacherAssignments.values()]
+        .filter((a) => a.tenantId === ctx.tenantId &&
+          a.status === "active" && a.teacherId === ctx.accountId);
+    const childIds = actor.role === "guardian"
+      ? childAccountIdsFor(ctx.tenantId, ctx.accountId) : [];
+    const classIds = new Set([
+      ...myRows.map((m) => m.classId),
+      ...rows.filter((m) => childIds.includes(m.accountId))
+        .map((m) => m.classId),
+      ...assignments.map((a) =>
+        subjects221.service.classSubjects.get(a.classSubjectId)?.classId)
+        .filter(Boolean),
+    ]);
+    const sectionIds = new Set([
+      ...sectionMembers
+        .filter((m) => m.accountId === ctx.accountId ||
+          childIds.includes(m.accountId))
+        .map((m) => m.sectionId),
+      ...sectionTeachers
+        .filter((x) => x.accountId === ctx.accountId)
+        .map((x) => x.sectionId),
+    ]);
+    const teacherProof = myRows.some((m) => m.role === "teacher") ||
+      sectionTeachers.some((x) => x.accountId === ctx.accountId) ||
+      assignments.length > 0;
+    return { ...actor,
+      role: actor.role === "staff" && teacherProof
+        ? "teacher" : actor.role,
+      userId: ctx.accountId, studentId: ctx.accountId,
+      childIds, childStudentIds: childIds,
+      childAccountIds: childIds,
+      classIds: [...classIds], sectionIds: [...sectionIds] };
+  };
+  const academicAttendance241 = createAcademicAttendanceWiring({
+    ...academicAttendanceDeps,
+    ...(academicAttendanceDeps.now
+      ? {} : { now: () => new Date(nowMs()) }),
+    ...(academicAttendanceDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("academic_attendance", "sessionId") }),
+    ...(academicAttendanceDeps.rosterChecker ? {} : {
+      rosterChecker: ({ tenantId, kind, classId, sectionId }) => {
+        if (kind !== "student") return null; // no teacher directory
+        if (sectionId) {
+          const sec = sections216.service.sections.get(sectionId);
+          if (!sec || sec.tenantId !== tenantId) return [];
+          return [...sections216.service.memberships.values()]
+            .filter((m) => m.sectionId === sectionId &&
+              m.status === "active")
+            .map((m) => m.accountId);
+        }
+        const cls = classRecord(classId);
+        if (!cls || cls.tenantId !== tenantId) return [];
+        return classMembersOf(tenantId)
+          .filter((m) => m.classId === classId && m.role === "student")
+          .map((m) => m.accountId);
+      },
+    }),
+    // calendarChecker: host-only, unbound by default.
+    resolveActor: steps241Actor,
+  });
+  const notice256 = createNoticeWiring({
+    ...noticeDeps,
+    ...(noticeDeps.now ? {} : { now: () => new Date(nowMs()) }),
+    ...(noticeDeps.auditSink ? {}
+      : { auditSink: auditSinkFor("notice", "noticeId") }),
+    ...(noticeDeps.audienceChecker ? {} : {
+      audienceChecker: ({ tenantId, audience }) => {
+        if (audience.kind === "class") {
+          const cls = classRecord(audience.classId);
+          return Boolean(cls && cls.tenantId === tenantId);
+        }
+        if (audience.kind === "section") {
+          const sec = sections216.service.sections
+            .get(audience.sectionId);
+          return Boolean(sec && sec.tenantId === tenantId &&
+            (!audience.classId || sec.classId === audience.classId));
+        }
+        return true; // all / role audiences need no store lookup
+      },
+    }),
+    // attachmentChecker: host-only, unbound by default.
+    resolveActor: steps241Actor,
+  });
+  const institutionExam261 = createInstitutionExamWiring({
+    ...institutionExamDeps,
+    ...(institutionExamDeps.now
+      ? {} : { now: () => new Date(nowMs()) }),
+    ...(institutionExamDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("institution_exam", "examId") }),
+    resolveActor: steps241Actor,
+  });
+  // ---- steps 266-290 construction ----
+  const institutionResult266 = createInstitutionResultWiring({
+    ...institutionResultDeps,
+    ...(institutionResultDeps.now
+      ? {} : { now: () => new Date(nowMs()) }),
+    ...(institutionResultDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("institution_result", "sheetId") }),
+    resolveActor: steps241Actor,
+  });
+  const questionBank271 = createQuestionBankWiring({
+    ...questionBankDeps,
+    ...(questionBankDeps.now
+      ? {} : { now: () => new Date(nowMs()) }),
+    ...(questionBankDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("question_bank", "questionId") }),
+    resolveActor: steps241Actor,
+  });
+  const certificate276 = createCertificateWiring({
+    ...certificateDeps,
+    ...(certificateDeps.now
+      ? {} : { now: () => new Date(nowMs()) }),
+    ...(certificateDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("certificate", "certificateId") }),
+    resolveActor: steps241Actor,
+  });
+  // Child-safety actor: teacherOfChildIds from real class teacher
+  // membership (students of classes this account teaches); guardian
+  // access inside the module comes only from its verified links.
+  const childSafetyActor = async (ctx) => {
+    const actor = await steps241Actor(ctx);
+    if (!ctx.tenantId) return actor;
+    const rows = classMembersOf(ctx.tenantId);
+    const taughtClasses = new Set(rows
+      .filter((m) => m.accountId === ctx.accountId &&
+        m.role === "teacher")
+      .map((m) => m.classId));
+    return { ...actor,
+      teacherOfChildIds: [...new Set(rows
+        .filter((m) => m.role === "student" &&
+          taughtClasses.has(m.classId))
+        .map((m) => m.accountId))] };
+  };
+  const childSafety281 = createChildSafetyWiring({
+    ...childSafetyDeps,
+    ...(childSafetyDeps.now
+      ? {} : { now: () => new Date(nowMs()) }),
+    ...(childSafetyDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("child_safety", "subjectId") }),
+    resolveActor: childSafetyActor,
+  });
+  // Course actor: map membership role to the course table; age
+  // claims from the child-safety store in this tenant (profile
+  // birth year + verified guardian link). No profile = unknown
+  // age (null), never an invented claim.
+  const courseCatalogActor = async (ctx) => {
+    const actor = await steps241Actor(ctx);
+    const role = actor.role === "admin" ? "institution_admin"
+      : actor.role === "owner" || actor.role === "teacher"
+        ? actor.role : "learner";
+    let ageYears = null, guardianConsent = false;
+    if (ctx.tenantId) {
+      const child = childSafety281.service.state.children.find(
+        (c) => c.tenantId === ctx.tenantId &&
+          c.childUserId === ctx.accountId);
+      if (child && Number.isSafeInteger(child.birthYear))
+        ageYears = new Date(nowMs()).getUTCFullYear() -
+          child.birthYear;
+      guardianConsent = childSafety281.service.state.guardianLinks
+        .some((l) => l.tenantId === ctx.tenantId &&
+          l.childUserId === ctx.accountId && l.status === "verified");
+    }
+    return { ...actor, role,
+      isChild: ageYears !== null && ageYears < 18,
+      guardianConsent, ageYears };
+  };
+  const courseCatalog286 = createCourseCatalogWiring({
+    ...courseCatalogDeps,
+    ...(courseCatalogDeps.now
+      ? {} : { now: () => new Date(nowMs()) }),
+    ...(courseCatalogDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("course_catalog", "courseId") }),
+    ageClaimsBound: true,
+    // entitlements: host-only, unbound by default.
+    resolveActor: courseCatalogActor,
+  });
+  // ---- steps 291-315 construction ----
+  // Verified guardian links only (child-safety store): the
+  // class-derived child ids steps241Actor carries are NOT used
+  // as guardian proof in this cycle.
+  const verifiedChildIdsFor = (tenantId, accountId) =>
+    [...new Set(childSafety281.service.state.guardianLinks
+      .filter((l) => l.tenantId === tenantId &&
+        l.guardianUserId === accountId && l.status === "verified")
+      .map((l) => l.childUserId))];
+  const ageClaimsFor = (ctx) => {
+    let ageYears = null, guardianConsent = false;
+    if (ctx.tenantId) {
+      const child = childSafety281.service.state.children.find(
+        (c) => c.tenantId === ctx.tenantId &&
+          c.childUserId === ctx.accountId);
+      if (child && Number.isSafeInteger(child.birthYear))
+        ageYears = new Date(nowMs()).getUTCFullYear() -
+          child.birthYear;
+      guardianConsent = childSafety281.service.state.guardianLinks
+        .some((l) => l.tenantId === ctx.tenantId &&
+          l.childUserId === ctx.accountId && l.status === "verified");
+    }
+    return { isChild: ageYears !== null && ageYears < 18,
+      guardianConsent, ageYears };
+  };
+  const steps291Actor = (mapRole) => async (ctx) => {
+    const actor = await steps241Actor(ctx);
+    const childIds = actor.role === "guardian" && ctx.tenantId
+      ? verifiedChildIdsFor(ctx.tenantId, ctx.accountId) : [];
+    return { ...actor, role: mapRole(actor.role),
+      ...ageClaimsFor(ctx),
+      childIds, childStudentIds: childIds,
+      linkedLearnerIds: childIds };
+  };
+  const adminOr = (actorRole, rest) =>
+    actorRole === "admin" ? "institution_admin" : rest;
+  // Real course-catalog enrollment truth: active only. A
+  // pending_payment enrollment (paid course, no entitlement
+  // port) opens no lesson, progress or assessment attempt.
+  const catalogEnrollment = (tenantId, courseId, learnerId) =>
+    courseCatalog286.service.state.enrollments.find(
+      (e) => e.tenantId === tenantId && e.courseId === courseId &&
+        e.learnerId === learnerId) ?? null;
+  const lesson291 = createLessonWiring({
+    ...lessonDeps,
+    ...(lessonDeps.now ? {} : { now: () => nowMs() }),
+    ...(lessonDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("lesson_experience", "experienceId") }),
+    ...(lessonDeps.entitlements ? {} : {
+      entitlements: {
+        hasLessonAccess: (tenantId, userId, courseId) =>
+          catalogEnrollment(tenantId, courseId, userId)
+            ?.status === "active",
+      } }),
+    // exercises/media: host-only, unbound by default.
+    ageClaimsBound: true,
+    resolveActor: steps291Actor((r) => adminOr(r,
+      r === "owner" || r === "teacher" ? r : "learner")),
+  });
+  const bookCatalog296 = createBookCatalogWiring({
+    ...bookCatalogDeps,
+    ...(bookCatalogDeps.now ? {} : { now: () => nowMs() }),
+    ...(bookCatalogDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("book_catalog", "bookId") }),
+    // entitlements/fileDelivery: host-only, unbound by default
+    // (paid stays pending_payment, file delivery blocked 503).
+    ageClaimsBound: true,
+    resolveActor: steps291Actor((r) => adminOr(r,
+      r === "owner" ? r
+        : r === "teacher" ? "author"
+          : r === "staff" ? "publisher" : "reader")),
+  });
+  const progress301 = createProgressWiring({
+    ...progressDeps,
+    ...(progressDeps.now ? {} : { now: () => nowMs() }),
+    ...(progressDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("learning_progress", "courseId") }),
+    ...(progressDeps.structure ? {} : {
+      structure: {
+        getCourse: (tenantId, courseId) => {
+          const course = courseCatalog286.service.state.courses
+            .find((c) => c.tenantId === tenantId &&
+              c.id === courseId);
+          if (!course) return null;
+          const modules = courseCatalog286.service.state.modules
+            .filter((m) => m.tenantId === tenantId &&
+              m.courseId === courseId)
+            .sort((x, y) => x.position - y.position);
+          return { id: course.id, titleBn: course.titleBn,
+            titleEn: course.titleEn,
+            editionNo: course.editionNo ?? null,
+            chapters: modules.map((m) => ({
+              id: m.id, titleBn: m.titleBn, titleEn: m.titleEn,
+              lessons: courseCatalog286.service.state.lessons
+                .filter((l) => l.tenantId === tenantId &&
+                  l.courseId === courseId && l.moduleId === m.id)
+                .sort((x, y) => x.position - y.position)
+                .map((l) => ({ id: l.id, titleBn: l.titleBn,
+                  titleEn: l.titleEn, kind: l.kind ?? "text",
+                  status: "active" })),
+            })) };
+        },
+      } }),
+    ...(progressDeps.enrollments ? {} : {
+      enrollments: {
+        getEnrollment: (tenantId, courseId, learnerId) =>
+          catalogEnrollment(tenantId, courseId, learnerId),
+        listForLearner: (tenantId, learnerId) =>
+          courseCatalog286.service.state.enrollments.filter(
+            (e) => e.tenantId === tenantId &&
+              e.learnerId === learnerId),
+        listForCourse: (tenantId, courseId) =>
+          courseCatalog286.service.state.enrollments.filter(
+            (e) => e.tenantId === tenantId &&
+              e.courseId === courseId),
+      } }),
+    ...(progressDeps.guardianLinks ? {} : {
+      guardianLinks: {
+        isVerifiedGuardian: (tenantId, guardianId, learnerId) =>
+          verifiedChildIdsFor(tenantId, guardianId)
+            .includes(learnerId),
+      } }),
+    ...(progressDeps.teacherScope ? {} : {
+      teacherScope: {
+        canViewLearner: (tenantId, teacherId, learnerId) => {
+          const rows = classMembersOf(tenantId);
+          const taught = new Set(rows
+            .filter((m) => m.accountId === teacherId &&
+              m.role === "teacher").map((m) => m.classId));
+          return rows.some((m) => m.accountId === learnerId &&
+            m.role === "student" && taught.has(m.classId));
+        },
+        listLearners: (tenantId, teacherId) => {
+          const rows = classMembersOf(tenantId);
+          const taught = new Set(rows
+            .filter((m) => m.accountId === teacherId &&
+              m.role === "teacher").map((m) => m.classId));
+          return [...new Set(rows
+            .filter((m) => m.role === "student" &&
+              taught.has(m.classId)).map((m) => m.accountId))];
+        },
+      } }),
+    // completionVerifier: host-only, unbound by default.
+    resolveActor: steps291Actor((r) => adminOr(r,
+      r === "student" || r === "staff" ? "learner" : r)),
+  });
+  const assessment306 = createAssessmentWiring({
+    ...assessmentDeps,
+    ...(assessmentDeps.now ? {} : { now: () => nowMs() }),
+    ...(assessmentDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("course_assessment", "assessmentId") }),
+    ...(assessmentDeps.courseAccess ? {} : {
+      courseAccess: (tenantId, courseId, learnerId) =>
+        catalogEnrollment(tenantId, courseId, learnerId)
+          ?.status === "active" }),
+    resolveActor: steps291Actor((r) => adminOr(r,
+      r === "owner" || r === "teacher" || r === "guardian"
+        ? r : "learner")),
+  });
+  const languageLearning311 = createLanguageLearningWiring({
+    ...languageLearningDeps,
+    ...(languageLearningDeps.now
+      ? {} : { now: () => nowMs() }),
+    ...(languageLearningDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("language_learning", "pathId") }),
+    ...(languageLearningDeps.childSafety ? {} : {
+      childSafety: {
+        check: ({ tenantId, learnerId, childSuitability,
+          minAge }) => {
+          const child = childSafety281.service.state.children
+            .find((c) => c.tenantId === tenantId &&
+              c.childUserId === learnerId);
+          if (!child) return { allowed: false };
+          const age = Number.isSafeInteger(child.birthYear)
+            ? new Date(nowMs()).getUTCFullYear() - child.birthYear
+            : null;
+          if (childSuitability === "adults_only" &&
+              (age === null || age < 18))
+            return { allowed: false };
+          if (age !== null && age < (minAge ?? 0))
+            return { allowed: false };
+          if (childSuitability === "guardian_required" &&
+              !childSafety281.service.state.guardianLinks.some(
+                (l) => l.tenantId === tenantId &&
+                  l.childUserId === learnerId &&
+                  l.status === "verified"))
+            return { allowed: false };
+          return { allowed: true };
+        },
+      } }),
+    // contentSource/evidenceVerifier/speechJudge/srsPort:
+    // host-only, unbound by default (blocked/unavailable).
+    ageClaimsBound: true,
+    resolveActor: steps291Actor((r) => adminOr(r,
+      r === "owner" || r === "teacher" || r === "guardian"
+        ? r : "learner")),
+  });
+  // ---- steps 316-340 construction ----
+  // Guardian link first: its active links join child-safety
+  // verified links as the only guardian proof this cycle uses
+  // (class-derived child ids are NOT used).
+  const guardianLink336 = createGuardianLinkWiring({
+    ...guardianLinkDeps,
+    ...(guardianLinkDeps.now ? {} : { now: () => nowMs() }),
+    ...(guardianLinkDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("guardian_link", "subjectId") }),
+    // evidencePort: host-only, unbound by default (503).
+    resolveActor: steps291Actor((r) => r),
+  });
+  const verifiedChildIds316 = (tenantId, accountId) =>
+    [...new Set([
+      ...verifiedChildIdsFor(tenantId, accountId),
+      ...guardianLink336.service.state.links
+        .filter((l) => l.tenantId === tenantId &&
+          l.guardianUserId === accountId && l.status === "active")
+        .map((l) => l.studentUserId),
+    ])];
+  const steps316Actor = (mapRole) => async (ctx) => {
+    const actor = await steps241Actor(ctx);
+    const childIds = actor.role === "guardian" && ctx.tenantId
+      ? verifiedChildIds316(ctx.tenantId, ctx.accountId) : [];
+    const age = ageClaimsFor(ctx);
+    return { ...actor, role: mapRole(actor.role), ...age,
+      ageBand: age.ageYears === null ? undefined
+        : age.ageYears < 13 ? "under13"
+        : age.ageYears < 18 ? "13-17" : "adult",
+      language: ctx.query?.locale === "en" ? "en" : "bn",
+      childIds, childStudentIds: childIds,
+      linkedLearnerIds: childIds, linkedChildIds: childIds };
+  };
+  const guardianLinks316 = {
+    isVerifiedGuardian: (tenantId, guardianId, learnerId) =>
+      verifiedChildIds316(tenantId, guardianId).includes(learnerId),
+    isGuardianOf: ({ tenantId, guardianId, learnerId }) =>
+      verifiedChildIds316(tenantId, guardianId).includes(learnerId),
+  };
+  const classLearnersOfTeacher = (tenantId, teacherId) => {
+    const rows = classMembersOf(tenantId);
+    const taught = new Set(rows
+      .filter((m) => m.accountId === teacherId &&
+        m.role === "teacher").map((m) => m.classId));
+    return [...new Set(rows
+      .filter((m) => m.role === "student" &&
+        taught.has(m.classId)).map((m) => m.accountId))];
+  };
+  const teacherScope316 = {
+    // Course-scoped summaries intersect class scope with active
+    // course enrollment; no courseId means the whole class scope.
+    listLearners: (tenantId, teacherId, courseId) => {
+      const learners = classLearnersOfTeacher(tenantId, teacherId);
+      if (!courseId) return learners;
+      return learners.filter((learnerId) =>
+        catalogEnrollment(tenantId, courseId, learnerId)
+          ?.status === "active");
+    },
+    canViewLearner: (tenantId, teacherId, learnerId) =>
+      classLearnersOfTeacher(tenantId, teacherId)
+        .includes(learnerId),
+  };
+  const practice316 = createPracticeWiring({
+    ...practiceDeps,
+    ...(practiceDeps.now ? {} : { now: () => nowMs() }),
+    ...(practiceDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("learning_practice", "sessionId") }),
+    ...(practiceDeps.guardianLinks ? {} : {
+      guardianLinks: guardianLinks316 }),
+    ...(practiceDeps.roster ? {} : {
+      roster: { canViewLearner: ({ tenantId, teacherId, learnerId }) =>
+        teacherScope316.canViewLearner(tenantId, teacherId,
+          learnerId) } }),
+    // questionSource/writtenGrader: host-only, unbound by
+    // default (503 / pending_review, never invented).
+    ageClaimsBound: true,
+    resolveActor: steps316Actor((r) => adminOr(r, r)),
+  });
+  // Mistake attempts: real recorded answers only — practice
+  // answers (feedback already revealed to the learner) and
+  // assessment answers whose reveal policy already lets the
+  // learner see the key. Held/hidden assessment keys never
+  // enter the notebook.
+  const recordedAttempts316 = (tenantId, learnerId) => {
+    const rows = [];
+    const practice = practice316.service.state;
+    for (const ans of practice.answers) {
+      if (ans.tenantId !== tenantId || ans.learnerId !== learnerId ||
+          !["correct", "wrong"].includes(ans.outcome)) continue;
+      const session = practice.sessions.find(
+        (s) => s.id === ans.sessionId);
+      const item = practice.items.find((i) =>
+        i.tenantId === tenantId && i.setId === session?.setId &&
+        i.itemId === ans.itemId);
+      if (!item) continue;
+      const label = (options, id) =>
+        options.find((o) => o.id === id)?.labelEn ?? id;
+      let givenAnswer = null, correctAnswer = null;
+      if (item.type === "mcq") {
+        givenAnswer = label(item.options, ans.normalized?.optionId);
+        correctAnswer = label(item.options, item.correctOptionId);
+      } else if (item.type === "fill_blank") {
+        givenAnswer = ans.normalized?.text ?? null;
+        correctAnswer = item.acceptedAnswers[0] ?? null;
+      } else if (item.type === "matching") {
+        const pairText = (pairs) => item.pairs.map((pr) =>
+          `${pr.leftEn ?? pr.leftId}=${pairs?.[pr.leftId] ?? ""}`)
+          .join(", ");
+        givenAnswer = pairText(ans.normalized?.pairs);
+        correctAnswer = item.pairs.map((pr) =>
+          `${pr.leftEn ?? pr.leftId}=${pr.rightEn ?? pr.rightId}`)
+          .join(", ");
+      } else if (item.type === "written") {
+        givenAnswer = ans.normalized?.text ?? null;
+        correctAnswer = item.modelAnswer;
+      }
+      rows.push({
+        attemptId: ans.id, learnerId,
+        courseId: session?.courseId ?? null,
+        topicId: ans.topicId, topicTitleBn: ans.topicBn,
+        topicTitleEn: ans.topicEn,
+        questionId: ans.itemId,
+        questionTextBn: item.promptBn, questionTextEn: item.promptEn,
+        isCorrect: ans.outcome === "correct",
+        givenAnswer, correctAnswer,
+        explanationBn: item.explanationBn,
+        explanationEn: item.explanationEn,
+        recordedAt: ans.answeredAt,
+      });
+    }
+    const assessment = assessment306.service.state;
+    for (const attempt of assessment.attempts) {
+      if (attempt.tenantId !== tenantId ||
+          attempt.learnerId !== learnerId ||
+          attempt.status === "in_progress") continue;
+      const asm = assessment.assessments.find(
+        (x) => x.id === attempt.assessmentId);
+      if (!asm) continue;
+      const released = asm.resultRelease === "immediate" ||
+        asm.resultsReleased;
+      const reveal = asm.showAnswers === "after_submit" ||
+        (asm.showAnswers === "after_release" && released);
+      if (!reveal) continue;
+      for (const ans of assessment.answers) {
+        if (ans.tenantId !== tenantId ||
+            ans.attemptId !== attempt.id) continue;
+        const q = assessment.questions.find(
+          (x) => x.id === ans.questionId && !x.voided);
+        if (!q || q.type === "written" ||
+            !(ans.selectedOptionIds?.length > 0)) continue;
+        const sel = ans.selectedOptionIds;
+        const text = (ids) => ids.map((id) =>
+          q.options.find((o) => o.id === id)?.textEn ?? id)
+          .join(", ");
+        rows.push({
+          attemptId: `${attempt.id}.${q.id}`, learnerId,
+          courseId: asm.courseId, questionId: q.id,
+          questionTextBn: q.promptBn, questionTextEn: q.promptEn,
+          isCorrect: sel.length === q.correctOptionIds.length &&
+            sel.every((s) => q.correctOptionIds.includes(s)),
+          givenAnswer: text(sel),
+          correctAnswer: text(q.correctOptionIds),
+          explanationBn: q.explanationBn,
+          explanationEn: q.explanationEn,
+          recordedAt: attempt.submittedAt,
+        });
+      }
+    }
+    return rows;
+  };
+  const mistakeNotebook321 = createMistakeNotebookWiring({
+    ...mistakeNotebookDeps,
+    ...(mistakeNotebookDeps.now ? {} : { now: () => nowMs() }),
+    ...(mistakeNotebookDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("mistake_notebook", "learnerId") }),
+    ...(mistakeNotebookDeps.attempts ? {} : {
+      attempts: { listRecordedAttempts: recordedAttempts316 } }),
+    ...(mistakeNotebookDeps.guardianLinks ? {} : {
+      guardianLinks: guardianLinks316 }),
+    ...(mistakeNotebookDeps.teacherScope ? {} : {
+      teacherScope: teacherScope316 }),
+    resolveActor: steps316Actor((r) => adminOr(r, r)),
+  });
+  // Streak activity verification: sourceRef is the recorded row
+  // id in the owning store; anything else is not verified.
+  const verifyActivity316 = ({ tenantId, learnerId, type,
+    sourceRef }) => {
+    const practice = practice316.service.state;
+    if (type === "practice_completed")
+      return practice.sessions.some((s) =>
+        s.tenantId === tenantId && s.learnerId === learnerId &&
+        s.id === sourceRef && s.status === "completed");
+    if (type === "exercise_submitted")
+      return practice.answers.some((x) =>
+        x.tenantId === tenantId && x.learnerId === learnerId &&
+        x.id === sourceRef && x.outcome !== "skipped");
+    if (type === "assessment_submitted")
+      return assessment306.service.state.attempts.some((x) =>
+        x.tenantId === tenantId && x.learnerId === learnerId &&
+        x.id === sourceRef && x.status !== "in_progress");
+    if (type === "review_completed")
+      return mistakeNotebook321.service.state.reviews.some((x) =>
+        x.tenantId === tenantId && x.learnerId === learnerId &&
+        x.id === sourceRef);
+    if (type === "lesson_completed")
+      return lesson291.service.state.progress.some((x) =>
+        x.tenantId === tenantId && x.learnerId === learnerId &&
+        x.id === sourceRef);
+    return false;
+  };
+  const streak326 = createStreakWiring({
+    ...streakDeps,
+    ...(streakDeps.now ? {} : { now: () => nowMs() }),
+    ...(streakDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("learning_streak", "learnerId") }),
+    ...(streakDeps.activityVerifier ? {} : {
+      activityVerifier: { verify: verifyActivity316 } }),
+    ...(streakDeps.guardianLinks ? {} : {
+      guardianLinks: guardianLinks316 }),
+    ...(streakDeps.teacherScope ? {} : {
+      teacherScope: teacherScope316 }),
+    // learnerProfiles: host-only, unbound by default (declared
+    // Asia/Dhaka default, echoed in every answer).
+    resolveActor: steps316Actor((r) => adminOr(r, r)),
+  });
+  const aiTeacher331 = createAiTeacherWiring({
+    ...aiTeacherDeps,
+    ...(aiTeacherDeps.auditSink ? {} : {
+      auditSink: auditSinkFor("ai_teacher", "conversationId") }),
+    // provider/lessonSource/examState: host-only, unbound by
+    // default (honest 503, never canned answers as AI).
+    ageClaimsBound: true,
+    resolveActor: steps316Actor((r) =>
+      r === "owner" || r === "admin" ? "admin"
+        : r === "teacher" ? "teacher"
+        : r === "guardian" ? "parent" : "learner"),
+  });
   const app = await createApp({
+    hostGuard: (ctx) => hostGuardRef ? hostGuardRef(ctx) : undefined,
     modulesDir,
     loadModuleCode,
     authVerifier,
-    permissionChecker: rbacPermissionChecker(rbac),
+    // Steps 31-35: dotted gates read through the effective-
+    // permission cache (fingerprint + matrix version re-checked per
+    // serve); denials still carry rbac.explain's exact reason.
+    permissionChecker: matrixCachePermissionChecker({
+      rbac, cache: permissionMatrix.cache, logger,
+    }),
     builtinAuthRoutes: "session",
     openApiOverrides: CORE_SCHEMA_OVERRIDES,
     readinessChecks: {
@@ -762,13 +2813,22 @@ export async function createWiredApp({
             }
           : { mode: "in-memory", ok: false },
     },
-    corsOrigins,
+    // Configured RP origins are exact ceremony origins; the app
+    // layer's Origin/CSRF check must admit them to the passkey
+    // handlers, which re-check Origin exactly (design 7.3).
+    corsOrigins: passkeyWiring.configured
+      ? [...new Set([...corsOrigins, ...passkeyWiring.config.origins])]
+      : corsOrigins,
     session,
     rateLimit: effectiveRateLimit,
+    categoryRateLimit: rateLimit141,
+    onRequestComplete,
     ...(bodyLimitBytes !== undefined ? { bodyLimitBytes } : {}),
     logger,
   });
 
+  sessionConfigRef = app.sessionConfig;
+  profileServiceRef = profileWiring.service;
   const syncMembership = async (tenantId, accountId, tenantRole, actorId, reason) =>
     rbac.syncTenantMembership({
       tenantId,
@@ -782,7 +2842,7 @@ export async function createWiredApp({
     });
 
   // ---- declared per-route rate limits (identity policy) ----
-  const declaredLimitConfig = normalizeRateLimitConfig(effectiveRateLimit);
+  const declaredLimitConfig = rateLimitConfig141;
   const declaredLimiter = new RateLimiter({
     now: declaredLimitConfig.now ?? (now ? () => now().getTime() : Date.now),
     maxKeys: declaredLimitConfig.maxKeys,
@@ -792,6 +2852,11 @@ export async function createWiredApp({
   });
   const enforceDeclaredRateLimit = async (route, ctx) => {
     if (!declaredLimitConfig.enabled || !route.rateLimit?.buckets) return;
+    // Steps 141-145: the category login rule replaces the declared
+    // login/MFA IP buckets (same limit, plus per-subject counting in
+    // the identity wrapper below) — counting both would double-count
+    // the IP dimension. Every other declared bucket stays.
+    if (rateLimit141.suppressDeclared(route.method, route.path)) return;
     for (const bucket of route.rateLimit.buckets) {
       let value = null;
       if (bucket.key === "ip") value = ctx.ip ?? "unknown";
@@ -825,17 +2890,12 @@ export async function createWiredApp({
     }
   };
 
-  // ---- identity routes (+ binding cleanup on session-ending flows) ----
-  const identityAfter = {
-    "POST /api/v1/auth/logout": (ctx) =>
-      clearContexts((sessionId) => sessionId === ctx.sessionId),
-    "DELETE /api/v1/auth/sessions/:id": (ctx) =>
-      clearContexts((sessionId) => sessionId === ctx.params.id),
-    "POST /api/v1/identity/closure": (ctx) =>
-      clearContexts((_s, b) => b.accountId === ctx.accountId),
-    "POST /api/v1/auth/recovery/consume": (_ctx, result) =>
-      clearContexts((_s, b) => b.accountId === result.body?.accountId),
-  };
+  // ---- identity routes ----
+  // No binding cleanup table any more (session design 2.7): logout,
+  // session revoke, revoke-all, closure and recovery all revoke the
+  // session record itself, and the tenant binding lives on that
+  // record — a revoked session never authenticates, so its context
+  // can never be read again.
   // Session-fixation defence (login design 2.6): a session cookie
   // presented WITH a login request is revoked once that login
   // succeeds, whoever it belonged to — a planted session must not
@@ -853,25 +2913,84 @@ export async function createWiredApp({
       if (err?.code === "SESSION_REVOKED" || err?.code === "ACCOUNT_CLOSED") return;
       throw err;
     }
-    await identity.revokeSession(verified.accountId, verified.sessionId);
-    clearContexts((sessionId) => sessionId === verified.sessionId);
+    // The revoked record's tenant binding dies with it (2.7).
+    await identity.revokeSession(verified.accountId, verified.sessionId, "fixation");
   };
   app.registry.registerModule({
     name: "identity",
-    routes: identityRoutes(identity).map((route) => {
+    // Steps 201-205: the core's stub verification submit route is
+    // retired; verification201 owns POST /identity/verifications.
+    routes: [...dropReplacedVerificationRoutes(
+      dropReplacedProfileRoutes(identityRoutes(identity))).map((route) => {
       const key = `${route.method} ${route.path}`;
-      const after = identityAfter[key];
       const isLogin = key === "POST /api/v1/auth/login";
       return {
         ...route,
         handler: async (ctx) => {
           await enforceDeclaredRateLimit(route, ctx);
+          // Steps 141-145 login subject phase: subject + IP counted
+          // exactly once here, now that the body is parsed (app.js
+          // deferred this route). Generic 429 names no bucket.
+          let loginLimitHeaders = null;
+          if (isLogin) {
+            loginLimitHeaders = await rateLimit141.checkLogin({
+              ip: ctx.ip,
+              subjectKey: ctx.body?.email ?? ctx.body?.identifier ?? null,
+            });
+          }
           // Read the presented cookie here, in the server layer:
           // public-route ctx.sessionToken is deliberately null so
           // handlers never act on an unverified cookie.
           const presented = isLogin
             ? sessionTokenFromHeaders(ctx.headers, app.sessionConfig)
             : null;
+          // Steps 21-25: recovery runs through the hardening layer,
+          // not the identity core's sequential consume. Same routes,
+          // same declared IP/token buckets above, plus the layer's
+          // email/IP/token guard. ctx.ip is the server-resolved
+          // client IP (XFF only under trustProxy) — the layer's
+          // bucket key, never a body/header value.
+          if (key === "POST /api/v1/auth/recovery") {
+            const result = await passwordRecovery.service.requestRecovery(
+              ctx.body?.email, ctx.ip);
+            return {
+              status: 202,
+              body: { accepted: true, delivery: result.delivery },
+            };
+          }
+          if (key === "POST /api/v1/auth/recovery/consume") {
+            const result = await passwordRecovery.service.consumeRecovery(
+              ctx.body?.token, ctx.body?.newPassword, ctx.ip);
+            // Recovery killed every session and trusted-device
+            // record server-side; both cookies clear with the answer
+            // (same pairing the identity route declared).
+            return {
+              status: 200,
+              body: result,
+              clearSessionCookie: true,
+              clearTrustedDeviceCookie: true,
+            };
+          }
+          if (key === "GET /api/v1/identity/handles/:handle") {
+            const verdict = await reservedNames.checker(
+              { name: ctx.params.handle, context: "handle" })
+              .catch(() => ({ reserved: true }));
+            // Names added through the old domains reserved route
+            // block registration too — the availability answer must
+            // not claim they are free (one list, honest oracle).
+            if (verdict.reserved ||
+                domainsDynamicRef?.has?.(
+                  String(ctx.params.handle).trim().toLowerCase())) {
+              return { status: 200, body: {
+                handle: String(ctx.params.handle).toLowerCase(),
+                available: false } };
+            }
+          }
+          if ((key === "POST /api/v1/auth/register" ||
+               key === "POST /api/v1/identity/accounts") &&
+              typeof ctx.body?.handle === "string" && ctx.body.handle) {
+            await reservedGate("handle", ctx.body.handle);
+          }
           // Platform grants come from RBAC, never from the request
           // (identity kill-switch routes re-check them, Wave 23).
           const result = await route.handler({
@@ -884,17 +3003,44 @@ export async function createWiredApp({
               presented !== result.setSessionToken) {
             await revokePresentedSession(presented);
           }
-          if (after) after(ctx, result);
+          if (loginLimitHeaders &&
+              Object.keys(loginLimitHeaders).length && result &&
+              typeof result === "object") {
+            result.headers = { ...loginLimitHeaders,
+              ...(result.headers ?? {}) };
+          }
           return result;
         },
       };
     }),
+    // Steps 16-20: passkey routes on the identity module (same
+    // declared-bucket limiter and login-fixation pair as above).
+    ...profileWiring.routes,
+    ...avatarWiring.routes.map((route) => route.method === "POST"
+      ? { ...route, bodyLimitBytes: avatarWiring.bodyLimitBytes } : route),
+    ...createPasskeyRoutes({
+      passkey: passkeyWiring,
+      identity,
+      enforceDeclaredRateLimit,
+      presentedSessionToken: (ctx) =>
+        sessionTokenFromHeaders(ctx.headers, app.sessionConfig),
+      revokePresentedSession,
+    })],
   });
 
   // ---- tenant routes (+ dotted gates, RBAC mirror, context binding) ----
-  app.registry.registerModule({
-    name: "tenant",
-    routes: tenantRoutes(tenant).map((route) => {
+  // Steps 36-40: POST /api/v1/tenants runs through the creation
+  // layer (atomic commit, idempotency key required — header wins
+  // over body, missing key is a validation error, never a silent
+  // mint). The answer keeps the tenant view shape existing clients
+  // read (id/slug/kind/status/settings/memberCount/maxMembers/
+  // createdAt) and adds the creation result fields (tenantId,
+  // ownerRole, seed, replayed, auditHookDelivered). Creation-status
+  // and slug-check mount before GET /tenants/:id (first-match
+  // router), as the creation routes contract requires.
+  const creationCreateRoute = tenantCreation.routes.find(
+    (r) => r.method === "POST" && r.path === "/api/v1/tenants");
+  const tenantRouteTable = tenantRoutes(tenant).map((route) => {
       const key = `${route.method} ${route.path}`;
       return {
         ...route,
@@ -916,21 +3062,71 @@ export async function createWiredApp({
           // Platform grants come from RBAC, never from the request:
           // overwrite whatever ctx carried so the tenant service's
           // SEC-11 re-check (activate/suspend) cannot be spoofed.
-          const result = await route.handler({
-            ...ctx,
-            platformPermissions: ctx.accountId
-              ? rbac.effectivePermissions(ctx.accountId, { scope: "platform" })
-              : [],
-          });
+          let result;
+          if (key === "POST /api/v1/tenants") {
+            if (typeof ctx.body?.slug === "string" && ctx.body.slug) {
+              await reservedGate("subdomain", ctx.body.slug);
+            }
+            if (typeof ctx.body?.displayName === "string" && ctx.body.displayName) {
+              await reservedGate("institution", ctx.body.displayName);
+            }
+            const created = await creationCreateRoute.handler(ctx);
+            let view = null;
+            try {
+              view = await tenant.getTenant(
+                created.body.tenantId, ctx.accountId);
+            } catch {
+              // Replay by a former owner who left: the creation
+              // result (seed snapshot) is the honest answer; the
+              // live tenant view is member-only.
+              view = null;
+            }
+            result = {
+              status: created.status,
+              body: {
+                ...(view ?? { id: created.body.tenantId }),
+                tenantId: created.body.tenantId,
+                slug: created.body.slug,
+                kind: created.body.kind,
+                status: created.body.status,
+                settings: created.body.settings,
+                ownerRole: created.body.ownerRole,
+                seed: created.body.seed,
+                replayed: created.body.replayed,
+                auditHookDelivered: created.body.auditHookDelivered,
+                createdAt: created.body.createdAt,
+              },
+            };
+          } else {
+            if (key === "PATCH /api/v1/tenants/:id/settings" &&
+                typeof ctx.body?.displayName === "string" && ctx.body.displayName) {
+              await reservedGate("institution", ctx.body.displayName);
+            }
+            result = await route.handler({
+              ...ctx,
+              platformPermissions: ctx.accountId
+                ? rbac.effectivePermissions(ctx.accountId, { scope: "platform" })
+                : [],
+            });
+          }
           // Mirror/bind only after the tenant module committed. If the
           // RBAC audit hook throws here the error surfaces honestly;
           // the host re-syncs via services.rbac.syncTenantMembership.
           if (key === "POST /api/v1/tenants") {
-            await syncMembership(result.body.id, ctx.accountId, "owner", ctx.accountId,
-              "tenant created: creator is owner");
-            bindContext(ctx.sessionId, ctx.accountId, result.body.id);
+            if (!result.body.replayed) {
+              await syncMembership(result.body.id, ctx.accountId, "owner", ctx.accountId,
+                "tenant created: creator is owner");
+              await bindContext(ctx.sessionId, ctx.accountId, result.body.id);
+            } else if (await tenant.membershipRole(
+              result.body.id, ctx.accountId)) {
+              // Replay grants nothing new: no RBAC mirror (a former
+              // owner replaying must not regain tenant_owner), only
+              // the context bind a current member could earn anyway
+              // through POST /tenants/context.
+              await bindContext(ctx.sessionId, ctx.accountId, result.body.id);
+            }
           } else if (key === "POST /api/v1/tenants/context") {
-            bindContext(ctx.sessionId, ctx.accountId, result.body.tenantId);
+            await bindContext(ctx.sessionId, ctx.accountId, result.body.tenantId);
           } else if (key === "POST /api/v1/tenants/invites/:inviteId/accept") {
             // Invite creation (POST .../members, 202 pending) mirrors
             // NOTHING: no membership, no RBAC grant until the invited
@@ -943,19 +3139,97 @@ export async function createWiredApp({
           } else if (key === "DELETE /api/v1/tenants/:id/members/:accountId") {
             await syncMembership(ctx.params.id, ctx.params.accountId, null,
               ctx.accountId, "tenant member removed");
-            clearContexts((_s, b) =>
-              b.accountId === ctx.params.accountId && b.tenantId === ctx.params.id);
-          } else if (key === "POST /api/v1/tenants/:id/suspension" && ctx.body.suspended !== false) {
-            clearContexts((_s, b) => b.tenantId === ctx.params.id);
+            // Clear the removed member's session bindings to this
+            // tenant from their records now, so rejoining later does
+            // not silently revive an old context. The removal itself
+            // already committed, so a clear failure is logged (and
+            // the verifier clears on the next request anyway, since
+            // membership no longer validates) rather than failing
+            // the removal answer.
+            try {
+              const sessions = await identityRepo.listSessions(ctx.params.accountId);
+              for (const s of sessions) {
+                if (s.tenantId === ctx.params.id && !s.revokedAt) {
+                  await clearContext(ctx.params.accountId, s.id,
+                    "tenant member removed");
+                }
+              }
+            } catch (err) {
+              logger?.error?.(
+                "tenant context clear after member removal failed", err);
+            }
           }
+          // Suspension needs no eager clear and none is possible
+          // without enumerating every account's sessions: each bound
+          // session's next request revalidates status in the
+          // verifier, clears its binding and proceeds contextless
+          // (2.7). Reactivation before that next request revives the
+          // context only for a still-member — membership is
+          // revalidated either way, so no authority is regained
+          // beyond what the member already holds.
           return result;
         },
       };
-    }),
   });
+  const tenantIdRouteIndex = tenantRouteTable.findIndex(
+    (r) => r.method === "GET" && r.path === "/api/v1/tenants/:id");
+  tenantRouteTable.splice(
+    tenantIdRouteIndex < 0 ? tenantRouteTable.length : tenantIdRouteIndex,
+    0,
+    ...tenantCreation.routes
+      .filter((r) => r.method === "GET")
+      .map((route) => ({
+        method: route.method,
+        path: route.path,
+        permission: route.permission,
+        handler: async (ctx) => {
+          // Slug-check oracle must agree with the creation gate:
+          // a reserved/dynamic slug is never reported available.
+          if (route.path === "/api/v1/tenants/slug-check/:slug") {
+            const slug = String(ctx.params.slug ?? "");
+            const verdict = await reservedNames.checker(
+              { name: slug, context: "subdomain" })
+              .catch(() => ({ reserved: true }));
+            if (verdict.reserved ||
+                domainsDynamicRef?.has?.(slug.trim().toLowerCase())) {
+              return { status: 200, body: {
+                slug: slug.trim().toLowerCase(), available: false } };
+            }
+          }
+          return route.handler(ctx);
+        },
+      })));
+  app.registry.registerModule({ name: "tenant", routes: [...tenantRouteTable, ...reservedNames.routes] });
 
   // ---- rbac routes (explicit table over the module handler) ----
-  const rbacHandle = createRbacRoutes(rbac);
+  // Steps 26-30 host oracles: assignment runs through RoleLifecycle
+  // and fails closed without them (security report §5). Tenant
+  // membership is the tenant service's own lookup (null for
+  // non-members and unknown/closed tenants alike, so it leaks
+  // neither); platform grants need a real, non-closed identity
+  // account. The lifecycle checks actor authority BEFORE either
+  // oracle, so unauthorized callers cannot probe membership or
+  // account existence through this route.
+  const rbacHandle = createRbacRoutes(rbac, {
+    isTenantMember: async (tenantId, userId) =>
+      (await tenant.membershipRole(tenantId, userId)) !== null,
+    accountExists: (userId) => identity.hasAccount(userId),
+  });
+  const translateRbacResult = (result) => {
+    if (result.status >= 400) {
+      // Translate the module's {error: code, message} into the
+      // server envelope instead of nesting it under data.
+      const code = typeof result.body?.error === "string" ? result.body.error : "INTERNAL";
+      throw new HttpError(
+        result.status,
+        code,
+        String(result.body?.message ?? code),
+        RBAC_ERROR_BN[code] ?? "অনুরোধটি সম্পন্ন করা যায়নি",
+        result.body?.details ?? undefined,
+      );
+    }
+    return result;
+  };
   const rbacRoute = (method, path, permission, rbacPath, adapt = null) => ({
     method,
     path,
@@ -964,28 +3238,53 @@ export async function createWiredApp({
       const body = { ...(ctx.body ?? {}) };
       const query = { ...(ctx.query ?? {}) };
       if (adapt) await adapt(ctx, body, query);
-      const result = await rbacHandle({
+      return translateRbacResult(await rbacHandle({
         method: ctx.method,
         path: rbacPath(ctx),
         actorId: ctx.accountId ?? null,
         body,
         query,
-      });
-      if (result.status >= 400) {
-        // Translate the module's {error: code, message} into the
-        // server envelope instead of nesting it under data.
-        const code = typeof result.body?.error === "string" ? result.body.error : "INTERNAL";
-        throw new HttpError(
-          result.status,
-          code,
-          String(result.body?.message ?? code),
-          RBAC_ERROR_BN[code] ?? "অনুরোধটি সম্পন্ন করা যায়নি",
-          result.body?.details ?? undefined,
-        );
-      }
-      return result;
+      }));
     },
   });
+  // Steps 31-35: permission-matrix routes. Permission stays
+  // "authenticated" at the registry because the required code
+  // depends on the requested scope (platform.rbac.read vs
+  // tenant.rbac.read in that tenant; cell edits need
+  // tenant.rbac.custom.update plus the delegation rules) — the
+  // matrix service enforces exactly that, deny-by-default, and a
+  // body/query actorId is ignored. tenantId defaults to the bound
+  // tenant for tenant scope only. Export and cell edits carry
+  // declared IP+account buckets (host rate-limit duty): export is a
+  // sensitive audited read, cell edits are authority changes.
+  const matrixRoute = (method, path, subPath, rateLimit = null) => ({
+    method,
+    path,
+    permission: "authenticated",
+    handler: async (ctx) => {
+      if (rateLimit) {
+        await enforceDeclaredRateLimit(
+          { method, path, rateLimit }, ctx);
+      }
+      const query = { ...(ctx.query ?? {}) };
+      const body = { ...(ctx.body ?? {}) };
+      const scope = query.scope ?? "tenant";
+      if (query.tenantId === undefined && ctx.tenantId && scope !== "platform") {
+        query.tenantId = ctx.tenantId;
+      }
+      if (method === "POST" && body.tenantId === undefined && ctx.tenantId) {
+        body.tenantId = ctx.tenantId;
+      }
+      return translateRbacResult(await permissionMatrix.handle({
+        method: ctx.method,
+        path: subPath,
+        actorId: ctx.accountId ?? null,
+        body,
+        query,
+      }));
+    },
+  });
+  const HOUR_MS = 60 * 60 * 1000;
   const defaultTenantQuery = (ctx, _body, query) => {
     if (query.tenantId === undefined && ctx.tenantId && query.scope !== "platform") {
       query.tenantId = ctx.tenantId;
@@ -999,9 +3298,52 @@ export async function createWiredApp({
   app.registry.registerModule({
     name: "rbac",
     routes: [
-      rbacRoute("GET", "/api/v1/rbac/matrix", "authenticated", () => "/rbac/matrix"),
+      // Steps 31-35: without a tenantId this is the PLATFORM grid
+      // and needs platform.rbac.read — it previously answered any
+      // signed-in caller. With a tenantId the module handler
+      // already requires tenant.rbac.read in that tenant. No
+      // bound-tenant defaulting: the caller names the scope.
+      rbacRoute("GET", "/api/v1/rbac/matrix", "authenticated",
+        () => "/rbac/matrix",
+        (ctx, _body, query) => {
+          if (!query.tenantId &&
+              !rbac.can(ctx.accountId, "platform.rbac.read",
+                { tenantId: null })) {
+            throw new HttpError(403, "PERMISSION_DENIED",
+              "permission denied: platform.rbac.read",
+              RBAC_ERROR_BN.PERMISSION_DENIED,
+              { permission: "platform.rbac.read", reason: "not_granted" });
+          }
+        }),
+      matrixRoute("GET", "/api/v1/rbac/permission-matrix",
+        "/rbac/permission-matrix"),
+      matrixRoute("GET", "/api/v1/rbac/permission-matrix/export",
+        "/rbac/permission-matrix/export",
+        { buckets: [
+          { key: "ip", limit: 30, windowMs: HOUR_MS },
+          { key: "account", limit: 30, windowMs: HOUR_MS },
+        ] }),
+      matrixRoute("GET", "/api/v1/rbac/permission-matrix/cell",
+        "/rbac/permission-matrix/cell"),
+      matrixRoute("POST", "/api/v1/rbac/permission-matrix/cells",
+        "/rbac/permission-matrix/cells",
+        { buckets: [
+          { key: "ip", limit: 120, windowMs: HOUR_MS },
+          { key: "account", limit: 120, windowMs: HOUR_MS },
+        ] }),
       rbacRoute("GET", "/api/v1/rbac/me/effective", "authenticated",
         () => "/rbac/me/effective", defaultTenantQuery),
+      // Steps 26-30 self views: the module answers only for the
+      // session account (another user's roles/landing would be an
+      // authority oracle). Landing deliberately gets NO bound-tenant
+      // defaulting — without an explicit tenantId it is the global
+      // post-login decision (platform screen / single tenant /
+      // picker / onboarding); a bound context must not silently
+      // narrow it to that tenant.
+      rbacRoute("GET", "/api/v1/rbac/me/roles", "authenticated",
+        () => "/rbac/me/roles"),
+      rbacRoute("GET", "/api/v1/rbac/me/landing", "authenticated",
+        () => "/rbac/me/landing"),
       rbacRoute("POST", "/api/v1/rbac/check", "authenticated", () => "/rbac/check",
         (ctx, body) => { if (body.tenantId === undefined && ctx.tenantId) body.tenantId = ctx.tenantId; }),
       rbacRoute("GET", "/api/v1/rbac/assignments", "authenticated",
@@ -1054,7 +3396,455 @@ export async function createWiredApp({
   });
   const money = registerMoneyModules(app, {
     rbac, now, walletDeps, billingDeps, paymentsDeps,
+    // Steps 106-110: the unified invoice surface below owns the two
+    // invoice read routes (legacy + new merged, one system live).
+    mountInvoiceReads: false,
   });
+
+  // ---- steps 91-115: wallet ledger, balance, billing plans,
+  // invoices, payment adapter (coordinator merge) ----
+  // Shared truth for every resolver below: session identity only,
+  // membership re-read per request, platform power only from RBAC
+  // platform grants. No merchant, tax engine, accounting-ledger or
+  // usage provider is configured here: those paths answer honest
+  // 503s (PROVIDER_NOT_CONFIGURED / PAYMENT_UNAVAILABLE /
+  // DEPENDENCY_UNAVAILABLE / USAGE_UNVERIFIED), never fake success.
+  const membershipRole = (tenantId, accountId) =>
+    tenant.membershipRole(tenantId, accountId);
+  // platformCan is defined with the steps 141-165 construction above
+  // (before createApp); every resolver below shares it.
+
+  // 91-95: ledger history (tenant.wallet.read) + ops reversal
+  // (platform.wallet.operate) over the SAME wallet service.
+  const walletLedger = createWalletLedgerWiring({
+    service: money.wallet, rbac,
+  });
+  app.registry.registerModule({ name: "wallet", routes: walletLedger.routes });
+
+  // 96-100: balance over the same wallet service via the adapter
+  // (ops derivation grants balance:ops + wallet:ops together). No
+  // snapshot store is bound (PostgreSQL store unproven): reads use
+  // the ledger recompute, snapshot refresh answers honest 503.
+  const balance = createBalanceWiring({
+    walletService: money.wallet, rbac, membershipRole,
+    snapshots: balanceDeps.snapshots ?? null,
+    ...(balanceDeps.enabled !== undefined
+      ? { enabled: balanceDeps.enabled } : {}),
+    ...(balanceDeps.maxEntries !== undefined
+      ? { maxEntries: balanceDeps.maxEntries } : {}),
+    onAlert: balanceDeps.onAlert ?? (async (alert) => {
+      if (!auditRef) return;
+      await auditRef.append({
+        tenantId: alert.tenantId,
+        actorId: "system",
+        actorType: "system",
+        action: `balance.${alert.kind}`,
+        resourceType: "wallet",
+        resourceId: alert.walletId,
+        outcome: "failure",
+        occurredAt: alert.at,
+        idempotencyKey: `balance:${alert.kind}:${alert.walletId}:${alert.at}`,
+        metadata: { fields: [...(alert.fields ?? [])].slice(0, 20) },
+      });
+    }),
+  });
+  app.registry.registerModule({ name: "balance", routes: balance.routes });
+
+  // 101-105: billing plans. Plan management needs the new
+  // platform.billing.plan.manage code (super-admin only in the
+  // catalog); tenant type is the tenant record's kind; no usage
+  // port and no payment adapter, so limit-reducing changes and
+  // plan changes fail closed honestly (503), entitlement never
+  // moves on a browser's say-so.
+  if (billingPlanDeps.paymentAvailable === true) {
+    throw new TypeError(
+      "billingPlanDeps.paymentAvailable cannot be true: no real " +
+      "payment adapter is wired (steps 101-105 honest 503)");
+  }
+  const billingPlans = createBillingPlanWiring({
+    ...(billingPlanDeps.service ? { service: billingPlanDeps.service } : {}),
+    isPlatformAdmin: (ctx) => platformCan(ctx, "platform.billing.plan.manage"),
+    membershipRole,
+    tenantType: async (tenantId) => {
+      const record = await tenantRepo.findTenantById(tenantId);
+      return record && record.status !== "closed" ? record.kind : null;
+    },
+    paymentAvailable: false,
+    usagePort: billingPlanDeps.usagePort ?? null,
+  });
+  app.registry.registerModule({ name: "billing", routes: billingPlans.routes });
+
+  // 106-110: invoices — coordinator collision decision. The legacy
+  // billing invoice reads and the new invoice module must not run
+  // as two live systems, and replacing the reads would hide paid
+  // legacy invoices. So ONE unified surface: list/detail merge
+  // legacy (own-account scoped, member-readable as before) with
+  // new-module invoices (tenant-owner scoped per its design);
+  // pay/pdf are the new module's. Price-book/tax/accounting-ledger/
+  // gateway ports are unbound (no real providers), so draft/issue/
+  // pay fail closed 503 with no state change; host helpers stay
+  // server-side in services.invoices106.
+  const invoices106 = createInvoiceWiring({
+    ...(invoiceDeps.service ? { service: invoiceDeps.service } : {}),
+    membershipRole,
+    isPlatformAdmin: (ctx) => platformCan(ctx, "platform.billing.read"),
+  });
+  const legacyBillingActor = (ctx) => ({
+    accountId: ctx.accountId,
+    tenantId: ctx.tenantId,
+    permissions: [
+      "billing:read",
+      ...(platformCan(ctx, "platform.billing.refund") ? ["billing:ops"] : []),
+    ],
+    requestId: ctx.requestId,
+  });
+  const invoiceRouteByKey = new Map(invoices106.routes.map((r) =>
+    [`${r.method} ${r.path}`, r]));
+  const unifiedInvoiceRoutes = [
+    {
+      method: "GET", path: "/api/v1/billing/invoices",
+      permission: INVOICE_ROUTE_PERMISSIONS["GET /api/v1/billing/invoices"],
+      handler: async (ctx) => {
+        if (!ctx.tenantId) {
+          throw new HttpError(403, "TENANT_CONTEXT_REQUIRED",
+            "switch to a tenant context first (POST /api/v1/tenants/context)",
+            "আগে প্রতিষ্ঠানের প্রসঙ্গ বেছে নিতে হবে");
+        }
+        const limitRaw = Number.parseInt(ctx.query?.limit ?? "50", 10);
+        const limit = Number.isSafeInteger(limitRaw)
+          ? Math.min(Math.max(limitRaw, 1), 100) : 50;
+        const legacy = await money.billing.listInvoices(
+          legacyBillingActor(ctx),
+          { limit, cursor: ctx.query?.cursor });
+        let fresh = { items: [], nextCursor: null };
+        if ((await membershipRole(ctx.tenantId, ctx.accountId)) === "owner") {
+          const res = await invoiceRouteByKey
+            .get("GET /api/v1/billing/invoices").handler(ctx);
+          fresh = res.body;
+        }
+        const items = [...legacy.items, ...fresh.items]
+          .sort((a, b) => String(b.createdAt ?? b.issuedAt ?? "")
+            .localeCompare(String(a.createdAt ?? a.issuedAt ?? "")))
+          .slice(0, limit);
+        const truncated = legacy.items.length + fresh.items.length > limit ||
+          Boolean(legacy.nextCursor || fresh.nextCursor);
+        return { status: 200, body: {
+          items,
+          // Cursor paging is exact only when the new-module side is
+          // empty (the common case until its ports are bound); a
+          // merged page says truncated instead of inventing a cursor.
+          nextCursor: fresh.items.length === 0 ? legacy.nextCursor : null,
+          ...(truncated && fresh.items.length > 0 ? { truncated: true } : {}),
+        } };
+      },
+    },
+    {
+      method: "GET", path: "/api/v1/billing/invoices/:id",
+      permission: INVOICE_ROUTE_PERMISSIONS["GET /api/v1/billing/invoices/:id"],
+      handler: async (ctx) => {
+        if (!ctx.tenantId) {
+          throw new HttpError(403, "TENANT_CONTEXT_REQUIRED",
+            "switch to a tenant context first (POST /api/v1/tenants/context)",
+            "আগে প্রতিষ্ঠানের প্রসঙ্গ বেছে নিতে হবে");
+        }
+        try {
+          const invoice = await money.billing.getInvoice(
+            legacyBillingActor(ctx), ctx.params.id);
+          return { status: 200, body: invoice };
+        } catch (err) {
+          if (err?.code !== "INVOICE_NOT_FOUND") throw err;
+        }
+        // Not a legacy invoice: the new module answers (owner /
+        // platform oversight). A plain member has no new-module
+        // read power, so its 403 becomes the same 404 a missing
+        // legacy invoice always answered — no existence oracle and
+        // no legacy contract change.
+        try {
+          return await invoiceRouteByKey
+            .get("GET /api/v1/billing/invoices/:id").handler(ctx);
+        } catch (err) {
+          if (err?.status === 403) {
+            throw new HttpError(404, "INVOICE_NOT_FOUND",
+              "Invoice not found.", "চালান পাওয়া যায়নি।");
+          }
+          throw err;
+        }
+      },
+    },
+    invoiceRouteByKey.get("POST /api/v1/billing/invoices/:id/pay"),
+    invoiceRouteByKey.get("GET /api/v1/billing/invoices/:id/pdf"),
+  ];
+  app.registry.registerModule({ name: "billing", routes: unifiedInvoiceRoutes });
+
+  // 111-115: payment adapter. Amount truth is the legacy billing
+  // invoice (payer = its accountId, total from the server record);
+  // markPaid/ledger settlement ports are unbound, so even a
+  // verified provider payment would stay settlement_pending, and
+  // with no licensed merchant registered checkout answers honest
+  // 503 PROVIDER_NOT_CONFIGURED creating no attempt. Registration
+  // stays host-only (services.paymentAdapter.registerProvider).
+  const paymentAdapter = createPaymentAdapterWiring({
+    ...(paymentAdapterDeps.service
+      ? { service: paymentAdapterDeps.service } : {}),
+    ...(paymentAdapterDeps.ledgerPort
+      ? { ledgerPort: paymentAdapterDeps.ledgerPort } : {}),
+    ...(paymentAdapterDeps.providers !== undefined
+      ? { providers: paymentAdapterDeps.providers } : {}),
+    returnUrlOrigins: paymentAdapterDeps.returnUrlOrigins ??
+      corsOrigins.filter((o) =>
+        typeof o === "string" && o.startsWith("https://")),
+    invoicePort: paymentAdapterDeps.invoicePort ?? {
+      getPayableInvoice: async ({ tenantId, invoiceId }) => {
+        try {
+          const inv = await money.billing.getInvoice(
+            { accountId: "system", tenantId,
+              permissions: ["billing:ops"] }, invoiceId);
+          return {
+            id: inv.id, tenantId: inv.tenantId, payerId: inv.accountId,
+            amountMinor: inv.totalMinor, currency: inv.currency,
+            status: inv.status,
+          };
+        } catch {
+          return null;
+        }
+      },
+    },
+    roleFor: async (ctx) => {
+      const role = await membershipRole(ctx.tenantId, ctx.accountId);
+      if (role === "owner") return "tenant_owner";
+      if (["admin", "manager", "member"].includes(role)) return "buyer";
+      if (role) return role;
+      return platformCan(ctx, "platform.payment.read")
+        ? "platform_admin" : undefined;
+    },
+  });
+  app.registry.registerModule(
+    { name: "payments", routes: paymentAdapter.routes });
+
+  // ---- steps 116-140: webhooks, refunds, payouts, tax, search core ----
+  // 116-120: attemptPort over the SAME adapter attempt store, so an
+  // attempt created at checkout is the attempt a webhook settles.
+  // Transition mutates that record + appends to its event log (the
+  // adapter's own shape); verified_paid also stamps verifiedAt.
+  // Ledger/invoice settlement ports stay unbound unless the host
+  // injects them (no accounting ledger / mark-paid exists yet).
+  const adapterAttempts = paymentAdapter.service.attempts;
+  const webhooks116 = createWebhookWiring({
+    ...(webhookDeps.service ? { service: webhookDeps.service } : {}),
+    ...(webhookDeps.providers !== undefined
+      ? { providers: webhookDeps.providers } : {}),
+    ...(webhookDeps.invoicePort
+      ? { invoicePort: webhookDeps.invoicePort } : {}),
+    ...(webhookDeps.ledgerPort
+      ? { ledgerPort: webhookDeps.ledgerPort } : {}),
+    attemptPort: webhookDeps.attemptPort ?? {
+      findAttempt: async ({ providerId, providerSessionId, invoiceId,
+        attemptId }) => {
+        const all = [...adapterAttempts.values()]
+          .filter((a) => a.providerId === providerId);
+        return all.find((a) => attemptId && a.id === attemptId) ??
+          all.find((a) => providerSessionId &&
+            a.providerSessionId === providerSessionId) ??
+          all.find((a) => invoiceId && a.invoiceId === invoiceId) ??
+          null;
+      },
+      transitionAttempt: async ({ tenantId, attemptId, toStatus,
+        eventId }) => {
+        const a = adapterAttempts.get(attemptId);
+        if (!a || a.tenantId !== tenantId)
+          throw new Error("attempt not found for transition");
+        if (a.status === toStatus) return; // idempotent replay
+        a.status = toStatus;
+        if (toStatus === "verified_paid") {
+          a.verifiedAt = new Date().toISOString();
+          a.mismatchCategory = null;
+          a.lastErrorCategory = null;
+          a.redirectUrl = null;
+        }
+        paymentAdapter.service.events.push({
+          seq: paymentAdapter.service.events.length + 1,
+          attemptId: a.id, tenantId: a.tenantId,
+          type: `webhook_${toStatus}`,
+          at: new Date().toISOString(), eventId: eventId ?? null,
+        });
+      },
+    },
+    isPlatformAdmin: (ctx) =>
+      platformCan(ctx, "platform.payment.read") ||
+      platformCan(ctx, "platform.payment.operate"),
+  });
+  app.registry.registerModule({ name: "payments", routes: webhooks116.routes });
+
+  // 121-125: invoicePort over the legacy billing invoices (paid
+  // amount/currency/payer from the server record; provider fields are
+  // honestly null — legacy invoices carry no gateway session). No
+  // merchant adapter, ledger or entitlement port by default.
+  const refunds121 = createRefundWiring({
+    ...(refundDeps.service ? { service: refundDeps.service } : {}),
+    ...(refundDeps.providers !== undefined
+      ? { providers: refundDeps.providers } : {}),
+    ...(refundDeps.ledgerPort
+      ? { ledgerPort: refundDeps.ledgerPort } : {}),
+    ...(refundDeps.entitlementPort
+      ? { entitlementPort: refundDeps.entitlementPort } : {}),
+    invoicePort: refundDeps.invoicePort ?? {
+      getPaidInvoice: async ({ tenantId, invoiceId }) => {
+        try {
+          const inv = await money.billing.getInvoice(
+            { accountId: "system", tenantId,
+              permissions: ["billing:ops"] }, invoiceId);
+          return {
+            id: inv.id, tenantId: inv.tenantId, payerId: inv.accountId,
+            status: inv.status, amountPaidMinor: inv.amountPaidMinor,
+            currency: inv.currency,
+            providerId: null, providerSessionId: null,
+          };
+        } catch {
+          return null;
+        }
+      },
+    },
+    membershipRole,
+    isPlatformAdmin: (ctx) => platformCan(ctx, "platform.billing.refund"),
+  });
+  app.registry.registerModule({ name: "billing", routes: refunds121.routes });
+
+  // 126-130: single hold path = this module's reservation (see
+  // wiring-steps-0126-0130.js). Ledger/destination ports unbound by
+  // default; no licensed provider registered.
+  const payouts126 = createPayoutWiring({
+    ...(payoutDeps.service ? { service: payoutDeps.service } : {}),
+    ...(payoutDeps.provider !== undefined
+      ? { provider: payoutDeps.provider } : {}),
+    ...(payoutDeps.ledger && payoutDeps.destinations
+      ? { ledger: payoutDeps.ledger,
+          destinations: payoutDeps.destinations } : {}),
+    ...(payoutDeps.onAudit ? { onAudit: payoutDeps.onAudit } : {}),
+    membershipRole,
+    isPlatformOperator: (ctx) =>
+      platformCan(ctx, "platform.wallet.operate"),
+  });
+  app.registry.registerModule({ name: "payments", routes: payouts126.routes });
+
+  // 131-135: no seeded tax rule, tenant-profile port unbound unless
+  // injected (tenant records carry no country/region yet).
+  const tax131 = createTaxWiring({
+    ...(taxDeps.service ? { service: taxDeps.service } : {}),
+    ...(taxDeps.tenantProfile
+      ? { tenantProfile: taxDeps.tenantProfile } : {}),
+    membershipRole,
+    isPlatformAdmin: (ctx) =>
+      platformCan(ctx, "platform.billing.plan.manage"),
+  });
+  app.registry.registerModule({ name: "billing", routes: tax131.routes });
+
+  // 136-140: search core beside legacy search; sourcePort unbound
+  // unless injected (reindex honest 503).
+  const searchCore136 = createSearchCoreWiring({
+    ...(searchCoreDeps.service
+      ? { service: searchCoreDeps.service } : {}),
+    ...(searchCoreDeps.sourcePort
+      ? { sourcePort: searchCoreDeps.sourcePort } : {}),
+    membershipRole,
+    isPlatformAdmin: (ctx) =>
+      platformCan(ctx, "platform.system.configure"),
+  });
+  app.registry.registerModule(
+    { name: "search", routes: searchCore136.routes });
+
+  // ---- steps 141-165: rate limit, observability, backup, restore
+  // drill, error catalog (construction + honest ports above) ----
+  app.registry.registerModule(
+    { name: "platform", routes: rateLimit141.routes });
+  app.registry.registerModule(
+    { name: "observability", routes: observability146.routes });
+  app.registry.registerModule(
+    { name: "backup", routes: backup151.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: restore156.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: errors161.routes });
+  // ---- steps 166-190: accessibility, api contract, data model,
+  // migrations + rollback (construction + honest ports above) ----
+  app.registry.registerModule(
+    { name: "design", routes: accessibility166.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: apiContract171.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: dataModel176.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: migrations181.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: rollback186.routes });
+  // ---- steps 191-215: kill switch, secrets, identity
+  // verification, institution onboarding, classes (construction +
+  // honest ports above) ----
+  app.registry.registerModule(
+    { name: "platform", routes: killSwitch191.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: secrets196.routes });
+  app.registry.registerModule(
+    { name: "identity", routes: verification201.routes });
+  app.registry.registerModule(
+    { name: "institution", routes: onboarding206.routes });
+  app.registry.registerModule(
+    { name: "academic", routes: classes211.routes });
+  // ---- steps 216-240: sections, subjects, teacher invitations,
+  // website draft, routine (construction + honest ports above) ----
+  app.registry.registerModule(
+    { name: "academic", routes: sections216.routes });
+  app.registry.registerModule(
+    { name: "academic", routes: subjects221.routes });
+  app.registry.registerModule(
+    { name: "institution", routes: teacherInvitations226.routes });
+  app.registry.registerModule(
+    { name: "site-builder", routes: websiteDraft231.routes });
+  app.registry.registerModule(
+    { name: "academic", routes: routine236.routes });
+  // ---- steps 241-265: academic attendance, notice, institution
+  // exam (admission/fees additions ride education-wiring below) ----
+  app.registry.registerModule(
+    { name: "academic", routes: academicAttendance241.routes });
+  app.registry.registerModule(
+    { name: "communication", routes: notice256.routes });
+  app.registry.registerModule(
+    { name: "exam", routes: institutionExam261.routes });
+  // ---- steps 266-290: institution result, question bank,
+  // certificate, child safety, course catalog ----
+  app.registry.registerModule(
+    { name: "exam", routes: institutionResult266.routes });
+  app.registry.registerModule(
+    { name: "exam", routes: questionBank271.routes });
+  app.registry.registerModule(
+    { name: "certificate", routes: certificate276.routes });
+  app.registry.registerModule(
+    { name: "safety", routes: childSafety281.routes });
+  app.registry.registerModule(
+    { name: "learning", routes: courseCatalog286.routes });
+  // ---- steps 291-315: lesson, book catalog, progress,
+  // assessment, language learning ----
+  app.registry.registerModule(
+    { name: "learning", routes: lesson291.routes });
+  app.registry.registerModule(
+    { name: "books", routes: bookCatalog296.routes });
+  app.registry.registerModule(
+    { name: "learning", routes: progress301.routes });
+  app.registry.registerModule(
+    { name: "learning", routes: assessment306.routes });
+  app.registry.registerModule(
+    { name: "language", routes: languageLearning311.routes });
+  // ---- steps 316-340: practice, mistake notebook, streak,
+  // AI teacher, guardian link ----
+  app.registry.registerModule(
+    { name: "learning", routes: practice316.routes });
+  app.registry.registerModule(
+    { name: "learning", routes: mistakeNotebook321.routes });
+  app.registry.registerModule(
+    { name: "learning", routes: streak326.routes });
+  app.registry.registerModule(
+    { name: "ai", routes: aiTeacher331.routes });
+  app.registry.registerModule(
+    { name: "safety", routes: guardianLink336.routes });
   const comms = registerCommsModules(app, {
     tenant, rbac, now, communityDeps, chatDeps, supportDeps, notificationsDeps,
   });
@@ -1073,6 +3863,18 @@ export async function createWiredApp({
     mailRequeuedNoProvider = await
       comms.notifications.requeueNoProvider({ channel: "email" });
   }
+  // Steps 76-80: mail honest-state routes over the SAME notifications
+  // service (provider already attached above, so status/requeue tell
+  // the truth). Reads re-derive platform vs tenant-admin scope in the
+  // handler; requeue/recover stay platform-only. No provider = the
+  // routes say not_configured / 503, never "sent".
+  const mailHonest = createMailHonestStateWiring({
+    notifications: comms.notifications, rbac, tenant, serverMail,
+  });
+  // Mail routes live in the notifications module (mail-routes.js);
+  // registering a phantom "mail" module would break the module
+  // catalog counts (discovered/catalog vs wired).
+  app.registry.registerModule({ name: "notifications", routes: mailHonest.routes });
   const platform = registerPlatformModules(app, {
     identity, rbac, now, siteBuilderDeps, miniappsDeps, developerDeps,
     searchDeps, reputationDeps,
@@ -1080,6 +3882,7 @@ export async function createWiredApp({
   const education = registerEducationModules(app, {
     tenant, rbac, now,
     institutionDeps, examDeps, attendanceDeps, feesDeps, admissionDeps,
+    childAccountIdsFor,
   });
   const marketplace = registerMarketplaceModules(app, {
     rbac, now,
@@ -1092,7 +3895,39 @@ export async function createWiredApp({
     tenant, rbac, now,
     rootDomain: tenantDeps.config?.rootDomain ?? null,
     filesDeps, auditDeps, domainsDeps, languageDeps,
+    reservedChecker: (input) => reservedNames.checker(input),
+    // Old domains reserved route forwards into the joint list so
+    // similarity variants block everywhere, not only exact match.
+    onReservedNameAdded: async ({ name, by, reason }) => {
+      await reservedNames.service.addDynamic({
+        name, by, reason, category: "authority", contexts: [],
+      });
+    },
   });
+  hostGuardRef = infra.resolveHost;
+  auditRef = infra.audit ?? null;
+  domainsDynamicRef = infra.domains?.store?.dynamicReserved ?? null;
+  // Boot sync: names already in the domains dynamic list (injected
+  // or snapshot-hydrated service) join the joint list with their
+  // recorded actor/reason. A name the joint service refuses keeps
+  // its exact-match gate via domainsDynamicRef and is logged —
+  // never silently dropped, never a boot failure for one name.
+  if (domainsDynamicRef) {
+    for (const entry of domainsDynamicRef.values()) {
+      try {
+        await reservedNames.service.addDynamic({
+          name: entry.name,
+          by: entry.addedBy || "system",
+          reason: entry.reason || "domains reserved list boot sync",
+          category: "authority", contexts: [],
+        });
+      } catch (err) {
+        logger?.error?.(
+          `reserved-names boot sync refused domains name ${entry.name}`,
+          err);
+      }
+    }
+  }
   const growth = registerGrowthModules(app, {
     identity, rbac, now, ssoDeps, adsDeps, automationDeps, analyticsDeps,
   });
@@ -1104,10 +3939,132 @@ export async function createWiredApp({
     identity, notifications: comms.notifications, logger,
   });
 
+  // Steps 151-155 scheduler seam: only when the host opts in with an
+  // interval; default is no scheduler and runScheduled stays a
+  // host-called service method. Failures already alert via the
+  // backup service; the interval never claims a backup happened.
+  let backupTimer = null;
+  if (backup151.schedulerBound) {
+    backupTimer = setInterval(() => {
+      backup151.service.runScheduled(
+        { accountId: "system", role: "system" })
+        .catch((err) => logger?.error?.("scheduled backup failed", err));
+    }, backupDeps.scheduleIntervalMs);
+    backupTimer.unref?.();
+  }
+
   const closeHttp = app.close.bind(app);
   return Object.assign(app, {
     services: {
-      identity, tenant, rbac, ...content, ...money, ...comms, ...platform,
+      identity, tenant, rbac,
+      passwordRecovery: passwordRecovery.service,
+      recoveryStore: passwordRecovery.store,
+      recoveryAudit: passwordRecovery.audit,
+      permissionMatrix: permissionMatrix.service,
+      permissionCache: permissionMatrix.cache,
+      tenantCreation: tenantCreation.service,
+      tenantCreationStore: tenantCreation.store,
+      reservedNames: reservedNames.service,
+      profile: profileWiring.service,
+      avatars: avatarWiring.service,
+      // Null when WEBAUTHN_* config is absent (routes answer 503
+      // not_configured); never a fabricated service.
+      passkey: passkeyWiring.service,
+      passkeyRepo: passkeyWiring.repo,
+      ...content, ...money, ...comms, ...platform,
+      walletLedger: walletLedger.service,
+      balance: balance.service,
+      billingPlans: billingPlans.service,
+      billingPlanWiring: billingPlans,
+      invoices106,
+      paymentAdapter: paymentAdapter.service,
+      paymentAdapterWiring: paymentAdapter,
+      webhooks116: webhooks116.service,
+      webhookWiring: webhooks116,
+      refunds121: refunds121.service,
+      refundWiring: refunds121,
+      payouts126: payouts126.service,
+      payoutWiring: payouts126,
+      tax131: tax131.service,
+      taxWiring: tax131,
+      searchCore: searchCore136.service,
+      searchCoreWiring: searchCore136,
+      rateLimit141: rateLimit141.service,
+      rateLimitWiring: rateLimit141,
+      observability146: observability146.service,
+      observabilityWiring: observability146,
+      backup151: backup151.service,
+      backupWiring: backup151,
+      restoreDrill156: restore156.service,
+      restoreDrillWiring: restore156,
+      errorCatalog161: errors161.service,
+      errorWiring: errors161,
+      accessibility166: accessibility166.service,
+      accessibilityWiring: accessibility166,
+      apiContract171: apiContract171.service,
+      apiContractWiring: apiContract171,
+      dataModel176: dataModel176.service,
+      dataModelWiring: dataModel176,
+      migrations181: migrations181.service,
+      migrationWiring: migrations181,
+      rollback186: rollback186.service,
+      rollbackWiring: rollback186,
+      killSwitch191: killSwitch191.service,
+      killSwitchWiring: killSwitch191,
+      secrets196: secrets196.service,
+      secretsWiring: secrets196,
+      verification201: verification201.service,
+      identityVerificationWiring: verification201, // not verificationWiring: infra file-verification owns that name
+      onboarding206: onboarding206.service,
+      onboardingWiring: onboarding206,
+      classes211: classes211.service,
+      classWiring: classes211,
+      sections216: sections216.service,
+      sectionWiring: sections216,
+      subjects221: subjects221.service,
+      subjectWiring: subjects221,
+      teacherInvitations226: teacherInvitations226.service,
+      teacherInvitationWiring: teacherInvitations226,
+      websiteDraft231: websiteDraft231.service,
+      websiteDraftWiring: websiteDraft231,
+      routine236: routine236.service,
+      routineWiring: routine236,
+      academicAttendance241: academicAttendance241.service,
+      academicAttendanceWiring: academicAttendance241,
+      notice256: notice256.service,
+      noticeWiring: notice256,
+      institutionExam261: institutionExam261.service,
+      institutionExamWiring: institutionExam261,
+      institutionResult266: institutionResult266.service,
+      institutionResultWiring: institutionResult266,
+      questionBank271: questionBank271.service,
+      questionBankWiring: questionBank271,
+      certificate276: certificate276.service,
+      certificateWiring: certificate276,
+      childSafety281: childSafety281.service,
+      childSafetyWiring: childSafety281,
+      courseCatalog286: courseCatalog286.service,
+      courseCatalogWiring: courseCatalog286,
+      lesson291: lesson291.service,
+      lessonWiring: lesson291,
+      bookCatalog296: bookCatalog296.service,
+      bookCatalogWiring: bookCatalog296,
+      progress301: progress301.service,
+      progressWiring: progress301,
+      assessment306: assessment306.service,
+      assessmentWiring: assessment306,
+      languageLearning311: languageLearning311.service,
+      languageLearningWiring: languageLearning311,
+      practice316: practice316.service,
+      practiceWiring: practice316,
+      mistakeNotebook321: mistakeNotebook321.service,
+      mistakeNotebookWiring: mistakeNotebook321,
+      streak326: streak326.service,
+      streakWiring: streak326,
+      aiTeacher331: aiTeacher331.service,
+      aiTeacherWiring: aiTeacher331,
+      guardianLink336: guardianLink336.service,
+      guardianLinkWiring: guardianLink336,
       ...education, ...marketplace, ...aiEarning, ...infra, ...growth,
     },
     persistence: persistent ? "injected" : pg ? "postgres-partial" : "in-memory",
@@ -1131,6 +4088,15 @@ export async function createWiredApp({
       withAppTenant: pg.withAppTenant,
     } : null,
     loginAudit,
+    // Steps 16-20 passkey state: configured or honestly not, which
+    // repository mode holds credentials, whether audit storage is
+    // bound. rpId is public (it travels in every options answer).
+    passkey: Object.freeze({
+      configured: passkeyWiring.configured,
+      rpId: passkeyWiring.config?.rpId ?? null,
+      repoMode: passkeyWiring.repoMode,
+      auditBound: passkeyWiring.auditBound,
+    }),
     // Wave 19 mail state (null when no mail option was given):
     // redacted describe/readiness, verify probe, manual drain.
     mail: serverMail ? {
@@ -1143,10 +4109,10 @@ export async function createWiredApp({
       drainOnce: () => serverMail.drainOnce(),
       workerRunning: () => serverMail.workerRunning(),
     } : null,
-    tenantContextCount: () => sessionContexts.size,
     // Closing the app closes the pool too — a leaked pool would
     // keep the process (and DB connections) alive after SIGTERM.
     close: async () => {
+      if (backupTimer) clearInterval(backupTimer);
       serverMail?.stopWorker();
       await closeHttp();
       if (pg) await pg.close();
