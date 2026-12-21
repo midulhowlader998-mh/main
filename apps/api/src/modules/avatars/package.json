@@ -1,0 +1,1 @@
+{"name":"@main/api-avatars","private":true,"scripts":{"test":"node --test tests/*.test.ts"},"type":"module"}
