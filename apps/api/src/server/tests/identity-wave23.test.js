@@ -172,7 +172,7 @@ test("SEC-35 + kill-switch + terms over HTTP", async () => {
       { flag: "registration", enabled: false, reason: "nope" });
     assert.equal(denied.status, 403, JSON.stringify(denied.json));
 
-    const ops = await registerAndLogin(base, "w23_ops");
+    const ops = await registerAndLogin(base, "w23_person");
     app.services.rbac.bootstrapPlatformSuperAdmin(ops.accountId,
       { by: "host", reason: "wave23 identity test operator" });
     const noReason = await ops.client.post("/api/v1/identity/kill-switch",

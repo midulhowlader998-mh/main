@@ -55,9 +55,9 @@ test("audit table covers exactly the 26 snapshot modules, counted", () => {
   assert.equal(rows.length, 26, "one audit row per snapshot module");
   assert.deepEqual(rows.map((r) => r.module).sort(),
     [...POSTGRES_SNAPSHOT_MODULES].sort());
-  const counts = {};
-  for (const r of rows) counts[r.category] = (counts[r.category] ?? 0) + 1;
-  assert.deepEqual(counts, { A: 7, B: 2, C: 2, D: 15 });
+  const counts = { A: 0, B: 0, C: 0, D: 0 };
+  for (const r of rows) counts[r.category]++;
+  assert.deepEqual(counts, { A: 8, B: 3, C: 0, D: 15 });
   assert.ok(counts.A >= 5,
     "at least 5 modules are app-path write-eligible (category A)");
 });

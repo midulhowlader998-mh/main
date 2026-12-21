@@ -4,8 +4,10 @@
  * institution/language/learning/notifications/support) proven
  * against an RLS-emulating recording fake pool. Wave 28 adds
  * the five snapshot modules (admission/analytics/attendance/
- * automation/domains) — counted lists here are 14 + 25 = 39;
- * their statement-level proof is snapshot-app-path-wave28.test.js.
+ * automation/domains), Wave 29 miniapps/search and Wave 30
+ * books/fees — counted lists here are 18 + 21 = 39; their
+ * statement-level proof is snapshot-app-path-wave28.test.js /
+ * -wave29.test.js / -wave30.test.js.
  *
  * What this proves: with DATABASE_RUNTIME_ROLES=on, the app-path
  * modules' per-tenant hydrate reads and write-through mutations
@@ -198,13 +200,14 @@ function chatDeps() {
   return { chatDeps: { directory } };
 }
 
-const APP_PATH_14 = ["admission", "analytics", "attendance", "audit",
-  "automation", "chat", "domains", "exam", "files", "institution",
-  "language", "learning", "notifications", "support"];
+const APP_PATH_18 = ["admission", "analytics", "attendance", "audit",
+  "automation", "books", "chat", "domains", "exam", "fees", "files",
+  "institution", "language", "learning", "miniapps", "notifications",
+  "search", "support"];
 
-test("counted lists: 14 app-path + 25 service = 39 wired, disjoint, reasons present", () => {
-  assert.deepEqual([...POSTGRES_APP_PATH_MODULES], APP_PATH_14);
-  assert.equal(POSTGRES_SERVICE_PATH_MODULES.length, 25);
+test("counted lists: 18 app-path + 21 service = 39 wired, disjoint, reasons present", () => {
+  assert.deepEqual([...POSTGRES_APP_PATH_MODULES], APP_PATH_18);
+  assert.equal(POSTGRES_SERVICE_PATH_MODULES.length, 21);
   // The money pair is the only tenant-module remainder.
   for (const m of ["billing", "wallet"]) {
     assert.match(POSTGRES_SERVICE_PATH_REASONS[m], /^money-deferred/);
@@ -227,8 +230,8 @@ test("roles on: pilot hydrate reads + writes under main_app/tenant, kill-switch 
     pool, env: { DATABASE_RUNTIME_ROLES: "on" }, deps: chatDeps(),
   });
   try {
-    assert.deepEqual(pg.appPathModules, APP_PATH_14);
-    assert.equal(pg.servicePathModules.length, 25);
+    assert.deepEqual(pg.appPathModules, APP_PATH_18);
+    assert.equal(pg.servicePathModules.length, 21);
 
     // Hydrate reads: each pilot module read each tenant under
     // main_app with that tenant as context (2 tenants enumerated
@@ -299,11 +302,11 @@ test("roles on: pilot hydrate reads + writes under main_app/tenant, kill-switch 
 
     const check = await pg.rolesCheck();
     assert.equal(check.ok, true, JSON.stringify(check));
-    assert.deepEqual(check.runtimeRoles.appPathModules, APP_PATH_14);
-    assert.equal(check.runtimeRoles.servicePathModules.length, 25);
+    assert.deepEqual(check.runtimeRoles.appPathModules, APP_PATH_18);
+    assert.equal(check.runtimeRoles.servicePathModules.length, 21);
     assert.match(check.runtimeRoles.appPath,
-      /app-path modules \[admission, analytics, attendance, audit, automation, chat, domains, exam, files, institution, language, learning, notifications, support\]/);
-    assert.match(check.runtimeRoles.appPath, /25 modules still on the service path/);
+      /app-path modules \[admission, analytics, attendance, audit, automation, books, chat, domains, exam, fees, files, institution, language, learning, miniapps, notifications, search, support\]/);
+    assert.match(check.runtimeRoles.appPath, /21 modules still on the service path/);
   } finally { await pg.close(); }
 });
 
@@ -430,12 +433,12 @@ test("caller-injected app-path module is not claimed as app-path routed", async 
   });
   try {
     assert.deepEqual(pg.appPathModules,
-      APP_PATH_14.filter((m) => m !== "exam"));
-    assert.equal(pg.servicePathModules.length, 26);
+      APP_PATH_18.filter((m) => m !== "exam"));
+    assert.equal(pg.servicePathModules.length, 22);
     assert.ok(pg.servicePathModules.includes("exam"));
     const check = await pg.rolesCheck();
     assert.deepEqual(check.runtimeRoles.appPathModules,
-      APP_PATH_14.filter((m) => m !== "exam"));
+      APP_PATH_18.filter((m) => m !== "exam"));
   } finally { await pg.close(); }
 });
 

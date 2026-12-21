@@ -77,7 +77,7 @@ function fakePool({ failOn = null, tenantRows = [], rateTable = true,
     }
     if (sql.includes("INSERT INTO rate_limit_buckets")) {
       const key = `${params[0]}|${params[1]}`;
-      const count = Math.min((state.rateHits.get(key) ?? 0) + 1, params[3]);
+      const count = Math.min((state.rateHits.get(key) ?? 0) + (params[4] ?? 1), params[3]);
       state.rateHits.set(key, count);
       return { rows: [{ hit_count: count }], rowCount: 1 };
     }
@@ -319,7 +319,10 @@ test("database mode auto-wires shared rate-limit store; hits count in DB", async
     assert.equal((await third.json()).error.code, "RATE_LIMITED");
     const hits = state.statements
       .filter((sql) => sql.includes("INSERT INTO rate_limit_buckets"));
-    assert.equal(hits.length, 3, "every bucket hit is a DB upsert");
+    // Steps 141-145: each allowed request also counts once in
+    // the category layer (same shared store, steps141: namespace);
+    // the denied third request trips the global bucket first.
+    assert.equal(hits.length, 5, "every bucket hit is a DB upsert");
   } finally {
     await app.close();
   }

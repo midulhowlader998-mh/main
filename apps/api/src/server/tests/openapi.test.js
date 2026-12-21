@@ -240,7 +240,7 @@ test("drift: committed docs/api/parts match the wired route table", async () => 
   assert.ok(doc.tags.length >= 40, `expected >=40 module tags, got ${doc.tags.length}`);
 });
 
-test("core overrides: 362 documented operations with real fields, rest envelope-only", async () => {
+test("core overrides: 669 documented operations with real fields, rest envelope-only", async () => {
   const app = await createWiredApp({ rateLimit: { enabled: false } });
   let doc;
   try {
@@ -253,15 +253,20 @@ test("core overrides: 362 documented operations with real fields, rest envelope-
     for (const [method, op] of Object.entries(item)) ops.push([method.toUpperCase(), path, op]);
   }
   const documented = ops.filter(([, , op]) => op["x-schema-status"] === "documented");
-  assert.equal(documented.length, 362,
+  assert.equal(documented.length, 669,
     "auth 9 + tenant 2 + wallet destinations 5 + wallet 10 + billing 6 + " +
     "payments 4 + institution 2 + exam 2 + fees 9 + community 12 + " +
-    "chat 10 + support 10 + notifications 9 + learning 11 + courses 11 + " +
+    "chat 10 + support 10 + notifications 11 + learning 11 + courses 11 + " +
     "books 11 + shop 12 + freelance 12 + creator 13 + portfolio 12 + " +
     "jobs 12 + booking 13 + site-builder 16 + miniapps 14 + " +
     "developer 15 + search 8 + reputation 14 + tenant invites 2 + " +
-    "terms versions 3 + sso 18 + ads 37 + automation 22 + analytics 16");
-  assert.equal(Object.keys(CORE_SCHEMA_OVERRIDES).length, 362);
+    "terms versions 3 + sso 18 + ads 37 + automation 22 + analytics 16 + " +
+    "files 27 + audit 11 + mail 5 + domains 23 + language 24 + ai 7 + earning 35 + " +
+    "tenant rest 19 + wallet rest 10 + billing rest 6 + payments rest 5 + rbac 16 + " +
+    "password recovery 2 + tenant creation 2 + passkey 6 + " +
+    "wallet ledger 2 + balance 3 + billing plans 5 + invoice pay/pdf 2 + payment adapter 3 + webhook 4 + refund 4 + payout 13 + tax 3 + search core 2 + " +
+    "rate limit 2 + observability 3 + backup 3 + restore drill 3 + error catalog 1 + accessibility 1 + api contract 6 + data model 2 + migrations/rollback 6 + kill switch 3 + secrets 2 + identity verification 8 + institution onboarding 13 + classes 13");
+  assert.equal(Object.keys(CORE_SCHEMA_OVERRIDES).length, 669);
   for (const [, , op] of ops) {
     if (op["x-schema-status"] !== "documented") {
       assert.equal(op["x-schema-status"], "envelope-only");
@@ -745,6 +750,67 @@ test("core overrides: 362 documented operations with real fields, rest envelope-
   const ingest = doc.paths["/api/v1/analytics/events"].post;
   assert.ok("422" in ingest.responses && "200" in ingest.responses,
     "PII rejection and duplicate/opt-out 200 documented");
+  // Wave 29 infra/ai/earning batch spot checks: honest limits.
+  const fileComplete = doc.paths["/api/v1/files/{id}/complete"].post;
+  assert.match(fileComplete.responses["503"].description,
+    /UPLOAD_TRANSFER_NOT_CONFIGURED/,
+    "unconfigured byte transfer documented, not fake-completed");
+  assert.match(
+    doc.paths["/api/v1/files/scan-callback"].post
+      .responses["503"].description,
+    /SCANNER_NOT_CONFIGURED/, "no scanner means no clean verdict");
+  assert.match(
+    doc.paths["/api/v1/files/links/redeem"].post
+      .responses["503"].description,
+    /BYTE_DELIVERY_NOT_CONFIGURED/, "link not consumed without delivery");
+  assert.deepEqual(
+    doc.paths["/api/v1/files/kill-switch"].post.requestBody
+      .content["application/json"].schema.required,
+    ["flag", "value"], "infra kill-switch reads value, not enabled");
+  const verify = doc.paths["/api/v1/audit/verify"].get;
+  assert.ok(verify.parameters.some((p) => p.name === "expectedHeadHash"),
+    "truncation anchor parameter documented");
+  assert.match(
+    doc.paths["/api/v1/domains/custom/{domain}/verify"].post
+      .responses["200"].description,
+    /dns_resolver_not_configured/,
+    "no DNS resolver stays honestly pending, not 503 or verified");
+  assert.match(
+    doc.paths["/api/v1/domains/custom/{domain}/ssl"].post
+      .responses["200"].description,
+    /ssl_provider_not_configured/, "no SSL provider documented");
+  const drill = doc.paths["/api/v1/language/drills"].post;
+  assert.match(drill.responses["201"].description, /never returned/,
+    "expected drill answer stays server-side");
+  assert.deepEqual(
+    doc.paths["/api/v1/language/cards/{id}/review"].post.requestBody
+      .content["application/json"].schema.required,
+    ["grade"], "grade is the one required review field");
+  const aiComplete = doc.paths["/api/v1/ai/complete"].post;
+  assert.match(aiComplete.responses["503"].description,
+    /AI_PROVIDER_NOT_CONFIGURED/,
+    "no AI provider documented, not a fabricated answer");
+  assert.ok("402" in aiComplete.responses,
+    "zero default budget documented");
+  assert.deepEqual(doc.paths["/api/v1/ai/status"].get.security, [],
+    "ai status is public");
+  const order = doc.paths["/api/v1/earning/orders"].post;
+  assert.match(order.requestBody.description, /pending_payment/,
+    "paid order stays pending without host payment confirmation");
+  assert.match(
+    doc.paths["/api/v1/earning/my/payouts"].post.requestBody
+      .content["application/json"].schema.properties.destinationRef
+      .description,
+    /RAW_DESTINATION_REJECTED/, "raw account numbers rejected");
+  for (const mod of ["files", "audit", "domains", "language", "ai",
+    "earning"]) {
+    assert.equal(
+      doc.paths[`/api/v1/${mod}/kill-switch`].get["x-schema-status"],
+      "documented", `${mod} kill-switch documented`);
+    assert.equal(
+      doc.paths[`/api/v1/${mod}/kill-switch`].post["x-schema-status"],
+      "documented", `${mod} kill-switch toggle documented`);
+  }
   for (const mod of ["sso", "ads", "automation", "analytics"]) {
     assert.equal(
       doc.paths[`/api/v1/${mod}/kill-switch`].get["x-schema-status"],
@@ -753,6 +819,90 @@ test("core overrides: 362 documented operations with real fields, rest envelope-
       doc.paths[`/api/v1/${mod}/kill-switch`].post["x-schema-status"],
       "documented", `${mod} kill-switch toggle documented`);
   }
+
+
+  // Wave 30 money/tenant/rbac completion spot checks: honest limits.
+  const tenantKill = doc.paths["/api/v1/tenants/kill-switch"].post;
+  assert.deepEqual(
+    tenantKill.requestBody.content["application/json"].schema.required,
+    ["flag", "enabled"], "tenant kill-switch reads enabled, not value");
+  assert.match(tenantKill.responses["400"].description, /VALIDATION_ERROR/,
+    "tenant kill-switch has no REASON_REQUIRED code, documented as-is");
+  const platformList = doc.paths["/api/v1/tenants/platform-list"].get;
+  assert.equal(platformList["x-schema-status"], "documented");
+  assert.ok(platformList.parameters.some((x) => x.name === "limit"));
+  assert.match(
+    doc.paths["/api/v1/tenants/invites/{inviteId}/accept"].post
+      .responses["503"].description,
+    /only on the not-found path/,
+    "membership kill-switch placement documented as implemented");
+  assert.match(
+    doc.paths["/api/v1/tenants/{id}/suspension"].post.requestBody
+      .content["application/json"].schema.properties.suspended.description,
+    /Only literal false reactivates/,
+    "suspension coercion documented, not hidden");
+  const transfer = doc.paths["/api/v1/wallet/transfers"].post;
+  assert.deepEqual(
+    transfer.requestBody.content["application/json"].schema.required,
+    ["fromWalletId", "toWalletId", "amountMinor"]);
+  assert.match(transfer.requestBody.description, /pending_provider/,
+    "no licensed provider: transfer refusal documented, not fake movement");
+  assert.equal(
+    doc.paths["/api/v1/wallet/escrow/{id}/dispute"].post["x-schema-status"],
+    "documented");
+  assert.match(
+    doc.paths["/api/v1/wallet/{id}/unfreeze"].post.responses["200"].description,
+    /pending_provider/, "unfreeze without provider stays pending, documented");
+  const billingHook = doc.paths["/api/v1/billing/webhooks/{gateway}"].post;
+  assert.ok(billingHook.parameters.some((x) => x.name === "x-webhook-signature"));
+  assert.match(billingHook.responses["503"].description, /GATEWAY_UNAVAILABLE/,
+    "no billing gateway configured, documented not hidden");
+  assert.match(
+    doc.paths["/api/v1/billing/splits/{orderRef}"].get.responses["409"].description,
+    /no 404/, "missing split is 409 SPLIT_MISMATCH, documented as-is");
+  assert.match(
+    doc.paths["/api/v1/payments/providers"].get.responses["200"].description,
+    /Empty by default/, "no payments provider registered, documented");
+  assert.match(
+    doc.paths["/api/v1/payments/summary"].get.responses["200"].content["application/json"]
+      .schema.properties.data.properties.source.const,
+    /recorded_settlements_only/);
+  const rbacCheck = doc.paths["/api/v1/rbac/check"].post;
+  assert.equal(rbacCheck["x-schema-status"], "documented");
+  assert.match(rbacCheck.requestBody.description, /unknown_permission/,
+    "unknown permission is a 200 denial, documented");
+  assert.match(
+    doc.paths["/api/v1/rbac/assignments"].post.responses["409"].description,
+    /TENANT_ROLE_VIA_MEMBERSHIP/,
+    "tenant system roles via membership, documented");
+  assert.match(
+    doc.paths["/api/v1/rbac/me/effective"].get.responses["200"].description,
+    /kill switch is off/, "rbac checks fail closed, documented");
+  for (const mod of ["wallet", "billing", "payments", "rbac"]) {
+    const ops = Object.values(doc.paths)
+      .flatMap((item) => Object.values(item))
+      .filter((op) => op["x-module"] === mod);
+    assert.ok(ops.length > 0, `${mod} operations present`);
+    assert.ok(ops.every((op) => op["x-schema-status"] === "documented"),
+      `every ${mod} operation documented (${ops.length})`);
+  }
+  // Tenant module also carries the 4 reserved-names routes
+  // (steps 46-50): 29 operations, the 25 tenant ones documented,
+  // exactly those 4 envelope-only — counted, not waved through.
+  const tenantOps = Object.entries(doc.paths)
+    .flatMap(([path, item]) => Object.values(item)
+      .map((op) => [path, op]))
+    .filter(([, op]) => op["x-module"] === "tenant");
+  assert.equal(tenantOps.length, 29);
+  assert.deepEqual(
+    tenantOps.filter(([, op]) => op["x-schema-status"] !== "documented")
+      .map(([path]) => path).sort(),
+    ["/api/v1/reserved-names", "/api/v1/reserved-names/check",
+      "/api/v1/reserved-names/dynamic",
+      "/api/v1/reserved-names/dynamic/{name}"]);
+  assert.equal(
+    tenantOps.filter(([, op]) => op["x-schema-status"] === "documented")
+      .length, 25);
 
   assert.deepEqual(validateOpenApiDocument(doc), []);
 });
@@ -913,13 +1063,13 @@ test("live wired openapi.json serves the same CORE overrides as docs/api", async
     // real one, and the scanner rule itself stays as strict as ever.
     const password = "openapi-test-proof-9";
     const registered = await req("POST", "/api/v1/auth/register", {
-      email: "openapi_ops@example.com", handle: "openapi_ops",
-      displayName: "OpenAPI Ops", password, dateOfBirth: "1995-01-01",
+      email: "openapi_person@example.com", handle: "openapi_person",
+      displayName: "OpenAPI Person", password, dateOfBirth: "1995-01-01",
       termsAccepted: true, termsVersion: "v1",
     });
     assert.equal(registered.status, 202, JSON.stringify(registered.json));
     const login = await req("POST", "/api/v1/auth/login", {
-      email: "openapi_ops@example.com", password,
+      email: "openapi_person@example.com", password,
     });
     assert.equal(login.status, 200, JSON.stringify(login.json));
     // Ops gate: host bootstrap, exactly as a real deployment would.
@@ -935,7 +1085,7 @@ test("live wired openapi.json serves the same CORE overrides as docs/api", async
     const documented = Object.values(live.paths)
       .flatMap((item) => Object.values(item))
       .filter((op) => op["x-schema-status"] === "documented");
-    assert.equal(documented.length, 362);
+    assert.equal(documented.length, 669);
     const payout = live.paths["/api/v1/wallet/payouts"].post;
     assert.equal(payout["x-schema-status"], "documented");
     assert.deepEqual(

@@ -164,12 +164,13 @@ test("postgres store: atomic upsert, hashed keys, aligned window, prune", async 
   const insert = calls[0];
   assert.match(insert.sql, /INSERT INTO rate_limit_buckets/);
   assert.match(insert.sql, /ON CONFLICT \(bucket_key, window_start\)/);
-  assert.match(insert.sql, /LEAST\(rate_limit_buckets\.hit_count \+ 1, \$4\)/);
+  assert.match(insert.sql, /LEAST\(rate_limit_buckets\.hit_count \+ \$5, \$4\)/);
   // Raw IP never reaches the DB; the key is its SHA-256.
   assert.equal(insert.params[0],
     createHash("sha256").update("global:203.0.113.9").digest("hex"));
   assert.ok(!JSON.stringify(calls).includes("203.0.113.9"));
-  assert.equal(insert.params[3], 3); // counter capped at max+1
+  assert.equal(insert.params[3], 3); // counter capped at max+cost
+  assert.equal(insert.params[4], 1); // default cost
   assert.equal(await store.prune(now), 1);
   assert.throws(() => createPostgresRateLimitStore(null), /adapter/);
   assert.throws(() => createPostgresRateLimitStore(adapter, { table: "x; DROP" }),

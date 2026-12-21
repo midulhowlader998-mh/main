@@ -78,7 +78,7 @@ const TOGGLES = [
 test("five new kill-switch toggles: ops-only, reason required, snapshot readable", async () => {
   await withWired(async (app, base) => {
     const member = await makeUser(base, "ks_member");
-    const ops = await makeUser(base, "ks_ops");
+    const ops = await makeUser(base, "ks_person");
     app.services.rbac.bootstrapPlatformSuperAdmin(ops.accountId,
       { by: "host", reason: "kill-switch wiring test operator" });
 
@@ -111,13 +111,13 @@ test("tenant creation freeze: 503 while off, reads/context stay up, revive resto
     app.services.rbac.bootstrapPlatformSuperAdmin(ops.accountId,
       { by: "host", reason: "kill-switch wiring test operator" });
     const created = await owner.client.post("/api/v1/tenants",
-      { slug: "ks-school", kind: "school", displayName: "KS School" });
+      { slug: "ks-school", kind: "school", displayName: "KS School", idempotencyKey: "tenant-create-ks-school" });
     assert.equal(created.status, 201, JSON.stringify(created.json));
 
     assert.equal((await ops.client.post("/api/v1/tenants/kill-switch",
       { flag: "creation", enabled: false, reason: "slug squatting" })).status, 200);
     const blocked = await owner.client.post("/api/v1/tenants",
-      { slug: "ks-other", kind: "school", displayName: "Other" });
+      { slug: "ks-other", kind: "school", displayName: "Other", idempotencyKey: "tenant-create-ks-other" });
     assert.equal(blocked.status, 503, JSON.stringify(blocked.json));
     assert.equal(blocked.error.code, "MODULE_DISABLED");
     // Existing tenant still reachable; context switch still works.
@@ -129,7 +129,7 @@ test("tenant creation freeze: 503 while off, reads/context stay up, revive resto
     assert.equal((await ops.client.post("/api/v1/tenants/kill-switch",
       { flag: "creation", enabled: true })).status, 200);
     assert.equal((await owner.client.post("/api/v1/tenants",
-      { slug: "ks-other", kind: "school", displayName: "Other" })).status, 201);
+      { slug: "ks-other", kind: "school", displayName: "Other", idempotencyKey: "tenant-create-ks-other" })).status, 201);
   });
 });
 

@@ -83,12 +83,12 @@ test("mail env none: not_configured readiness fails, stray vars ignored by name"
       assert.equal(readiness.state, "not_configured");
       assert.equal(readiness.ok, false);
       assert.deepEqual(readiness.ignoredVars, ["SMTP_HOST"]);
-      const reg = await register(base, "none_a");
+      const reg = await register(base, "quiet_a");
       assert.equal(reg.data.verificationDelivery, "not_configured");
       const ready = await (await fetch(`${base}/health/ready`)).json();
       assert.deepEqual(ready.data.checks.mail, { ok: false }, "public shape is ok-only");
       assert.deepEqual(await app.mail.drainOnce(),
-        { identityJobs: 0, notifications: { considered: 0, sent: 0, delivered: 0, failed: 0, retried: 0, noProvider: 0, skippedKillSwitch: 0, deferredQuietHours: 0 } });
+        { identityJobs: 0, notifications: { considered: 0, sent: 0, delivered: 0, failed: 0, retried: 0, noProvider: 0, skippedKillSwitch: 0, deferredQuietHours: 0, suppressed: 0 } });
     },
   );
 });
@@ -274,9 +274,9 @@ test("smtp wired: verify() probe proves readiness; register mail really sent", a
         assert.equal(app.mail.readiness().ok, true);
         assert.equal(app.mail.readiness().provenBy, "verify");
 
-        const reg = await register(base, "smtp_a");
+        const reg = await register(base, "letter_e");
         assert.equal(reg.data.verificationDelivery, "queued");
-        assert.match(smtp.received.data, /To: smtp_a@example\.com/);
+        assert.match(smtp.received.data, /To: letter_e@example\.com/);
         // Body is base64 MIME; decode and verify with the real token.
         // Multipart (text+html): decode every base64 block.
         const text = smtp.received.data.split("\r\n\r\n").slice(1)
@@ -302,9 +302,9 @@ test("interval worker drains recovery mail without a manual drain; close stops i
   const base = `http://127.0.0.1:${port}`;
   try {
     assert.equal(app.mail.workerRunning(), true);
-    await register(base, "worker_a");
+    await register(base, "runner_a");
     assert.equal(resend.sent.length, 1);
-    await post(base, "/api/v1/auth/recovery", { email: "worker_a@example.com" });
+    await post(base, "/api/v1/auth/recovery", { email: "runner_a@example.com" });
     const deadline = Date.now() + 5000;
     while (resend.sent.length < 2 && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 25));

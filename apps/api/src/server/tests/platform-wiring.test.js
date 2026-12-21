@@ -75,6 +75,7 @@ async function makeUser(base, handle) {
 async function makeTenant(client, slug) {
   const created = await client.post("/api/v1/tenants", {
     slug, kind: "school", displayName: slug,
+    idempotencyKey: `tenant-create-${slug}`,
   });
   assert.equal(created.status, 201, JSON.stringify(created.json));
   return created.data;
@@ -101,7 +102,7 @@ test("route table: five modules wired, permissions valid and catalog-backed", as
     const anon = new Client(base);
     // SEC-19: route map is ops-only; anonymous gets 401, ops gets the map.
     assert.equal((await anon.get("/api/v1")).status, 401);
-    const ops = await makeOps(app, base, "route_ops");
+    const ops = await makeOps(app, base, "route_person");
     const index = await ops.client.get("/api/v1");
     const mine = index.data.routes.filter((r) =>
       ["site-builder", "miniapps", "developer", "search", "reputation"]
@@ -143,7 +144,7 @@ test("site-builder: editorial flow, public visibility, domain, suspension, kill-
     const owner = await makeUser(base, "site_owner");
     const author = await makeUser(base, "site_author");
     const outsider = await makeUser(base, "site_outsider");
-    const ops = await makeOps(app, base, "site_ops");
+    const ops = await makeOps(app, base, "site_person");
 
     const created = await owner.client.post("/api/v1/site-builder/sites", {
       slug: "midul-blog", name: "Midul Blog", templateKind: "blog",
@@ -319,7 +320,7 @@ test("miniapps: review lifecycle, tenant installs, consent upgrade, kill-switch"
     const publisher = await makeUser(base, "mini_pub");
     const installer = await makeUser(base, "mini_installer");
     const member = await makeUser(base, "mini_member");
-    const ops = await makeOps(app, base, "mini_ops");
+    const ops = await makeOps(app, base, "mini_person");
     const tenant = await makeTenant(installer.client, "mini-school");
     await addMember(installer, tenant, member, "member");
 
@@ -439,7 +440,7 @@ test("developer: registration, listing lifecycle, hashed api keys", async () => 
     const anon = new Client(base);
     const dev = await makeUser(base, "dev_one");
     const other = await makeUser(base, "dev_other");
-    const ops = await makeOps(app, base, "dev_ops");
+    const ops = await makeOps(app, base, "dev_person");
 
     // Listing before registration is an honest 422.
     const manifest = {
@@ -525,7 +526,7 @@ test("search: visibility before ranking, owner-only indexing, server reputation"
     const owner = await makeUser(base, "search_owner");
     const member = await makeUser(base, "search_member");
     const outsider = await makeUser(base, "search_outsider");
-    const ops = await makeOps(app, base, "search_ops");
+    const ops = await makeOps(app, base, "search_person");
     const tenant = await makeTenant(owner.client, "search-school");
     await addMember(owner, tenant, member, "member");
 
@@ -610,7 +611,7 @@ test("reputation: peer/system events, privacy, dispute, credential honesty", asy
     const anon = new Client(base);
     const subject = await makeUser(base, "rep_subject");
     const reviewer = await makeUser(base, "rep_reviewer");
-    const ops = await makeOps(app, base, "rep_ops");
+    const ops = await makeOps(app, base, "rep_person");
 
     // Actor is the session even when the body claims otherwise.
     const review = await reviewer.client.post("/api/v1/reputation/events", {
@@ -639,6 +640,7 @@ test("reputation: peer/system events, privacy, dispute, credential honesty", asy
     const sanction = await ops.client.post("/api/v1/reputation/events", {
       subjectId: subject.accountId, type: "sanction",
       idempotencyKey: "rep-sanction-2",
+      reason: "repeated policy violation confirmed by review",
     });
     assert.equal(sanction.status, 201, JSON.stringify(sanction.json));
     const capped = await subject.client.get("/api/v1/reputation/me/score");
@@ -681,7 +683,7 @@ test("reputation: peer/system events, privacy, dispute, credential honesty", asy
     assert.equal((await ops.client.post(
       `/api/v1/reputation/disputes/${dispute.data.id}/transition`,
       { to: "upheld", reason: "my own sanction" })).status, 403);
-    const moderator = await makeUser(base, "rep_moderator");
+    const moderator = await makeUser(base, "rep_helper");
     assert.equal((await ops.client.post("/api/v1/rbac/assignments",
       { userId: moderator.accountId, roleCode: "platform_ops",
         reason: "dispute moderator" })).status, 201);

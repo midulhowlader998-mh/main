@@ -282,7 +282,7 @@ test("shop: catalog redaction, checkout, verifier-gated payment, escrow, refund"
   }, async (app, base) => {
     const seller = await makeUser(base, "paid_seller");
     const buyer = await makeUser(base, "paid_buyer");
-    const ops = await makeUser(base, "paid_ops");
+    const ops = await makeUser(base, "paid_person");
     makeOps(app, ops);
     const shop = await seller.client.post("/api/v1/shop/shops",
       { name: "Paid Store", slug: "paid-store" });
@@ -425,7 +425,7 @@ test("freelance: gig, proposal, contract, escrow-verified milestones, dispute", 
   }, async (app, base) => {
     const client = await makeUser(base, "esc_client");
     const freelancer = await makeUser(base, "esc_worker");
-    const ops = await makeUser(base, "esc_ops");
+    const ops = await makeUser(base, "esc_person");
     makeOps(app, ops);
     const gig = await client.client.post("/api/v1/freelance/gigs", gigBody);
     await client.client.post(`/api/v1/freelance/gigs/${gig.data.id}/publish`, {});
@@ -492,7 +492,7 @@ test("creator: profile, review-gated publishing, locked paid body, earnings to p
   }, async (app, base) => {
     const creator = await makeUser(base, "creator_one");
     const fan = await makeUser(base, "creator_fan");
-    const ops = await makeUser(base, "creator_ops");
+    const ops = await makeUser(base, "creator_person");
     makeOps(app, ops);
     const anon = new Client(base);
 
@@ -656,7 +656,7 @@ test("portfolio: snapshot publishing, contact privacy, provenance, reports", asy
   await withWired({}, async (app, base) => {
     const owner = await makeUser(base, "folio_owner");
     const visitor = await makeUser(base, "folio_visitor");
-    const ops = await makeUser(base, "folio_ops");
+    const ops = await makeUser(base, "folio_person");
     makeOps(app, ops);
     const anon = new Client(base);
 
@@ -774,7 +774,7 @@ test("jobs: verified-employer gate, public board privacy, application pipeline",
     const employerOwner = await makeUser(base, "job_employer");
     const seeker = await makeUser(base, "job_seeker");
     const rival = await makeUser(base, "job_rival");
-    const ops = await makeUser(base, "job_ops");
+    const ops = await makeUser(base, "job_person");
     makeOps(app, ops);
     const anon = new Client(base);
     const jobBody = {
@@ -986,7 +986,7 @@ test("booking: published slots, verifier-gated payment, meeting link, refund pen
     const host = await makeUser(base, "paid_host");
     const client = await makeUser(base, "paid_client");
     const stranger = await makeUser(base, "paid_stranger");
-    const ops = await makeUser(base, "paid_book_ops");
+    const ops = await makeUser(base, "paid_book_person");
     makeOps(app, ops);
     const offering = await host.client.post("/api/v1/booking/offerings", offeringBody);
     const offeringId = offering.data.id;

@@ -188,15 +188,14 @@ const writesTo = (state, from, tables) => state.statements.slice(from)
   .filter((s) => touches(s, tables) &&
     /^(INSERT|UPDATE|DELETE)\b/.test(s.sql));
 
-test("counted: snapshot five routed, miniapps/search + money stay service", () => {
+test("counted: snapshot five routed, money stays service (miniapps/search W29, books/fees W30)", () => {
   for (const m of SNAPSHOT_5) {
     assert.ok(POSTGRES_APP_PATH_MODULES.includes(m), `${m} app-path`);
     assert.ok(!POSTGRES_SERVICE_PATH_MODULES.includes(m), `${m} not service`);
   }
-  assert.equal(POSTGRES_APP_PATH_MODULES.length, 14);
-  assert.equal(POSTGRES_SERVICE_PATH_MODULES.length, 25);
-  for (const m of ["miniapps", "search", "billing", "wallet",
-      "payments", "fees", "books"]) {
+  assert.equal(POSTGRES_APP_PATH_MODULES.length, 18);
+  assert.equal(POSTGRES_SERVICE_PATH_MODULES.length, 21);
+  for (const m of ["billing", "wallet", "payments", "rbac"]) {
     assert.ok(POSTGRES_SERVICE_PATH_MODULES.includes(m),
       `${m} stays service-path this wave`);
   }
@@ -209,9 +208,9 @@ test("roles on: five modules tenant writes main_app/tenant, platform main_servic
     now: () => new Date("2026-12-20T12:00:00Z"),
   });
   try {
-    assert.equal(pg.appPathModules.length, 14);
+    assert.equal(pg.appPathModules.length, 18);
     for (const m of SNAPSHOT_5) assert.ok(pg.appPathModules.includes(m));
-    assert.equal(pg.servicePathModules.length, 25);
+    assert.equal(pg.servicePathModules.length, 21);
 
     // Boot hydrate of the five is whole-store cross-tenant:
     // every hydrate read on their tables ran main_service, none
@@ -358,19 +357,19 @@ test("roles on: five modules tenant writes main_app/tenant, platform main_servic
       assert.equal(s.role, "main_service", s.sql);
     }
 
-    // Readiness live list: 14 app / 25 service, named.
+    // Readiness live list: 18 app / 21 service, named.
     const check = await pg.rolesCheck();
     assert.equal(check.ok, true, JSON.stringify(check));
-    assert.equal(check.runtimeRoles.appPathModules.length, 14);
-    assert.equal(check.runtimeRoles.servicePathModules.length, 25);
+    assert.equal(check.runtimeRoles.appPathModules.length, 18);
+    assert.equal(check.runtimeRoles.servicePathModules.length, 21);
     for (const m of SNAPSHOT_5) {
       assert.ok(check.runtimeRoles.appPathModules.includes(m), m);
     }
     assert.match(check.runtimeRoles.appPath,
-      /25 modules still on the service path/);
+      /21 modules still on the service path/);
     const dbCheck = await pg.databaseCheck();
-    assert.equal(dbCheck.appPathModules.length, 14);
-    assert.equal(dbCheck.servicePathModuleCount, 25);
+    assert.equal(dbCheck.appPathModules.length, 18);
+    assert.equal(dbCheck.servicePathModuleCount, 21);
   } finally { await pg.close(); }
 });
 
@@ -463,9 +462,9 @@ test("caller-injected snapshot service is not claimed as app-path routed", async
     deps: { domainsDeps: { service: { caller: true } } },
   });
   try {
-    assert.equal(pg.appPathModules.length, 13);
+    assert.equal(pg.appPathModules.length, 17);
     assert.ok(!pg.appPathModules.includes("domains"));
     assert.ok(pg.servicePathModules.includes("domains"));
-    assert.equal(pg.servicePathModules.length, 26);
+    assert.equal(pg.servicePathModules.length, 22);
   } finally { await pg.close(); }
 });

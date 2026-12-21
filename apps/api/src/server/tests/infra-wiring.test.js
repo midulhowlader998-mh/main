@@ -52,6 +52,47 @@ class Client {
     const json = await res.json().catch(() => null);
     return { status: res.status, json, data: json?.data, error: json?.error, headers: res.headers };
   }
+  // Real Host header via node:http (fetch forbids overriding it);
+  // slug routes are host-bound since steps 41-45.
+  async hostReq(method, path, { body, host = "example.com" } = {}) {
+    const { request } = await import("node:http");
+    const { port } = new URL(this.base);
+    const h = { host };
+    if (this.cookies.size) {
+      h.cookie = [...this.cookies].map(([k, v]) => `${k}=${v}`).join("; ");
+    }
+    const token = [...this.cookies].find(([k]) => k.endsWith("csrf"))?.[1];
+    if (token && method !== "GET") h["x-csrf-token"] = token;
+    let payload;
+    if (body !== undefined) {
+      h["content-type"] = "application/json";
+      payload = JSON.stringify(body);
+    }
+    return new Promise((resolve, reject) => {
+      const r = request(
+        { host: "127.0.0.1", port, path, method, headers: h }, (res) => {
+          let buf = "";
+          res.on("data", (c) => { buf += c; });
+          res.on("end", () => {
+            for (const sc of res.headers["set-cookie"] ?? []) {
+              const [pair] = sc.split(";");
+              const eq = pair.indexOf("=");
+              const name = pair.slice(0, eq).trim();
+              const value = pair.slice(eq + 1).trim();
+              if (value === "" || /max-age=0/i.test(sc)) {
+                this.cookies.delete(name);
+              } else this.cookies.set(name, value);
+            }
+            const json = buf ? JSON.parse(buf) : null;
+            resolve({ status: res.statusCode, json,
+              data: json?.data, error: json?.error });
+          });
+        });
+      r.on("error", reject);
+      if (payload) r.write(payload);
+      r.end();
+    });
+  }
   get(p, opts) { return this.req("GET", p, opts); }
   post(p, body = {}, opts) { return this.req("POST", p, { body, ...opts }); }
   patch(p, body = {}, opts) { return this.req("PATCH", p, { body, ...opts }); }
@@ -76,6 +117,7 @@ async function makeUser(base, handle) {
 async function makeTenant(client, slug) {
   const created = await client.post("/api/v1/tenants", {
     slug, kind: "school", displayName: slug,
+    idempotencyKey: `tenant-create-${slug}`,
   });
   assert.equal(created.status, 201, JSON.stringify(created.json));
   return created.data;
@@ -94,9 +136,12 @@ async function makeGroup(base, slug) {
   const owner = await makeUser(base, `${slug}_owner`);
   const tenant = await makeTenant(owner.client, slug);
   const out = { owner, tenant };
-  for (const [key, role] of [["admin", "admin"], ["manager", "manager"],
-    ["member", "member"], ["member2", "member"], ["viewer", "viewer"]]) {
-    out[key] = await makeUser(base, `${slug}_${key}`);
+  // Handle suffix differs from the role for admin: "<slug>_admin"
+  // is a reserved name now (steps 46-50 gate), "<slug>_lead" is not.
+  for (const [key, role, suffix] of [["admin", "admin", "lead"],
+    ["manager", "manager"], ["member", "member"],
+    ["member2", "member"], ["viewer", "viewer"]]) {
+    out[key] = await makeUser(base, `${slug}_${suffix ?? key}`);
     await addMember(owner, tenant, out[key], role);
   }
   return out;
@@ -109,9 +154,9 @@ async function makeOps(app, base, handle) {
 }
 const today = () => new Date().toISOString().slice(0, 10);
 
-test("route table: 74 infra routes, catalog-backed, modules wired", async () => {
+test("route table: 86 infra routes, catalog-backed, modules wired", async () => {
   const entries = Object.entries(INFRA_ROUTE_PERMISSIONS);
-  assert.equal(entries.length, 74);
+  assert.equal(entries.length, 86); // files 27 (17 + upload 7 + verification 3) + audit 11 + domains 24 + language 24
   for (const [key, permission] of entries) {
     assert.ok(isValidPermission(permission), `${key} -> ${permission}`);
     if (permission.includes(".") && !permission.startsWith("public")) {
@@ -140,54 +185,77 @@ test("route table: 74 infra routes, catalog-backed, modules wired", async () => 
     /filesDeps\.service/);
 });
 
-test("files honest defaults: no transfer/scanner/delivery = 503, nothing faked", async () => {
+test("files honest defaults: no storage/scanner/delivery = 503, nothing faked", async () => {
   await withWired({}, async (app, base) => {
     const { owner, member, member2, viewer, tenant } = await makeGroup(base, "infra1");
-    const ops = await makeOps(app, base, "infra1_ops");
+    const ops = await makeOps(app, base, "infra1_person");
 
-    const initiated = await member.client.post("/api/v1/files/uploads", {
+    // Steps 81-85: upload start is context-bound and storage-honest.
+    // No context = 422; with a context but no storage adapter the
+    // start is 503 and NO record/session is created (never a pending
+    // record with nothing behind it). Body spoofs are never read.
+    const noContext = await member.client.post("/api/v1/files/uploads", {
       filename: "photo.png", contentType: "image/png", sizeBytes: 1000,
+    });
+    assert.equal(noContext.status, 422);
+    const blocked = await member.client.post("/api/v1/files/uploads", {
+      context: "attachment", filename: "photo.png",
+      contentType: "image/png", sizeBytes: 1000, visibility: "tenant",
       tenantId: "victim", ownerId: "victim", isAdmin: true,
     });
-    assert.equal(initiated.status, 201, JSON.stringify(initiated.json));
-    assert.equal(initiated.data.file.tenantId, tenant.id);
-    assert.equal(initiated.data.file.ownerId, member.accountId);
-    assert.equal(initiated.data.file.status, "pending_upload");
-    assert.equal(initiated.data.file.scanStatus, "pending");
-    assert.equal(initiated.data.byteTransferConfigured, false);
-    assert.ok(!JSON.stringify(initiated.data).includes("storageKey"));
-    const fileId = initiated.data.file.id;
+    assert.equal(blocked.status, 503, JSON.stringify(blocked.json));
+    assert.equal(blocked.error.code, "STORAGE_NOT_CONFIGURED");
+    assert.equal((await member.client.get("/api/v1/files/uploads")).data.count, 0);
+    assert.equal((await member.client.get("/api/v1/files")).data.total, 0);
+    const storageStatus = await member.client.get(
+      "/api/v1/files/uploads/storage-status");
+    assert.equal(storageStatus.data.storage.configured, false);
+    const contexts = await member.client.get("/api/v1/files/uploads/contexts");
+    assert.ok(contexts.data.contexts.some((c) => c.context === "document"));
+    // Viewer is read-only; blocked types rejected by context policy.
+    assert.equal((await viewer.client.post("/api/v1/files/uploads", {
+      context: "attachment", filename: "a.png",
+      contentType: "image/png", sizeBytes: 10,
+    })).status, 403);
+    assert.equal((await viewer.client.get("/api/v1/files")).status, 200);
+    const exe = await member.client.post("/api/v1/files/uploads", {
+      context: "document", filename: "evil.exe",
+      contentType: "application/octet-stream", sizeBytes: 10,
+    });
+    assert.equal(exe.status, 422);
 
-    // Completion without a host byte-transfer port: honest 503.
+    // A host-seeded pending record (legacy drain path): completion
+    // without a host byte-transfer port is an honest 503, the scanner
+    // callback without a verifier is 503 and never recorded clean,
+    // and redeem without byte delivery is 503 before consuming.
+    const seeded = app.services.files.initiateUpload({
+      tenantId: tenant.id, ownerId: member.accountId,
+      filename: "photo.png", contentType: "image/png", sizeBytes: 1000,
+    });
+    const fileId = seeded.file.id;
     const complete = await member.client.post(`/api/v1/files/${fileId}/complete`,
       { actualSizeBytes: 1000 });
     assert.equal(complete.status, 503);
     assert.equal(complete.error.code, "UPLOAD_TRANSFER_NOT_CONFIGURED");
-    // Scanner callback without a verifier: 503, never recorded clean.
     const scan = await new Client(base).post("/api/v1/files/scan-callback", {
       tenantId: tenant.id, fileId, scanner: "clamav", result: "clean",
     });
     assert.equal(scan.status, 503);
     assert.equal(scan.error.code, "SCANNER_NOT_CONFIGURED");
-    // Redeem without byte delivery: 503 before consuming anything.
     const redeem = await new Client(base).post("/api/v1/files/links/redeem",
       { token: "v1.x.y" });
     assert.equal(redeem.status, 503);
     assert.equal(redeem.error.code, "BYTE_DELIVERY_NOT_CONFIGURED");
+    // Verification status for a never-enqueued file: honest 404, and
+    // no link can be issued for it (gate + scan pending).
+    assert.equal((await member.client.get(
+      `/api/v1/files/${fileId}/verification`)).status, 404);
+    assert.equal((await member.client.post(
+      `/api/v1/files/${fileId}/links`, {})).status, 403);
 
-    // Private file: other member 404 (no leak), owner-of-tenant admin view ok.
+    // Private file: other member 404 (no leak), tenant owner ok.
     assert.equal((await member2.client.get(`/api/v1/files/${fileId}`)).status, 404);
     assert.equal((await owner.client.get(`/api/v1/files/${fileId}`)).status, 200);
-    // Viewer is read-only.
-    assert.equal((await viewer.client.post("/api/v1/files/uploads", {
-      filename: "a.png", contentType: "image/png", sizeBytes: 10,
-    })).status, 403);
-    assert.equal((await viewer.client.get("/api/v1/files")).status, 200);
-    // Blocked types rejected by the module validation.
-    const exe = await member.client.post("/api/v1/files/uploads", {
-      filename: "evil.exe", contentType: "application/octet-stream", sizeBytes: 10,
-    });
-    assert.equal(exe.status, 422);
 
     const quota = await member.client.get("/api/v1/files/quota");
     assert.equal(quota.data.pendingCount, 1);
@@ -197,25 +265,13 @@ test("files honest defaults: no transfer/scanner/delivery = 503, nothing faked",
     assert.equal(patched.status, 200);
     assert.equal(patched.data.limits.maxFiles, 500);
 
-    // Scan-state is platform-only and honest about the ephemeral secret.
+    // Scan-state is platform-only and honest about blocked providers.
     assert.equal((await owner.client.get("/api/v1/files/scan-state")).status, 403);
     const state = await ops.client.get("/api/v1/files/scan-state");
     assert.equal(state.data.scannerConfigured, false);
+    assert.equal(state.data.verificationScannerConfigured, false);
+    assert.equal(state.data.uploadStorage.configured, false);
     assert.equal(state.data.signingSecretSource, "ephemeral-process");
-
-    // Kill-switch: uploads off fails loudly, reads stay.
-    assert.equal((await member.client.post("/api/v1/files/kill-switch",
-      { flag: "uploads", value: false, reason: "x" })).status, 403);
-    assert.equal((await ops.client.post("/api/v1/files/kill-switch",
-      { flag: "uploads", value: false, reason: "incident" })).status, 200);
-    const blocked = await member.client.post("/api/v1/files/uploads", {
-      filename: "b.png", contentType: "image/png", sizeBytes: 10,
-    });
-    assert.equal(blocked.status, 503);
-    assert.equal(blocked.error.code, "MODULE_DISABLED");
-    assert.equal((await member.client.get("/api/v1/files")).status, 200);
-    await ops.client.post("/api/v1/files/kill-switch",
-      { flag: "uploads", value: true });
 
     const aborted = await member.client.post(`/api/v1/files/${fileId}/abort`, {});
     assert.equal(aborted.data.file.status, "expired");
@@ -226,15 +282,30 @@ test("files honest defaults: no transfer/scanner/delivery = 503, nothing faked",
   });
 });
 
-test("files full flow with host ports: complete -> scan -> link -> redeem -> quarantine", async () => {
+test("files full flow with host ports: upload -> verification -> link -> redeem -> quarantine", async () => {
   const delivered = [];
   const deletedKeys = [];
-  const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0]);
+  const PNG = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+    "base64");
+  const { InMemoryStorage } = await import(
+    "../../modules/files/upload/index.js");
+  const storage = new InMemoryStorage();
+  storage.read = async (key) => {
+    const o = storage.objects.get(key);
+    return o ? Buffer.concat(o.chunks) : null;
+  };
   await withWired({
     filesDeps: {
       signingSecret: "test-signing-secret-at-least-32-chars!!",
-      confirmUploadReceived: async ({ body }) => body.received === true
-        ? { actualSizeBytes: 1000, headerBytes: PNG } : null,
+      storageAdapter: storage,
+      verificationScanner: {
+        name: "clamav-test",
+        scan: async ({ sha256 }) => ({
+          verdict: "clean", scanner: "clamav-test",
+          scannedSha256: sha256, signatureVerified: true,
+        }),
+      },
       verifyScannerSignature: async ({ headers }) =>
         headers["x-scanner-sig"] === "good-sig",
       deliverBytes: async (args) => {
@@ -243,35 +314,68 @@ test("files full flow with host ports: complete -> scan -> link -> redeem -> qua
       },
       deleteBytes: async (key) => { deletedKeys.push(key); return true; },
     },
-  }, async (_app, base) => {
+  }, async (app, base) => {
     const { owner, member, tenant } = await makeGroup(base, "infra2");
     const other = await makeUser(base, "infra2_other");
     const otherTenant = await makeTenant(other.client, "infra2other");
+    const ops = await makeOps(app, base, "infra2_person");
 
-    const initiated = await member.client.post("/api/v1/files/uploads", {
-      filename: "photo.png", contentType: "image/png", sizeBytes: 1000,
+    // Kill-switch: uploads off fails loudly, reads stay.
+    await ops.client.post("/api/v1/files/kill-switch",
+      { flag: "uploads", value: false, reason: "incident" });
+    const ksBlocked = await member.client.post("/api/v1/files/uploads", {
+      context: "attachment", filename: "b.png",
+      contentType: "image/png", sizeBytes: PNG.length,
+    });
+    assert.equal(ksBlocked.status, 503);
+    assert.equal(ksBlocked.error.code, "MODULE_DISABLED");
+    assert.equal((await member.client.get("/api/v1/files")).status, 200);
+    await ops.client.post("/api/v1/files/kill-switch",
+      { flag: "uploads", value: true });
+
+    const started = await member.client.post("/api/v1/files/uploads", {
+      context: "attachment", filename: "photo.png",
+      contentType: "image/png", sizeBytes: PNG.length,
       visibility: "tenant",
     });
-    const fileId = initiated.data.file.id;
-    assert.equal(initiated.data.byteTransferConfigured, true);
-    // Host has not confirmed bytes yet.
-    const unconfirmed = await member.client.post(
-      `/api/v1/files/${fileId}/complete`, {});
-    assert.equal(unconfirmed.status, 422);
-    assert.equal(unconfirmed.error.code, "UPLOAD_BYTES_NOT_CONFIRMED");
+    assert.equal(started.status, 201, JSON.stringify(started.json));
+    const uploadId = started.data.upload.uploadId;
+    const fileId = started.data.upload.fileId;
+    assert.equal(started.data.upload.state, "uploading");
+    assert.ok(!JSON.stringify(started.data).includes("storageKey"));
+    // No link before verification clears.
+    assert.equal((await member.client.post(
+      `/api/v1/files/${fileId}/links`, {})).status, 403);
+
+    const chunk = await member.client.post(
+      `/api/v1/files/uploads/${uploadId}/chunks`,
+      { chunkBase64: PNG.toString("base64") });
+    assert.equal(chunk.status, 200, JSON.stringify(chunk.json));
+    assert.equal(chunk.data.upload.progressPercent, 100);
     const completed = await member.client.post(
-      `/api/v1/files/${fileId}/complete`, { received: true });
+      `/api/v1/files/uploads/${uploadId}/complete`, {});
     assert.equal(completed.status, 200, JSON.stringify(completed.json));
-    assert.equal(completed.data.file.status, "uploaded");
-    assert.equal(completed.data.file.scanStatus, "pending");
-    assert.equal(completed.data.file.downloadable, false);
-    assert.match(completed.data.file.downloadBlockedReason, /scan pending/);
-    // No link before a verified clean scan.
-    assert.equal((await member.client.post(`/api/v1/files/${fileId}/links`, {}))
-      .status, 409);
+    assert.equal(completed.data.upload.state,
+      "completed_pending_verification");
+    // Verification ran on the actual stored bytes and cleared; the
+    // verdict was mirrored into the files record.
+    assert.equal(completed.data.verification.status, "cleared");
+    assert.equal(completed.data.verification.filesScanSync, "clean");
+    const fileView = (await member.client.get(`/api/v1/files/${fileId}`)).data.file;
+    assert.equal(fileView.status, "available");
+    assert.equal(fileView.scanStatus, "clean");
+    assert.equal(fileView.downloadable, true);
     // Cross-tenant read is 404 even for that tenant's owner.
     assert.equal((await other.client.get(`/api/v1/files/${fileId}`)).status, 404);
     assert.ok(otherTenant.id !== tenant.id);
+    // Verification status + download gate agree.
+    const vStatus = await member.client.get(
+      `/api/v1/files/${fileId}/verification`);
+    assert.equal(vStatus.data.verification.status, "cleared");
+    const gate = await member.client.get(
+      `/api/v1/files/${fileId}/verification/download-gate?sha256=${fileView.sha256}`);
+    assert.equal(gate.status, 200, JSON.stringify(gate.json));
+    assert.equal(gate.data.cleared, true);
 
     const anon = new Client(base);
     const badSig = await anon.post("/api/v1/files/scan-callback", {
@@ -279,11 +383,6 @@ test("files full flow with host ports: complete -> scan -> link -> redeem -> qua
     }, { headers: { "x-scanner-sig": "forged" } });
     assert.equal(badSig.status, 403);
     assert.equal(badSig.error.code, "SCAN_UNVERIFIED");
-    const clean = await anon.post("/api/v1/files/scan-callback", {
-      tenantId: tenant.id, fileId, scanner: "clamav", result: "clean",
-    }, { headers: { "x-scanner-sig": "good-sig" } });
-    assert.equal(clean.status, 200, JSON.stringify(clean.json));
-    assert.equal(clean.data.file.status, "available");
 
     const link = await member.client.post(`/api/v1/files/${fileId}/links`,
       { purpose: "download", maxDownloads: 5 });
@@ -301,7 +400,8 @@ test("files full flow with host ports: complete -> scan -> link -> redeem -> qua
     assert.equal(delivered.length, 1);
     assert.match(delivered[0].storageKey, new RegExp(`^${tenant.id}/`));
 
-    // Revoked link dies; a fresh link dies too once quarantined.
+    // Revoked link dies; a fresh link dies too once quarantined, and
+    // a later clean callback cannot launder the infected verdict.
     await member.client.delete(`/api/v1/files/${fileId}/links/${link.data.jti}`);
     assert.equal((await anon.post("/api/v1/files/links/redeem",
       { token: link.data.token })).status, 403);
@@ -313,6 +413,11 @@ test("files full flow with host ports: complete -> scan -> link -> redeem -> qua
     assert.equal(infected.data.file.status, "quarantined");
     assert.equal((await anon.post("/api/v1/files/links/redeem",
       { token: link2.data.token })).status, 403);
+    const launder = await anon.post("/api/v1/files/scan-callback", {
+      tenantId: tenant.id, fileId, scanner: "other", result: "clean",
+    }, { headers: { "x-scanner-sig": "good-sig" } });
+    assert.equal(launder.status, 409);
+    assert.equal(launder.error.code, "SCAN_RESULT_TERMINAL");
     assert.equal((await owner.client.get(`/api/v1/files/${fileId}`))
       .data.file.downloadable, false);
 
@@ -395,30 +500,40 @@ test("domains honest defaults: slug lifecycle, pending_dns, ops gates", async ()
     { tenantDeps: { config: { rootDomain: "example.com" } } },
     async (app, base) => {
       const { owner, member, tenant } = await makeGroup(base, "infra4");
-      const ops = await makeOps(app, base, "infra4_ops");
+      const ops = await makeOps(app, base, "infra4_person");
       const other = await makeUser(base, "infra4_other");
       await makeTenant(other.client, "infra4other");
 
-      assert.equal((await member.client.get(
+      // Slug routes are host-bound (steps 41-45): root Host only.
+      assert.equal((await member.client.hostReq("GET",
         "/api/v1/domains/slug/check?slug=green-school")).data.status, "available");
-      assert.equal((await member.client.get(
+      assert.equal((await member.client.hostReq("GET",
         "/api/v1/domains/slug/check?slug=admin")).data.status, "reserved");
-      assert.equal((await member.client.get(
+      assert.equal((await member.client.hostReq("GET",
         "/api/v1/domains/slug/check?slug=Bad_Slug")).data.status, "invalid");
-      const suggestions = await member.client.get(
+      const suggestions = await member.client.hostReq("GET",
         "/api/v1/domains/slug/suggestions?base=green");
       assert.ok(suggestions.data.suggestions.length > 0);
 
-      // Member cannot claim; owner can. Body tenantId is ignored.
-      assert.equal((await member.client.post("/api/v1/domains/slug",
-        { slug: "green-school" })).status, 403);
-      const claimed = await owner.client.post("/api/v1/domains/slug",
-        { slug: "green-school", tenantId: "victim" });
+      // Member cannot claim; owner can. Body tenantId is rejected
+      // outright now (never read), idempotencyKey is required.
+      assert.equal((await member.client.hostReq("POST", "/api/v1/domains/slug",
+        { body: { slug: "green-school",
+          idempotencyKey: "claim-member-green-1" } })).status, 403);
+      assert.equal((await owner.client.hostReq("POST", "/api/v1/domains/slug",
+        { body: { slug: "green-school", tenantId: "victim",
+          idempotencyKey: "claim-owner-green-1" } })).status, 400);
+      const claimed = await owner.client.hostReq("POST", "/api/v1/domains/slug",
+        { body: { slug: "green-school",
+          idempotencyKey: "claim-owner-green-2" } });
       assert.equal(claimed.status, 201, JSON.stringify(claimed.json));
       assert.equal(claimed.data.tenantId, tenant.id);
       assert.equal(claimed.data.fqdn, "green-school.example.com");
-      assert.equal((await other.client.post("/api/v1/domains/slug",
-        { slug: "green-school" })).status, 409);
+      assert.equal(claimed.data.dnsState, "wildcard_dns_unproven");
+      assert.equal(claimed.data.servableViaDns, false);
+      assert.equal((await other.client.hostReq("POST", "/api/v1/domains/slug",
+        { body: { slug: "green-school",
+          idempotencyKey: "claim-other-green-1" } })).status, 409);
       const resolved = await member.client.get(
         "/api/v1/domains/resolve?host=green-school.example.com");
       assert.equal(resolved.data.kind, "tenant");
@@ -460,14 +575,16 @@ test("domains honest defaults: slug lifecycle, pending_dns, ops gates", async ()
       assert.equal(removed.data.status, "removed");
 
       // Rename releases the old slug into the reuse ban.
-      const renamed = await owner.client.patch("/api/v1/domains/slug",
-        { newSlug: "green-college" });
+      const renamed = await owner.client.hostReq("PATCH", "/api/v1/domains/slug",
+        { body: { newSlug: "green-college",
+          idempotencyKey: "rename-green-college-1" } });
       assert.equal(renamed.data.slug, "green-college");
       assert.equal(renamed.data.previousSlug, "green-school");
       assert.equal((await member.client.get(
         "/api/v1/domains/resolve?host=green-school.example.com")).data.kind, "gone");
-      assert.equal((await other.client.post("/api/v1/domains/slug",
-        { slug: "green-school" })).status, 409);
+      assert.equal((await other.client.hostReq("POST", "/api/v1/domains/slug",
+        { body: { slug: "green-school",
+          idempotencyKey: "claim-other-green-2" } })).status, 409);
 
       // Ops: reserved names + slug ban.
       assert.equal((await owner.client.post("/api/v1/domains/reserved",
@@ -475,7 +592,21 @@ test("domains honest defaults: slug lifecycle, pending_dns, ops gates", async ()
       const reserved = await ops.client.post("/api/v1/domains/reserved",
         { name: "greenbrand", reason: "brand protection" });
       assert.equal(reserved.status, 201);
-      assert.equal((await member.client.get(
+      // The old domains reserved route forwards into the joint
+      // reserved-names list (steps 46-50 merge), so the same name
+      // added through the joint route is now a duplicate; owner
+      // still cannot use either route.
+      assert.equal((await owner.client.post(
+        "/api/v1/reserved-names/dynamic",
+        { name: "greenbrand", category: "authority", contexts: [],
+          reason: "brand protection" })).status, 403);
+      const jointDuplicate = await ops.client.post(
+        "/api/v1/reserved-names/dynamic",
+        { name: "greenbrand", category: "authority", contexts: [],
+          reason: "brand protection" });
+      assert.equal(jointDuplicate.status, 200);
+      assert.equal(jointDuplicate.data.duplicate, true);
+      assert.equal((await member.client.hostReq("GET",
         "/api/v1/domains/slug/check?slug=greenbrand")).data.status, "reserved");
       const banned = await ops.client.post("/api/v1/domains/slug/ban",
         { slug: "green-college", reason: "impersonation" });
@@ -485,8 +616,8 @@ test("domains honest defaults: slug lifecycle, pending_dns, ops gates", async ()
       await ops.client.post("/api/v1/domains/slug/ban/lift",
         { slug: "green-college", reason: "appeal accepted" });
       // Release after lift: tenant no longer holds it.
-      assert.equal((await owner.client.get("/api/v1/domains/slug"))
-        .data.slug, null);
+      assert.equal((await owner.client.hostReq("GET", "/api/v1/domains/slug"))
+        .data.current, null);
     });
 });
 
@@ -505,7 +636,7 @@ test("domains with DNS+SSL providers: verified -> ssl active -> routing -> serva
     },
   }, async (app, base) => {
     const { owner, tenant } = await makeGroup(base, "infra5");
-    const ops = await makeOps(app, base, "infra5_ops");
+    const ops = await makeOps(app, base, "infra5_person");
     const added = await owner.client.post("/api/v1/domains/custom",
       { domain: "www.green.example.org" });
     txtValue = added.data.txtRecord.value;
@@ -534,7 +665,7 @@ test("domains with DNS+SSL providers: verified -> ssl active -> routing -> serva
 test("language: pack import, enrol, SRS, drill, progress, audit relay, kill-switch", async () => {
   await withWired({}, async (app, base) => {
     const { owner, manager, member, viewer, tenant } = await makeGroup(base, "infra6");
-    const ops = await makeOps(app, base, "infra6_ops");
+    const ops = await makeOps(app, base, "infra6_person");
     const other = await makeUser(base, "infra6_other");
     await makeTenant(other.client, "infra6other");
 

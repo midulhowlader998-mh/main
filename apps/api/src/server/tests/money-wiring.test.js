@@ -70,7 +70,7 @@ async function makeUser(base, handle) {
   return { client, accountId: login.data.accountId };
 }
 async function makeTenantWith(client, slug, members) {
-  const created = await client.post("/api/v1/tenants", { slug, kind: "school", displayName: slug });
+  const created = await client.post("/api/v1/tenants", { slug, kind: "school", displayName: slug, idempotencyKey: `tenant-create-${slug}` });
   assert.equal(created.status, 201, JSON.stringify(created.json));
   for (const [user, role] of members) {
     const added = await client.post(`/api/v1/tenants/${created.data.id}/members`,
