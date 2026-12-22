@@ -583,6 +583,676 @@
  * PAYOUT_UNAVAILABLE / PAYMENT_PORT_UNBOUND, counted-
  * empty lists and ledgers — never fake funding, payout,
  * entitlement, confirmation or audience).
+ *
+ * Steps 541-565 (wiring-steps-0541-0565.js): podcast,
+ * online event, theme structure, plugin sandbox and SDK
+ * mount 97 operations under creator/booking/developer
+ * (catalog stays 49), router 2106 -> 2203; all five
+ * teams finished with no collision (module tests
+ * 124/124, exact and parameter-pattern route overlap
+ * counted zero, spec paths kept under /api/v1).
+ * Membership and child-safety age band re-read per
+ * request; unknown age is never proven adult. Staff
+ * grant absent = denied: no tenant user is a podcast
+ * platform admin/content manager, online-event platform
+ * admin, theme/plugin reviewer, security operator or
+ * super admin, or SDK docs maintainer/reviewer/super
+ * admin by claim — submitted themes/plugins never
+ * self-publish. No module here exposes an audit sink
+ * port, so audits stay internal append-only
+ * (auditChain false, honestly declared). Podcast file/
+ * stream/entitlement, online-event payment/refund,
+ * theme entitlement, plugin handler/host-API and SDK
+ * site/content/capability ports stay unbound by default
+ * (honest 503 / HANDLER_UNBOUND / PORT_UNBOUND,
+ * counted-empty lists — never fake upload, playback,
+ * confirmation, entitlement or invocation).
+ *
+ * Steps 566-590 (wiring-steps-0566-0590.js): CLI,
+ * submission, review queue, directory and versioning
+ * mount 90 operations under developer (catalog stays
+ * 49), router 2203 -> 2293; all five teams finished
+ * with no collision in their own files (module tests
+ * 138/138, live-surface exact and parameter-pattern
+ * route overlap counted zero). One internal collision
+ * was counted and resolved by prefixing the new
+ * family: submission and review queue both claim the
+ * submissions withdraw path, so the review-queue
+ * feedback family mounts under developer/review-queue/
+ * submissions and the submission surface keeps its
+ * canonical path. Membership and child-safety age band
+ * re-read per request; unknown age is never proven
+ * adult. Staff grant absent = denied: no tenant user
+ * is a CLI/submission/review-queue/versioning reviewer,
+ * security operator, directory manager or super admin
+ * by claim — the review-queue reviewer grant port
+ * stays unbound, directory sync is admin-only and
+ * denied, the submission copy-hold release is
+ * staff-only and denied, and versioning approval is
+ * not-own and staff-only. No module here exposes an
+ * audit sink port, so audits stay internal append-only
+ * (auditChain false, honestly declared). CLI submit/
+ * preview, submission package, review notification,
+ * directory entitlement/install and versioning
+ * signing/registry ports stay unbound by default
+ * (honest 503 PORT_UNBOUND / PACKAGE_PORT_UNBOUND,
+ * notification not_sent, entitlement pending, install
+ * unavailable, published versions unsigned — never
+ * fake upload, submission, notice, ownership or
+ * signature).
+ *
+ * Steps 591-615 (wiring-steps-0591-0615.js): rollback,
+ * revenue share, mini-app structure, mini-app
+ * permissions and mini-app market mount 81 operations
+ * under developer (catalog stays 49), router 2293 ->
+ * 2374; all five teams finished with no collision in
+ * their own files (module tests 143/143, live-surface
+ * exact and parameter-pattern route overlap counted
+ * zero). Two internal collisions were counted and
+ * resolved by prefixing the newer family: structure
+ * and permissions both claim the developer mini-apps
+ * create path, and the structure slug pattern would
+ * capture the permissions installations list, so the
+ * permissions developer family mounts under developer/
+ * mini-app-permissions/mini-apps and its installations
+ * family under mini-apps/permissions/installations.
+ * Membership and child-safety age band re-read per
+ * request; the market receives child/teen/adult/
+ * unknown and unknown age is never proven adult.
+ * Staff grant absent = denied: no tenant user is a
+ * rollback/mini-app reviewer, revenue finance manager,
+ * security operator, market manager or super admin by
+ * claim — revenue rule/sale/refund/payout processing,
+ * mini-app review and market sync all refuse tenant
+ * users, so nothing self-approves, self-publishes or
+ * self-lists. No module here exposes an audit sink
+ * port, so audits stay internal append-only
+ * (auditChain false, honestly declared). Rollback
+ * deployment, revenue sale/refund/payout, mini-app
+ * runtime, permissions handler/host-API and market
+ * entitlement/install/verification ports stay unbound
+ * by default (honest 503 PORT_UNBOUND /
+ * RUNTIME_UNBOUND / HANDLER_UNBOUND / INSTALL_UNBOUND,
+ * entitlement pending, ratings unavailable — never
+ * fake rollback, earnings, paid, launch, call,
+ * ownership or install; the rollback safety path
+ * itself stays reachable).
+ *
+ * Steps 616-640 (wiring-steps-0616-0640.js): api key,
+ * webhook delivery, AI gateway, model routing and
+ * cost ceiling mount 69 operations under developer
+ * (catalog stays 49), router 2374 -> 2443; all five
+ * teams finished with no collision in their own files
+ * (module tests 158/158). Three exact collisions with
+ * the live surface were counted: the older developer
+ * api-keys surface already owns POST/GET
+ * /developer/api-keys and DELETE
+ * /developer/api-keys/:id, so the newer api-key
+ * tenant family mounts under developer/api-key/
+ * api-keys and the older surface keeps its canonical
+ * paths. Membership and child-safety age band/class
+ * re-read per request; the AI subject receives
+ * adult/minor/unknown and routing child/teen/adult/
+ * unknown, and unknown age is never proven adult, so
+ * adult-only AI tasks and non-child-safe models stay
+ * closed. Staff grant absent = denied: no tenant user
+ * is a security operator, safety reviewer, cost
+ * manager, system actor or super admin by claim —
+ * audit/stats, webhook event emission, routing model/
+ * rule writes and cost cap proposal/approval all
+ * refuse tenant users. No module here exposes an
+ * audit sink port, so audits stay internal append-only
+ * (auditChain false, honestly declared). Live-key
+ * approval, webhook transport/DNS/sealer, AI provider
+ * and model catalog, routing provider health and cost
+ * provider-usage echo ports stay unbound by default
+ * (test keys work, live key honest 503 PORT_UNBOUND,
+ * webhook test pending and never delivered, AI honest
+ * 503 PROVIDER_UNBOUND with no canned answer, routing
+ * health unknown and NO_ROUTE without a registered
+ * model/rule, cost reservation fail-closed and no
+ * fake spend without a provider echo).
+ *
+ * Steps 641-665 (wiring-steps-0641-0665.js): prompt
+ * safety, AI assistant, automation market, SSO
+ * provider and hosting structure mount 93 operations
+ * under developer/identity (catalog stays 49), router
+ * 2443 -> 2536; all five teams finished with no
+ * collision in their own files (module tests 157/157).
+ * Exact and parameter-pattern collisions against the
+ * live surface and internally were counted zero, so no
+ * family needed a prefix; SSO /oauth and /.well-known
+ * spec paths translate under /api/v1. Membership and
+ * child-safety age band/class re-read per request;
+ * prompt/assistant subjects and the SSO actor receive
+ * adult/minor/unknown and the automation market
+ * child/teen/adult/unknown, and unknown age is never
+ * proven adult, so contact info stays blocked,
+ * adult-only assistants and SSO client registration
+ * and email/phone/offline_access scopes stay closed,
+ * and the market shows everyone-rated templates only.
+ * Staff grant absent = denied: no tenant user is a
+ * safety reviewer, market manager, security operator,
+ * hosting reviewer or super admin by claim — policy
+ * writes, appeal decisions, automation sync/withdraw/
+ * report work and audit/stats all refuse tenant users.
+ * No module here exposes an audit sink port, so audits
+ * stay internal append-only (auditChain false,
+ * honestly declared). Classifier, AI provider and tool
+ * executor, automation entitlement/install/runtime/
+ * verifier, SSO signer and profile resolver, and
+ * hosting domain/SSL ports stay unbound by default
+ * (guard rules_only, assistant honest 503
+ * PROVIDER_UNBOUND with approved actions pending
+ * execution, paid entitlement pending and install/run
+ * honest 503, idToken honestly null with opaque tokens
+ * and sub-only userinfo, domains pending_verification
+ * and SSL pending with live:false everywhere).
+ *
+ * Steps 666-690 (wiring-steps-0666-0690.js): developer
+ * analytics, theme templates, plugin templates,
+ * security scan and license verification mount 76
+ * operations under developer (catalog stays 49),
+ * router 2536 -> 2612; all five teams finished with no
+ * collision in their own files (module tests 171/171).
+ * Exact and parameter-pattern collisions against the
+ * live surface and internally were counted zero, so no
+ * family needed a prefix. Membership and child-safety
+ * age band/class re-read per request; unknown age is
+ * never proven adult. Privileged members develop on
+ * the analytics/scan/license surfaces and are
+ * path-derived theme/plugin developer or site owner
+ * on the template surfaces; other members carry no
+ * role here. Staff grant absent = denied: no tenant
+ * user is an analytics reviewer, system actor,
+ * reviewer, security reviewer/operator or super admin
+ * by claim — event recording, review/yank, appeal
+ * decisions, conflict work and audit/stats all refuse
+ * tenant users. No module here exposes an audit sink
+ * port, so audits stay internal append-only
+ * (auditChain false, honestly declared). Analytics
+ * source, theme entitlement/materialization, plugin
+ * handler/host-API, scanner and license verification
+ * ports stay unbound by default (sources unavailable
+ * with null numbers and k>=5 suppression, paid theme
+ * entitlement pending with live:false, invoke honest
+ * HANDLER_UNBOUND, scan rules_only with no AV/CVE
+ * claim and critical blocking publish, license
+ * pending_verification with the gate closed).
+ *
+ * Steps 691-715 (wiring-steps-0691-0715.js): update
+ * system, support forum, design system, color control
+ * and mobile rules mount 104 operations under
+ * developer (catalog stays 49), router 2612 -> 2716;
+ * all five teams finished with no collision in their
+ * own files (module tests 148/148). Exact and
+ * parameter-pattern collisions against the live
+ * surface and internally were counted zero, so no
+ * family needed a prefix. Membership and child-safety
+ * age band/class re-read per request; unknown age is
+ * never proven adult, and the adult-only support
+ * forum refuses unknown age outright. Privileged
+ * members develop on the update/support/mobile
+ * surfaces; owner/admin are tenant_admin on the
+ * design/color surfaces and everyone else member
+ * there. Staff grant absent = denied: no tenant user
+ * is a reviewer, moderator or super admin by claim —
+ * release approval, forum moderation, design version
+ * work, palette/profile review and audit/stats all
+ * refuse tenant users. No module here exposes an
+ * audit sink port, so audits stay internal append-only
+ * (auditChain false, honestly declared). Registry,
+ * moderator-grant/search-index, design/color
+ * materialization and mobile sync ports stay unbound
+ * by default (unknown artifact known:false with null
+ * answers and live:false delivery, moderator work
+ * honest 503 in the module, NO_PUBLISHED_VERSION
+ * until a version is published, brand assignment
+ * pending_unbound with live:false, draft sync honest
+ * 503 and deviceVerified false everywhere).
+ *
+ * Steps 716-740 (wiring-steps-0716-0740.js):
+ * accessibility checks, mockup, QA strategy,
+ * automated testing and regression mount 93
+ * operations under developer (catalog stays 49),
+ * router 2716 -> 2809; all five teams finished with
+ * no collision in their own files (module tests
+ * 162/162). Exact and parameter-pattern collisions
+ * against the live surface and internally were
+ * counted zero, so no family needed a prefix.
+ * Membership and child-safety age band/class re-read
+ * per request; unknown age is never proven adult.
+ * Owner/admin are tenant_admin on the accessibility
+ * surface and everyone else member there; privileged
+ * members develop on the mockup/QA/testing/regression
+ * surfaces, a plain member reads only approved
+ * mockups and carries no QA/testing/regression role.
+ * Staff grant absent = denied: no tenant user is a
+ * reviewer, security reviewer, qa, qa_reviewer or
+ * super admin by claim — waive, mockup review, plan
+ * review/sign-off, defect verify/waive, quarantine,
+ * baseline and audit/stats all refuse tenant users.
+ * No module here exposes an audit sink port, so
+ * audits stay internal append-only (auditChain
+ * false, honestly declared). Device/screen-reader/
+ * keyboard verification, image, execution and runner
+ * ports stay unbound by default (staticOnly with
+ * deviceVerified false, screenshot null and gate
+ * closed unapproved, cases not_executed with honest
+ * EXECUTION_UNBOUND, runs pending/not_run with null
+ * or real-zero counts and every gate fail-closed).
+ *
+ * Steps 741-765 (wiring-steps-0741-0765.js): role
+ * verification, defect list, release process,
+ * incident handling and alerting mount 86 operations
+ * under developer/platform (catalog stays 49),
+ * router 2809 -> 2895; all five teams finished with
+ * no collision in their own files (module tests
+ * 164/164). Exact and parameter-pattern collisions
+ * against the live surface and internally were
+ * counted zero, so no family needed a prefix.
+ * Membership and child-safety age band/class re-read
+ * per request; unknown age is never proven adult.
+ * Everyone is member on role verification (own grant
+ * requests and own verify only); privileged members
+ * develop on the defect/release surfaces, support on
+ * incidents and operate alerts, a plain member
+ * carries no role there. Staff grant absent =
+ * denied: no tenant user is a super_admin, qa,
+ * architect, reviewer, security reviewer, incident
+ * commander, child-safety officer or ops manager by
+ * claim — grant decisions, defect triage/verify/
+ * waive, release approval, commander work,
+ * child-safety clearance, postmortem approval, alert
+ * rule writes and audit/stats all refuse tenant
+ * users. No module here exposes an audit sink port,
+ * so audits stay internal append-only (auditChain
+ * false, honestly declared). Authority, verification,
+ * evidence, notification and signal ports stay
+ * unbound by default (verify always denies with
+ * authority_unbound and evidenceVerified false,
+ * verify-close honest VERIFICATION_UNBOUND in the
+ * module with the publish gate fail-closed, delivery
+ * declarative with live false, notifications
+ * not_sent with the child-safety severity floor
+ * held, health unknown with null values).
+ *
+ * Steps 766-790 (wiring-steps-0766-0790.js): cost
+ * control, language RTL, currency, country payments
+ * and legal pages mount 69 operations under platform
+ * (catalog stays 49), router 2895 -> 2964; all five
+ * teams finished with no collision in their own files
+ * (module tests 170/170). Exact, parameter-pattern
+ * and literal/parameter overlap collisions against
+ * the live surface and internally were counted zero,
+ * so no family needed a prefix. Membership and
+ * child-safety age band/class re-read per request;
+ * unknown age is never proven adult. Privileged
+ * members operate cost control; owner/admin are
+ * tenant_admin on language/currency/legal and
+ * institution_admin on country payments; everyone
+ * else is member (buyer on country payments) with no
+ * cost role. Staff grant absent = denied: no tenant
+ * user is an ops_manager, super_admin, translator,
+ * reviewer, finance_manager or payments_manager by
+ * claim — budget proposal/approval, translation
+ * submit/review, locale status, quote list, country
+ * method configuration, legal version work and
+ * audit/stats all refuse tenant users. No module
+ * here exposes an audit sink port, so audits stay
+ * internal append-only (auditChain false, honestly
+ * declared). Usage/notification/enforcement,
+ * exchange-rate and provider/licence/KYC/age ports
+ * stay unbound by default (spend unknown with null
+ * amounts and nothing sent or applied, only bn/en
+ * live with ar/ur/fa/he planned RTL, rates known
+ * false with null rate quoteOnly, no country method
+ * enabled and nothing paid, no legal page published
+ * with legalAdvice and lawyerReviewProven false).
+ *
+ * Steps 791-815 (wiring-steps-0791-0815.js): support
+ * desk, proof gate, pilot readiness, pricing test
+ * and feedback collection mount 93 operations under
+ * platform (catalog stays 49), router 2964 -> 3057;
+ * all five teams finished with no collision in
+ * their own files (module tests 126/126). Exact,
+ * parameter-pattern and literal/parameter overlap
+ * collisions against the live surface were counted
+ * zero, so no family needed a prefix; internally
+ * one literal/parameter overlap (feedback
+ * items/mine against items/:id) is resolved by
+ * literal-first mounting. Membership and
+ * child-safety age band/class re-read per request;
+ * unknown age is never proven adult, so pricing
+ * distribution refuses unknown-age members.
+ * Owner/admin are tenant_admin on support/proof/
+ * feedback and read-only observer on pilot
+ * readiness; everyone else is member (pilot_member
+ * on pilot readiness, buyer-member on pricing).
+ * Staff grant is never bound or minted from a
+ * self-claimed identity = denied: no tenant user
+ * is a super_admin, support_lead/agent, verifier,
+ * qa, ops_staff, pricing_ops, finance_observer,
+ * triage_ops or module_owner by claim — ticket
+ * assignment/status, article writing, gate
+ * check/pass, cohort creation/checklist/open,
+ * experiment creation/decision/results, feedback
+ * triage/queue and audit/stats all refuse tenant
+ * users (proof-gate four-eyes cannot be
+ * self-satisfied). No module here exposes an audit
+ * sink port, so audits stay internal append-only
+ * (auditChain false, honestly declared). Staff-
+ * grant, notification, attachment-storage,
+ * evidence-verifier, pilot-evidence, pricing-grant
+ * and payment ports stay unbound by default
+ * (notification not_sent, attachments not_stored
+ * with download 503, evidence unverified and gate
+ * fail-closed, readiness not_ready with
+ * realPilotProven false and pilot 0, checkout
+ * pending and never paid, feedback k=5 suppression
+ * with rating null).
+ *
+ * Steps 816-840 (wiring-steps-0816-0840.js): load
+ * test, security audit, privacy, data deletion and
+ * data export mount 96 operations under platform
+ * (catalog stays 49), router 3057 -> 3153; all five
+ * teams finished with no collision in their own
+ * files (module tests 128/128). Exact, parameter-
+ * pattern and literal/parameter overlap collisions
+ * against the live surface were counted zero, so no
+ * family needed a prefix; internally one literal/
+ * parameter overlap (privacy requests/queue against
+ * requests/:id) is resolved by literal-first
+ * mounting. Membership and child-safety age band/
+ * class re-read per request; unknown age is never
+ * proven adult, so privacy optional consent stays
+ * blocked for child/unknown-age accounts and
+ * legalAdvice stays false. Owner/admin are
+ * tenant_admin on all five surfaces, everyone else
+ * member. Staff grant is never bound or minted
+ * from a self-claimed identity = denied: no tenant
+ * user is a super_admin, qa, verifier, auditor,
+ * privacy_ops, module_owner or ops_observer by
+ * claim — capacity approval, audit scan/check/
+ * finding/close, purpose/notice writing and request
+ * queue/fulfil, deletion approval/execution and
+ * export audit/stats all refuse tenant users. No
+ * module here exposes an audit sink port, so audits
+ * stay internal append-only (auditChain false,
+ * honestly declared). Runner, scanner, identity/
+ * fulfilment/notification, deletion-executor and
+ * collector/storage/delivery ports stay unbound by
+ * default (runs not_executed with capacity unknown,
+ * automated checks unknown with secureClaim false,
+ * identity unknown with nothing fulfilled/sent,
+ * deletion pending and not_deleted, export pending
+ * with download honest 503).
+ *
+ * Steps 841-865 (wiring-steps-0841-0865.js): data
+ * import, document merge, document reconciliation,
+ * content type, field builder and taxonomy mount 98
+ * operations under platform (catalog stays 49),
+ * router 3153 -> 3251; six modules, not five — the
+ * document topic was first built as template+data
+ * merge from a misread instruction, then the actual
+ * chunk scope (code/screen/document reconciliation)
+ * was built as a correction; both merge, the former
+ * is the extra and the latter is the chunk scope
+ * (module tests 160/160). Exact, parameter-pattern
+ * and literal/parameter overlap collisions against
+ * the live surface and inside the new surface were
+ * counted zero, so no family needed a prefix.
+ * Content-type DIGITAL_ONLY barrier removed before
+ * merge (Midul, 2026-12-21: he sells no physical
+ * goods himself, platform sellers can; e-commerce
+ * physical + digital) — physical_product/inventory/
+ * warehouse/restaurant_order/travel_booking/
+ * marketplace_listing types allowed, social-feed
+ * posts stay out of current scope, child-safety
+ * rules unchanged, a type definition enables no
+ * checkout/fulfilment. Membership and child-safety
+ * age band/class re-read per request; unknown age
+ * is never proven adult. Owner/admin are
+ * tenant_admin on all six surfaces, everyone else
+ * member (viewer on taxonomy). Staff grant is never
+ * bound or minted from a self-claimed identity =
+ * denied: no tenant user is an ops_observer,
+ * super_admin, doc_keeper or qa by claim — import/
+ * merge audit and stats, reconciliation verify/
+ * reconcile/block/revoke and audit/stats, field-
+ * builder and taxonomy audit/stats all refuse
+ * tenant users, content type refuses staff roles
+ * outright. No module here exposes an audit sink
+ * port, so audits stay internal append-only
+ * (auditChain false, honestly declared). Source/
+ * storage, data/render/storage, truth, publish/
+ * entitlement, owner-registry/file-validation and
+ * content/index ports stay unbound by default
+ * (import pending with nothing written, merge
+ * pending with download honest 503, claims unknown/
+ * unverified with nothing reconciled, entries
+ * publish_pending with restricted values withheld,
+ * fields draft with publish honest 503, assignments
+ * and index unknown never confirmed).
+ *
+ * Steps 866-890 (wiring-steps-0866-0890.js): page
+ * builder, form builder, template library, blog
+ * and news mount 94 operations under platform
+ * (catalog stays 49), router 3251 -> 3345 (module
+ * tests 147/147). Exact, parameter-pattern and
+ * literal/parameter overlap collisions against the
+ * live surface and inside the new surface were
+ * counted zero, so no family needed a prefix.
+ * Membership and child-safety age band/class
+ * re-read per request; unknown age is never proven
+ * adult. Owner/admin are tenant_admin on all five
+ * surfaces, everyone else viewer on page builder
+ * and member on form builder, template library,
+ * blog and news. Staff grant is never bound or
+ * minted from a self-claimed identity = denied: no
+ * tenant user is a super_admin or ops_observer by
+ * claim — form-builder audit/stats and template-
+ * library review/suspend/reinstate/review-queue/
+ * audit/stats all refuse tenant users, page/blog/
+ * news refuse staff roles outright (audit/stats
+ * tenant_admin only, audit rows own-tenant only).
+ * No module here exposes an audit sink port, so
+ * audits stay internal append-only (auditChain
+ * false, honestly declared). Publish/storage/
+ * entitlement, submission-store/notification/file-
+ * validation, entitlement/storage/asset-verify/
+ * apply, publish/moderation/entitlement and news
+ * publish ports stay unbound by default (pages,
+ * posts and articles publish_pending and never
+ * public, submissions pending with notification
+ * not_sent, installs pending_entitlement/
+ * pending_storage, human-approved comments
+ * moderation_pending and invisible, news
+ * readerCount null not_measured).
+ *
+ * Steps 891-915 (wiring-steps-0891-0915.js):
+ * magazine, landing page, company site, gallery
+ * and CV site mount 106 operations under platform
+ * (catalog stays 49), router 3345 -> 3451 (module
+ * tests 149/149). Exact, parameter-pattern and
+ * literal/parameter overlap collisions against the
+ * live surface and inside the new surface were
+ * counted zero, so no family needed a prefix.
+ * Membership and child-safety age band/class
+ * re-read per request; unknown age is never proven
+ * adult. Owner/admin are tenant_admin on magazine,
+ * landing page, company site and gallery, everyone
+ * else member on magazine/gallery and viewer on
+ * landing/company; on CV site every member is
+ * cv_owner of their own CV only. Staff grant is
+ * never bound or minted from a self-claimed
+ * identity = denied: no tenant user is staff,
+ * super_admin, qa, verifier or CV moderator by
+ * claim — magazine/landing/company/gallery refuse
+ * staff roles outright (audit/stats tenant_admin
+ * only, audit rows own-tenant only), CV audit/
+ * stats/reinstate refuse everyone here. No module
+ * here exposes an audit sink port, so audits stay
+ * internal append-only (auditChain false, honestly
+ * declared). Publish/entitlement, publish/lead/
+ * entitlement, publish/domain/storage/contact,
+ * storage/scan/variant and publish/export ports
+ * stay unbound by default (issues/pages/sites/CVs
+ * publish_pending and never public, leads not_sent
+ * with conversionRate null, gallery items
+ * pending_storage/pending_scan with mediaRef null,
+ * CV export_pending, claims
+ * self_declared_unverified, ageVerified false).
+ *
+ * Steps 916-940 (wiring-steps-0916-0940.js): job
+ * board, directory, classified, review compare
+ * and wiki docs mount 120 operations under
+ * platform (catalog stays 49), router 3451 ->
+ * 3571 (module tests 140/140, directory +1 for
+ * the correction). Midul's correction applied at
+ * merge: the directory's digital-only scope is
+ * removed — physical businesses/shops list too
+ * (website optional, consent/verification rules
+ * unchanged); classified was already physical+
+ * digital, job board onsite/hybrid/remote and
+ * review items kind-free, wording corrected.
+ * Exact/pattern/literal-parameter collisions
+ * against the live surface counted zero; inside
+ * exact/pattern zero, literal/parameter exactly
+ * two (job-board mine paths), literal-first
+ * mounting; no DELETE in this cycle. Membership
+ * and child-safety age band/class re-read per
+ * request; unknown age is never proven adult.
+ * Owner/admin are employer (job board),
+ * category_admin/listing_owner (directory) and
+ * tenant_admin (classified, review compare, wiki
+ * docs); everyone else applicant, listing_owner
+ * and member respectively. Staff grant is never
+ * bound or minted from a self-claimed identity =
+ * denied: moderator/super_admin/qa/verifier are
+ * never minted for tenant users, so job-board
+ * and directory review queues and directory
+ * audit/stats refuse tenant users; audit rows
+ * and stats are own-tenant only in all five
+ * (job-board moderator leak fixed at merge). No
+ * module here exposes an audit sink port, so
+ * audits stay internal append-only (auditChain
+ * false, honestly declared). Verification/
+ * publish/application/cv, directory verification,
+ * moderation/payment, purchase/moderation/
+ * entitlement and wiki publish ports stay unbound
+ * by default (employers pending, postings and
+ * wiki pages publish_pending and never public,
+ * application notification not_sent, listings
+ * unverified, ads pending_moderation with featured
+ * pending_payment and paid false, review proof
+ * unverified and approved reviews
+ * moderation_pending).
+ *
+ * Steps 941-965 (wiring-steps-0941-0965.js):
+ * helpdesk, crm-light, auction, nonprofit
+ * donation and saas product page mount 115
+ * operations under platform (catalog stays 49),
+ * router 3571 -> 3686 (module tests 139/139).
+ * Auction is physical + digital (no digital-only
+ * bar); saas price is billing-verified only.
+ * Exact/pattern/literal-parameter collisions
+ * against the live surface and inside counted
+ * zero; no DELETE in this cycle. Membership and
+ * child-safety age band/class re-read per
+ * request; unknown age is never proven adult.
+ * Owner/admin are queue_admin (helpdesk, staff/
+ * teacher agent, everyone else member), team_lead
+ * (crm-light, staff/teacher sales_member,
+ * everyone else observer), tenant_admin (auction,
+ * nonprofit donation; everyone else member) and
+ * tenant_admin (saas page, everyone else viewer).
+ * Staff grant is never bound or minted from a
+ * self-claimed identity = denied:
+ * super_admin/staff/qa/verifier are never minted
+ * for tenant users, so crm-light audit/stats
+ * refuse tenant users; audit rows and stats are
+ * own-tenant only in all five (checked at merge,
+ * no leak found). No module here exposes an audit
+ * sink port, so audits stay internal append-only
+ * (auditChain false, honestly declared).
+ * Notification/file/membership, crm notification,
+ * moderation/escrow/payment, verification/payment
+ * and billing/publish ports stay unbound by
+ * default (not_sent, not_verified, pending_
+ * moderation, pending_escrow with held false,
+ * pending_verification, pending_payment with paid
+ * false, price pending, publish_pending).
+ *
+ * Steps 966-990 (wiring-steps-0966-0990.js): seo,
+ * template verification, scope gate, crowdfunding
+ * legal gate and site permission mount 86
+ * operations under platform (catalog stays 49),
+ * router 3686 -> 3772 (module tests 129/129,
+ * including one merge-added tenant-filter test).
+ * Scope follows Midul's corrected scope: physical
+ * commerce allowed (23 kinds incl. physical/mixed
+ * stores, hotel, travel, restaurant, real estate);
+ * only dating, gambling/betting, prohibited
+ * goods/services and child-harmful content are
+ * excluded; no digital-only bar in any module.
+ * Exact/pattern/literal-parameter collisions
+ * against the live surface and inside counted
+ * zero; one DELETE (site member removal).
+ * Membership and child-safety age band/class
+ * re-read per request; unknown age is never proven
+ * adult. Owner/admin are tenant_admin (seo,
+ * crowdfunding gate; manager editor, everyone else
+ * member), tenant_admin (template verification;
+ * viewer readonly_member, everyone else member)
+ * and tenant_admin (scope gate, site permission;
+ * everyone else member; site roles only from site
+ * membership). Staff grant is never bound or
+ * minted from a self-claimed identity = denied:
+ * super_admin/staff/qa/verifier/ops_observer/
+ * moderator/policy_reviewer are never minted for
+ * tenant users, so template/scope admin surfaces
+ * refuse tenant users; audit rows and stats are
+ * own-tenant only in all five (template audit/
+ * stats tenant-filtered at merge, leak fixed).
+ * No module here exposes an audit sink port, so
+ * audits stay internal append-only (auditChain
+ * false, honestly declared). Submission, scan,
+ * classifier, legal/payment and ownership/
+ * delivery/revocation ports stay unbound by
+ * default (not_submitted, unverified with approval
+ * 503, unknown kinds fail-closed while the physical
+ * store is allowed, legal pending with no
+ * money-taking route, OWNERSHIP_UNKNOWN).
+ *
+ * Steps 991-1000 (wiring-steps-0991-1000.js): site
+ * analytics and site export mount 32 operations
+ * under platform (catalog stays 49), router
+ * 3772 -> 3804 (module tests 60/60). This closes
+ * the 1000 steps at code level only. Physical
+ * commerce sites export; only dating, gambling/
+ * betting, prohibited goods/services and child-
+ * harmful content are excluded; no digital-only
+ * bar in either module. Exact/pattern/literal-
+ * parameter collisions against the live surface
+ * and inside counted zero. Membership and child-
+ * safety age band/class re-read per request;
+ * unknown age is never proven adult. Owner/admin
+ * are tenant_admin (analytics, everyone else
+ * member; site roles only from site membership)
+ * and tenant_admin (export; everyone else
+ * readonly_member, list/read only). Staff grant is never bound
+ * or minted from a self-claimed identity = denied.
+ * Audit rows and stats are own-tenant (analytics
+ * own tenant+site) only in both (checked at
+ * merge, no leak found). No module here exposes an
+ * audit sink port, so audits stay internal
+ * append-only (auditChain false, honestly
+ * declared). Ownership/collection and site/
+ * collector/storage ports stay unbound by default
+ * (OWNERSHIP_UNKNOWN, numbers null/unavailable,
+ * SITE_DIRECTORY_UNBOUND 503, export pending with
+ * no fake download link).
  */
 import { createApp } from "./app.js";
 import { sessionTokenFromHeaders } from "./session.js";
@@ -798,6 +1468,192 @@ import {
   createOnlineBookingWiring,
   ONLINE_BOOKING_ROUTE_PERMISSIONS,
 } from "./wiring-steps-0516-0540.js";
+import {
+  createPodcastWiring, PODCAST_ROUTE_PERMISSIONS,
+  createOnlineEventWiring, ONLINE_EVENT_ROUTE_PERMISSIONS,
+  createThemeStructureWiring,
+  THEME_STRUCTURE_ROUTE_PERMISSIONS,
+  createPluginSandboxWiring,
+  PLUGIN_SANDBOX_ROUTE_PERMISSIONS,
+  createSdkWiring, SDK_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0541-0565.js";
+import {
+  createCliWiring, CLI_ROUTE_PERMISSIONS,
+  createSubmissionWiring, SUBMISSION_ROUTE_PERMISSIONS,
+  createReviewQueueWiring, REVIEW_QUEUE_ROUTE_PERMISSIONS,
+  createDirectoryWiring, DIRECTORY_ROUTE_PERMISSIONS,
+  createVersioningWiring, VERSIONING_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0566-0590.js";
+import {
+  createDeveloperRollbackWiring,
+  DEVELOPER_ROLLBACK_ROUTE_PERMISSIONS,
+  createRevenueShareWiring, REVENUE_SHARE_ROUTE_PERMISSIONS,
+  createMiniAppStructureWiring,
+  MINI_APP_STRUCTURE_ROUTE_PERMISSIONS,
+  createMiniAppPermissionWiring,
+  MINI_APP_PERMISSION_ROUTE_PERMISSIONS,
+  createMiniAppMarketWiring,
+  MINI_APP_MARKET_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0591-0615.js";
+import {
+  createApiKeyWiring, API_KEY_ROUTE_PERMISSIONS,
+  createWebhookDeliveryWiring,
+  WEBHOOK_DELIVERY_ROUTE_PERMISSIONS,
+  createAiGatewayWiring, AI_GATEWAY_ROUTE_PERMISSIONS,
+  createModelRoutingWiring,
+  MODEL_ROUTING_ROUTE_PERMISSIONS,
+  createCostCeilingWiring,
+  COST_CEILING_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0616-0640.js";
+import {
+  createPromptSafetyWiring,
+  PROMPT_SAFETY_ROUTE_PERMISSIONS,
+  createAiAssistantWiring,
+  AI_ASSISTANT_ROUTE_PERMISSIONS,
+  createAutomationMarketWiring,
+  AUTOMATION_MARKET_ROUTE_PERMISSIONS,
+  createSsoProviderWiring, SSO_PROVIDER_ROUTE_PERMISSIONS,
+  createHostingStructureWiring,
+  HOSTING_STRUCTURE_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0641-0665.js";
+import {
+  createDeveloperAnalyticsWiring,
+  DEVELOPER_ANALYTICS_ROUTE_PERMISSIONS,
+  createThemeTemplateWiring,
+  THEME_TEMPLATE_ROUTE_PERMISSIONS,
+  createPluginTemplatesWiring,
+  PLUGIN_TEMPLATES_ROUTE_PERMISSIONS,
+  createSecurityScanWiring,
+  SECURITY_SCAN_ROUTE_PERMISSIONS,
+  createLicenseVerificationWiring,
+  LICENSE_VERIFICATION_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0666-0690.js";
+import {
+  createUpdateSystemWiring,
+  UPDATE_SYSTEM_ROUTE_PERMISSIONS,
+  createSupportForumWiring,
+  SUPPORT_FORUM_ROUTE_PERMISSIONS,
+  createDesignSystemWiring,
+  DESIGN_SYSTEM_ROUTE_PERMISSIONS,
+  createColorControlWiring,
+  COLOR_CONTROL_ROUTE_PERMISSIONS,
+  createMobileRulesWiring,
+  MOBILE_RULES_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0691-0715.js";
+import {
+  createAccessibilityChecksWiring,
+  ACCESSIBILITY_CHECKS_ROUTE_PERMISSIONS,
+  createMockupWiring, MOCKUP_ROUTE_PERMISSIONS,
+  createQaStrategyWiring, QA_STRATEGY_ROUTE_PERMISSIONS,
+  createAutomatedTestingWiring,
+  AUTOMATED_TESTING_ROUTE_PERMISSIONS,
+  createRegressionWiring, REGRESSION_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0716-0740.js";
+import {
+  createRoleVerificationWiring,
+  ROLE_VERIFICATION_ROUTE_PERMISSIONS,
+  createDefectListWiring, DEFECT_LIST_ROUTE_PERMISSIONS,
+  createReleaseProcessWiring,
+  RELEASE_PROCESS_ROUTE_PERMISSIONS,
+  createIncidentHandlingWiring,
+  INCIDENT_HANDLING_ROUTE_PERMISSIONS,
+  createAlertingWiring, ALERTING_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0741-0765.js";
+import {
+  createCostControlWiring,
+  COST_CONTROL_ROUTE_PERMISSIONS,
+  createLanguageRtlWiring,
+  LANGUAGE_RTL_ROUTE_PERMISSIONS,
+  createCurrencyWiring, CURRENCY_ROUTE_PERMISSIONS,
+  createCountryPaymentsWiring,
+  COUNTRY_PAYMENTS_ROUTE_PERMISSIONS,
+  createLegalPagesWiring, LEGAL_PAGES_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0766-0790.js";
+import {
+  createSupportDeskWiring,
+  SUPPORT_DESK_ROUTE_PERMISSIONS,
+  createProofGateWiring, PROOF_GATE_ROUTE_PERMISSIONS,
+  createPilotReadinessWiring,
+  PILOT_READINESS_ROUTE_PERMISSIONS,
+  createPricingTestWiring,
+  PRICING_TEST_ROUTE_PERMISSIONS,
+  createFeedbackCollectionWiring,
+  FEEDBACK_COLLECTION_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0791-0815.js";
+import {
+  createLoadTestWiring, LOAD_TEST_ROUTE_PERMISSIONS,
+  createSecurityAuditWiring,
+  SECURITY_AUDIT_ROUTE_PERMISSIONS,
+  createPrivacyWiring, PRIVACY_ROUTE_PERMISSIONS,
+  createDataDeletionWiring,
+  DATA_DELETION_ROUTE_PERMISSIONS,
+  createDataExportWiring, DATA_EXPORT_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0816-0840.js";
+import {
+  createDataImportWiring, DATA_IMPORT_ROUTE_PERMISSIONS,
+  createDocumentMergeWiring,
+  DOCUMENT_MERGE_ROUTE_PERMISSIONS,
+  createDocumentReconciliationWiring,
+  DOCUMENT_RECONCILIATION_ROUTE_PERMISSIONS,
+  createContentTypeWiring, CONTENT_TYPE_ROUTE_PERMISSIONS,
+  createFieldBuilderWiring,
+  FIELD_BUILDER_ROUTE_PERMISSIONS,
+  createTaxonomyWiring, TAXONOMY_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0841-0865.js";
+import {
+  createPageBuilderWiring,
+  PAGE_BUILDER_ROUTE_PERMISSIONS,
+  createFormBuilderWiring,
+  FORM_BUILDER_ROUTE_PERMISSIONS,
+  createTemplateLibraryWiring,
+  TEMPLATE_LIBRARY_ROUTE_PERMISSIONS,
+  createBlogWiring, BLOG_ROUTE_PERMISSIONS,
+  createNewsWiring, NEWS_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0866-0890.js";
+import {
+  createMagazineWiring, MAGAZINE_ROUTE_PERMISSIONS,
+  createLandingPageWiring,
+  LANDING_PAGE_ROUTE_PERMISSIONS,
+  createCompanySiteWiring,
+  COMPANY_SITE_ROUTE_PERMISSIONS,
+  createGalleryWiring, GALLERY_ROUTE_PERMISSIONS,
+  createCvSiteWiring, CV_SITE_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0891-0915.js";
+import {
+  createJobBoardWiring, JOB_BOARD_ROUTE_PERMISSIONS,
+  createDirectoryWiring as createPlatformDirectoryWiring,
+  DIRECTORY_ROUTE_PERMISSIONS as
+    PLATFORM_DIRECTORY_ROUTE_PERMISSIONS,
+  createClassifiedWiring, CLASSIFIED_ROUTE_PERMISSIONS,
+  createReviewCompareWiring,
+  REVIEW_COMPARE_ROUTE_PERMISSIONS,
+  createWikiDocsWiring, WIKI_DOCS_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0916-0940.js";
+import {
+  createHelpdeskWiring, HELPDESK_ROUTE_PERMISSIONS,
+  createCrmLightWiring, CRM_LIGHT_ROUTE_PERMISSIONS,
+  createAuctionWiring, AUCTION_ROUTE_PERMISSIONS,
+  createNonprofitDonationWiring,
+  NONPROFIT_DONATION_ROUTE_PERMISSIONS,
+  createSaasProductPageWiring,
+  SAAS_PRODUCT_PAGE_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0941-0965.js";
+import {
+  createSeoWiring, SEO_ROUTE_PERMISSIONS,
+  createTemplateVerificationWiring,
+  TEMPLATE_VERIFICATION_ROUTE_PERMISSIONS,
+  createScopeGateWiring, SCOPE_GATE_ROUTE_PERMISSIONS,
+  createCrowdfundingGateWiring,
+  CROWDFUNDING_GATE_ROUTE_PERMISSIONS,
+  createSitePermissionWiring,
+  SITE_PERMISSION_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0966-0990.js";
+import {
+  createSiteAnalyticsWiring,
+  SITE_ANALYTICS_ROUTE_PERMISSIONS,
+  createSiteExportWiring,
+  SITE_EXPORT_ROUTE_PERMISSIONS,
+} from "./wiring-steps-0991-1000.js";
 
 export { PASSKEY_RATE_LIMITS } from "./passkey-wiring.js";
 
@@ -1333,6 +2189,424 @@ export async function createWiredApp({
   multiVendorDeps = {},
   membershipDeps = {},
   onlineBookingDeps = {},
+  // Steps 541-565 host seams: podcastDeps { service,
+  // filePort, streamPort, entitlementPort },
+  // onlineEventDeps { service, paymentPort, refundPort },
+  // themeStructureDeps { service, entitlementVerifier },
+  // pluginSandboxDeps { service, handlers, hostApi },
+  // sdkDeps { service, siteInfoProvider, contentReader,
+  // capabilityHandlers }. No audit sink port exists in
+  // these modules (internal append-only audit); file/
+  // stream/payment/entitlement/handler/site/content
+  // ports stay unbound by default (honest blocked
+  // states, never fake upload, playback, confirmation,
+  // entitlement or invocation).
+  podcastDeps = {},
+  onlineEventDeps = {},
+  themeStructureDeps = {},
+  pluginSandboxDeps = {},
+  sdkDeps = {},
+  // Steps 566-590 host seams: cliDeps { service,
+  // submissionPort, previewProvider }, submissionDeps
+  // { service, packagePort }, reviewQueueDeps { service,
+  // reviewerGrantVerifier, notificationPort },
+  // directoryDeps { service, entitlementChecker,
+  // installVerifier }, versioningDeps { service,
+  // signingPort, registryPort }. No audit sink port
+  // exists in these modules (internal append-only
+  // audit); submit/preview/package/grant/notification/
+  // entitlement/install/signing/registry ports stay
+  // unbound by default (honest blocked states, never
+  // fake upload, submission, notice, ownership or
+  // signature). The reviewer grant port in particular
+  // is never bound here: no self-registered account is
+  // a reviewer, moderator, platform or super admin.
+  cliDeps = {},
+  submissionDeps = {},
+  reviewQueueDeps = {},
+  directoryDeps = {},
+  versioningDeps = {},
+  // Steps 591-615 host seams: developerRollbackDeps { service,
+  // deploymentPort }, revenueShareDeps { service,
+  // verifiedSalePort, verifiedRefundPort, payoutPort },
+  // miniAppStructureDeps { service, runtimePort },
+  // miniAppPermissionDeps { service, handlers, hostApi },
+  // miniAppMarketDeps { service, entitlementChecker,
+  // installPort, installVerifier }. No audit sink port
+  // exists in these modules (internal append-only
+  // audit); deployment/sale/refund/payout/runtime/
+  // handler/entitlement/install ports stay unbound by
+  // default (honest blocked states, never fake
+  // rollback, earnings, paid, launch, call, ownership
+  // or install). Staff grants in particular are never
+  // bound here: no self-registered account is a
+  // reviewer, finance manager, security operator,
+  // market manager or super admin.
+  developerRollbackDeps = {},
+  revenueShareDeps = {},
+  miniAppStructureDeps = {},
+  miniAppPermissionDeps = {},
+  miniAppMarketDeps = {},
+  // Steps 616-640 host seams: apiKeyDeps { service,
+  // liveActivationChecker }, webhookDeliveryDeps {
+  // service, transport, dnsResolver, secretSealer },
+  // aiGatewayDeps { service, provider, models,
+  // defaultModel }, modelRoutingDeps { service,
+  // providerHealth }, costCeilingDeps { service,
+  // providerUsagePort }. No audit sink port exists in
+  // these modules (internal append-only audit);
+  // live-approval/transport/DNS/sealer/provider/model-
+  // catalog/health/usage-echo ports stay unbound by
+  // default (honest blocked states, never fake live
+  // key, delivery, AI answer, healthy state or spend).
+  // Staff grants in particular are never bound here:
+  // no self-registered account is a security operator,
+  // safety reviewer, cost manager, system actor or
+  // super admin.
+  apiKeyDeps = {},
+  webhookDeliveryDeps = {},
+  aiGatewayDeps = {},
+  modelRoutingDeps = {},
+  costCeilingDeps = {},
+  // Steps 641-665 host seams: promptSafetyDeps { service,
+  // classifier }, aiAssistantDeps { service, provider,
+  // toolExecutor }, automationMarketDeps { service,
+  // entitlementChecker, installPort, runtimePort,
+  // installVerifier }, ssoProviderDeps { service, issuer,
+  // tokenSigner, profileResolver }, hostingStructureDeps
+  // { service, domainVerificationPort, sslPort }. No audit
+  // sink port exists in these modules (internal
+  // append-only audit); classifier/provider/executor/
+  // entitlement/install/runtime/verifier/signer/profile/
+  // domain/SSL ports stay unbound by default (honest
+  // blocked states, never fake classification, AI
+  // answer, execution, ownership, install, run, signed
+  // id_token, profile, verified domain, issued SSL or
+  // live site). Staff grants in particular are never
+  // bound here: no self-registered account is a safety
+  // reviewer, market manager, security operator, hosting
+  // reviewer or super admin.
+  promptSafetyDeps = {},
+  aiAssistantDeps = {},
+  automationMarketDeps = {},
+  ssoProviderDeps = {},
+  hostingStructureDeps = {},
+  // Steps 666-690 host seams: developerAnalyticsDeps
+  // { service, sourcePorts }, themeTemplateDeps {
+  // service, entitlementVerifier }, pluginTemplatesDeps
+  // { service, handlers, hostApi }, securityScanDeps {
+  // service, scanner }, licenseVerificationDeps {
+  // service, verificationPort }. No audit sink port
+  // exists in these modules (internal append-only
+  // audit); source/entitlement/handler/scanner/
+  // verification ports stay unbound by default (honest
+  // blocked states, never fake numbers, ownership,
+  // live site, run, AV/CVE verdict or verified
+  // license). Staff grants in particular are never
+  // bound here: no self-registered account is an
+  // analytics reviewer, system actor, reviewer,
+  // security reviewer/operator or super admin.
+  developerAnalyticsDeps = {},
+  themeTemplateDeps = {},
+  pluginTemplatesDeps = {},
+  securityScanDeps = {},
+  licenseVerificationDeps = {},
+  // Steps 691-715 host seams: updateSystemDeps {
+  // service, registryPort }, supportForumDeps {
+  // service, moderatorGrantChecker, searchIndex },
+  // designSystemDeps { service }, colorControlDeps {
+  // service }, mobileRulesDeps { service, syncPort }.
+  // No audit sink port exists in these modules
+  // (internal append-only audit); registry/moderator/
+  // search/materialization/sync ports stay unbound by
+  // default (honest blocked states, never fake update
+  // answers, moderation, published design, live brand
+  // colour or synced draft). Staff grants in
+  // particular are never bound here: no self-registered
+  // account is a reviewer, moderator or super admin.
+  updateSystemDeps = {},
+  supportForumDeps = {},
+  designSystemDeps = {},
+  colorControlDeps = {},
+  mobileRulesDeps = {},
+  // Steps 716-740 host seams: accessibilityChecksDeps
+  // { service }, mockupDeps { service, imagePort },
+  // qaStrategyDeps { service, executionPort },
+  // automatedTestingDeps { service, runner },
+  // regressionDeps { service, runner }. No audit sink
+  // port exists in these modules (internal append-only
+  // audit); device/image/execution/runner ports stay
+  // unbound by default (honest staticOnly checks,
+  // screenshot null, not_executed cases, pending/
+  // not_run runs, every gate fail-closed). Staff
+  // grants in particular are never bound here: no
+  // tenant user is a reviewer, security reviewer, qa,
+  // qa_reviewer or super admin.
+  accessibilityChecksDeps = {},
+  mockupDeps = {},
+  qaStrategyDeps = {},
+  automatedTestingDeps = {},
+  regressionDeps = {},
+  // Steps 741-765 host seams: roleVerificationDeps
+  // { service, authorityVerifier }, defectListDeps
+  // { service, verificationPort }, releaseProcessDeps
+  // { service, evidencePort }, incidentHandlingDeps
+  // { service, notificationPort }, alertingDeps
+  // { service, signalPort, notificationPort }. No
+  // audit sink port exists in these modules (internal
+  // append-only audit); authority/verification/
+  // evidence/notification/signal ports stay unbound
+  // by default (verify always denied, evidence never
+  // verified, delivery live false, notifications
+  // not_sent, health unknown). Staff grants in
+  // particular are never bound here: no tenant user
+  // is a super_admin, qa, architect, reviewer,
+  // security reviewer, incident commander,
+  // child-safety officer or ops manager.
+  roleVerificationDeps = {},
+  defectListDeps = {},
+  releaseProcessDeps = {},
+  incidentHandlingDeps = {},
+  alertingDeps = {},
+  // Steps 766-790 host seams: costControlDeps
+  // { service, usagePort, notificationPort,
+  // enforcementPort }, languageRtlDeps { service },
+  // currencyDeps { service, exchangeRatePort },
+  // countryPaymentsDeps { service, providerPort,
+  // licencePort, kycPort, agePort }, legalPagesDeps
+  // { service }. No audit sink port exists in these
+  // modules (internal append-only audit);
+  // usage/notification/enforcement, exchange-rate and
+  // provider/licence/KYC/age ports stay unbound by
+  // default (spend unknown, nothing sent/applied,
+  // rates known false quoteOnly, no method enabled,
+  // nothing paid, no legal page published). Staff
+  // grants in particular are never bound here: no
+  // tenant user is an ops_manager, super_admin,
+  // translator, reviewer, finance_manager or
+  // payments_manager.
+  costControlDeps = {},
+  languageRtlDeps = {},
+  currencyDeps = {},
+  countryPaymentsDeps = {},
+  legalPagesDeps = {},
+  // Steps 791-815 host seams: supportDeskDeps
+  // { service, staffGrantChecker, notificationPort,
+  // attachmentStorage }, proofGateDeps { service,
+  // evidenceVerifierPort }, pilotReadinessDeps
+  // { service, evidencePort }, pricingTestDeps
+  // { service, staffGrantPort, paymentPort,
+  // quoteSecret }, feedbackCollectionDeps { service,
+  // notificationPort }. No audit sink port exists in
+  // these modules (internal append-only audit);
+  // staff-grant/notification/storage/evidence/
+  // payment ports stay unbound by default
+  // (not_sent, not_stored/503, unverified and gate
+  // fail-closed, not_ready with realPilotProven
+  // false, checkout pending never paid, k=5
+  // suppression rating null). Staff grants in
+  // particular are never bound or minted from a
+  // self-claimed identity here: no tenant user is a
+  // super_admin, support_lead/agent, verifier, qa,
+  // ops_staff, pricing_ops, finance_observer,
+  // triage_ops or module_owner.
+  supportDeskDeps = {},
+  proofGateDeps = {},
+  pilotReadinessDeps = {},
+  pricingTestDeps = {},
+  feedbackCollectionDeps = {},
+  // Steps 816-840 host seams: loadTestDeps
+  // { service, runnerPort }, securityAuditDeps
+  // { service, scannerPort }, privacyDeps { service,
+  // identityPort, fulfilmentPort, notificationPort },
+  // dataDeletionDeps { service,
+  // deletionExecutorPort }, dataExportDeps { service,
+  // collectorPort, storagePort, deliveryPort }. No
+  // audit sink port exists in these modules
+  // (internal append-only audit); runner/scanner/
+  // identity/fulfilment/notification/executor/
+  // collector/storage/delivery ports stay unbound by
+  // default (not_executed capacity unknown, checks
+  // unknown secureClaim false, identity unknown,
+  // deletion not_deleted, export pending/503). Staff
+  // grants in particular are never bound or minted
+  // from a self-claimed identity here: no tenant
+  // user is a super_admin, qa, verifier, auditor,
+  // privacy_ops, module_owner or ops_observer.
+  loadTestDeps = {},
+  securityAuditDeps = {},
+  privacyDeps = {},
+  dataDeletionDeps = {},
+  dataExportDeps = {},
+  // Steps 841-865 host seams: dataImportDeps
+  // { service, sourcePort, storagePort },
+  // documentMergeDeps { service, dataPort,
+  // renderPort, storagePort, clock },
+  // documentReconciliationDeps { service, truthPort },
+  // contentTypeDeps { service, publishPort,
+  // entitlementPort }, fieldBuilderDeps { service,
+  // ownerRegistryPort, fileValidationPort },
+  // taxonomyDeps { service, contentPort, indexPort }.
+  // Six modules: document-merge is the extra built
+  // from a misread instruction, document-
+  // reconciliation is the chunk scope; both merge.
+  // No audit sink port exists in these modules
+  // (internal append-only audit); source/storage,
+  // data/render/storage, truth, publish/entitlement,
+  // owner/file and content/index ports stay unbound
+  // by default (import/merge pending, claims unknown/
+  // unverified, entries publish_pending, fields draft,
+  // assignments/index unknown). Staff grants in
+  // particular are never bound or minted from a
+  // self-claimed identity here: no tenant user is an
+  // ops_observer, super_admin, doc_keeper or qa.
+  dataImportDeps = {},
+  documentMergeDeps = {},
+  documentReconciliationDeps = {},
+  contentTypeDeps = {},
+  fieldBuilderDeps = {},
+  taxonomyDeps = {},
+  // Steps 866-890 host seams: pageBuilderDeps
+  // { service, publishPort, storagePort,
+  // entitlementPort }, formBuilderDeps { service,
+  // submissionStorePort, notificationPort,
+  // fileValidationPort }, templateLibraryDeps
+  // { service, entitlementPort, storagePort,
+  // assetVerifyPort, applyPort }, blogDeps
+  // { service, publishPort, moderationPort,
+  // entitlementPort }, newsDeps { service,
+  // publishPort }. No audit sink port exists in
+  // these modules (internal append-only audit);
+  // publish/storage/entitlement, store/notification/
+  // file, entitlement/storage/asset-verify/apply and
+  // moderation ports stay unbound by default (pages/
+  // posts/articles publish_pending, submissions
+  // pending + not_sent, installs pending_entitlement/
+  // pending_storage, comments moderation_pending).
+  // Staff grants in particular are never bound or
+  // minted from a self-claimed identity here: no
+  // tenant user is a super_admin or ops_observer.
+  pageBuilderDeps = {},
+  formBuilderDeps = {},
+  templateLibraryDeps = {},
+  blogDeps = {},
+  newsDeps = {},
+  // Steps 891-915 host seams: magazineDeps
+  // { service, publishPort, entitlementPort },
+  // landingPageDeps { service, publishPort, leadPort,
+  // entitlementPort }, companySiteDeps { service,
+  // publishPort, domainPort, storagePort,
+  // contactPort }, galleryDeps { service,
+  // storagePort, scanPort, variantPort }, cvSiteDeps
+  // { service, publishPort, exportPort }. No audit
+  // sink port exists in these modules (internal
+  // append-only audit); publish/entitlement,
+  // publish/lead, publish/domain/storage/contact,
+  // storage/scan/variant and publish/export ports
+  // stay unbound by default (publish_pending,
+  // not_sent, pending_storage/pending_scan,
+  // export_pending). Staff grants in particular are
+  // never bound or minted from a self-claimed
+  // identity here: no tenant user is staff,
+  // super_admin, qa, verifier or CV moderator.
+  magazineDeps = {},
+  landingPageDeps = {},
+  companySiteDeps = {},
+  galleryDeps = {},
+  cvSiteDeps = {},
+  // Steps 916-940 host seams: jobBoardDeps
+  // { service, verificationPort, publishPort,
+  // applicationPort, cvPort }, platformDirectoryDeps
+  // { service, verificationPort }, classifiedDeps
+  // { service, moderationPort, paymentPort },
+  // reviewCompareDeps { service,
+  // purchaseVerificationPort, moderationPort,
+  // entitlementPort }, wikiDocsDeps { service,
+  // publishPort }. No audit sink port exists in
+  // these modules (internal append-only audit);
+  // verification/publish/application/cv, directory
+  // verification, moderation/payment, purchase/
+  // moderation/entitlement and wiki publish ports
+  // stay unbound by default (pending,
+  // publish_pending, not_sent, unverified,
+  // pending_moderation, pending_payment,
+  // moderation_pending). Staff grants in
+  // particular are never bound or minted from a
+  // self-claimed identity here: no tenant user is
+  // moderator, super_admin, qa or verifier.
+  jobBoardDeps = {},
+  platformDirectoryDeps = {},
+  classifiedDeps = {},
+  reviewCompareDeps = {},
+  wikiDocsDeps = {},
+  // Steps 941-965 host seams: helpdeskDeps
+  // { service, notificationPort, fileVerifier,
+  // filePort, membershipChecker }, crmLightDeps
+  // { service, notificationPort }, auctionDeps
+  // { service, moderationPort, escrowPort,
+  // paymentPort }, nonprofitDonationDeps { service,
+  // verificationPort, paymentPort },
+  // saasProductPageDeps { service, billingPort,
+  // publishPort }. No audit sink port exists in
+  // these modules (internal append-only audit);
+  // notification/file/membership, crm notification,
+  // moderation/escrow/payment, verification/payment
+  // and billing/publish ports stay unbound by
+  // default (not_sent, not_verified, pending_
+  // moderation, pending_escrow, pending_
+  // verification, pending_payment, price pending,
+  // publish_pending). Staff grants in particular
+  // are never bound or minted from a self-claimed
+  // identity here: no tenant user is super_admin,
+  // staff, qa or verifier.
+  helpdeskDeps = {},
+  crmLightDeps = {},
+  auctionDeps = {},
+  nonprofitDonationDeps = {},
+  saasProductPageDeps = {},
+  // Steps 966-990 host seams: seoDeps { service,
+  // submissionPort }, templateVerificationDeps
+  // { service, scanPort }, scopeGateDeps { service,
+  // classifierPort }, crowdfundingGateDeps { service,
+  // legalVerificationPort, paymentPort },
+  // sitePermissionDeps { service, siteOwnershipPort,
+  // invitationDeliveryPort, sessionRevocationPort }.
+  // No audit sink port exists in these modules
+  // (internal append-only audit); submission, scan,
+  // classifier, legal/payment and ownership/delivery/
+  // revocation ports stay unbound by default
+  // (not_submitted, unverified, unknown fail-closed,
+  // legal pending, OWNERSHIP_UNKNOWN). Physical
+  // commerce is allowed; only dating, gambling/
+  // betting, prohibited goods/services and
+  // child-harmful content are excluded. Staff grants
+  // are never bound or minted from a self-claimed
+  // identity here: no tenant user is super_admin,
+  // staff, qa, verifier, ops_observer, moderator or
+  // policy_reviewer.
+  seoDeps = {},
+  templateVerificationDeps = {},
+  scopeGateDeps = {},
+  crowdfundingGateDeps = {},
+  sitePermissionDeps = {},
+  // Steps 991-1000 host seams: siteAnalyticsDeps
+  // { service, siteOwnershipPort, collectionPort },
+  // siteExportDeps { service, sitePort,
+  // collectorPort, storagePort }. No audit sink port
+  // exists in these modules (internal append-only
+  // audit); ownership/collection and site/collector/
+  // storage ports stay unbound by default (numbers
+  // null/unavailable, export pending/503, no fake
+  // visitor or download link). Physical commerce
+  // sites export; only dating, gambling/betting,
+  // prohibited goods/services and child-harmful
+  // content are excluded. Staff grants are never
+  // bound or minted from a self-claimed identity
+  // here: no tenant user is staff, super_admin, qa,
+  // verifier, support, ops_observer or
+  // security_reviewer.
+  siteAnalyticsDeps = {},
+  siteExportDeps = {},
   persistent = false,
   // Wave 17: { env } | { pool } | { adapter } — see postgres-wiring.js.
   // null (default) keeps the in-memory path exactly as before;
@@ -4443,6 +5717,1335 @@ export async function createWiredApp({
     ...(onlineBookingDeps.now ? {} : { now: () => nowMs() }),
     resolveActor: bookingActor536,
   });
+  // ---- steps 541-565 construction ----
+  // Membership + child-safety age band re-read per
+  // request; unknown age stays "unknown" (never proven
+  // adult), so adults-only podcast audiences and event
+  // registration stay closed. Staff grant absent =
+  // denied: platform, content-manager, reviewer,
+  // security, docs-maintainer and super-admin roles are
+  // never minted for tenant users. Theme/plugin
+  // privileged members develop on the submission surface
+  // and own sites on the site surface (path-derived,
+  // membership-gated); review still needs a grant nobody
+  // here holds. Other members carry no developer-module
+  // role and are refused there.
+  const ageBand541 = (actor) =>
+    actor.ageBand === "adult" ? "adult"
+      : actor.ageBand === "under13" ||
+        actor.ageBand === "13-17" ? "minor" : "unknown";
+  const privileged541 = (r) =>
+    r === "owner" || r === "admin" || r === "staff" ||
+    r === "teacher";
+  const podcastActor541 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      r === "owner" || r === "admin" ? "institution_admin"
+        : r === "staff" || r === "teacher" ? "creator"
+          : "listener")(ctx);
+    return { ...actor, ageBand: ageBand541(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  const onlineEventActor546 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      r === "owner" || r === "admin" ? "institution_admin"
+        : r === "teacher" ? "teacher"
+          : r === "staff" ? "organizer" : "learner")(ctx);
+    return { ...actor, ageBand: ageBand541(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  const themeActor551 = async (ctx) => {
+    const actor = await steps341Actor((r) => r)(ctx);
+    const role = !privileged541(actor.role) ? "member"
+      : String(ctx.path ?? "").includes("/developer/themes")
+        ? "theme_developer" : "site_owner";
+    return { ...actor, role, ageBand: ageBand541(actor) };
+  };
+  const pluginActor556 = async (ctx) => {
+    const actor = await steps341Actor((r) => r)(ctx);
+    const role = !privileged541(actor.role) ? "member"
+      : String(ctx.path ?? "").includes("/developer/plugins")
+        ? "plugin_developer" : "site_owner";
+    return { ...actor, role, ageBand: ageBand541(actor) };
+  };
+  const sdkActor561 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      privileged541(r) ? "developer" : "member")(ctx);
+    return { ...actor, ageBand: ageBand541(actor) };
+  };
+  // Podcast file/stream/entitlement: host-only, unbound
+  // by default (media/stream/members access honest 503,
+  // episodes stay draft, nothing served).
+  const podcast541 = createPodcastWiring({
+    ...podcastDeps,
+    ...(podcastDeps.now ? {} : { now: () => nowMs() }),
+    resolveActor: podcastActor541,
+  });
+  // Online-event payment/refund: host-only, unbound by
+  // default (paid confirmation honest
+  // PAYMENT_PORT_UNBOUND, refunds pending/owed).
+  const onlineEvent546 = createOnlineEventWiring({
+    ...onlineEventDeps,
+    ...(onlineEventDeps.now ? {} : { now: () => nowMs() }),
+    resolveActor: onlineEventActor546,
+  });
+  // Theme entitlement: host-only, unbound by default
+  // (paid apply honest ENTITLEMENT_UNBOUND, nothing
+  // applied; review/publish need grants not held here).
+  const themeStructure551 = createThemeStructureWiring({
+    ...themeStructureDeps,
+    resolveActor: themeActor551,
+  });
+  // Plugin handlers/host API: host-only, unbound by
+  // default (invoke honest HANDLER_UNBOUND, unbound
+  // capability absent from the context).
+  const pluginSandbox556 = createPluginSandboxWiring({
+    ...pluginSandboxDeps,
+    resolveActor: pluginActor556,
+  });
+  // SDK site/content/capability ports: host-only,
+  // unbound by default (honest PORT_UNBOUND; key
+  // identity itself is verified by the module).
+  const sdk561 = createSdkWiring({
+    ...sdkDeps,
+    ...(sdkDeps.now ? {} : { now: () => nowMs() }),
+    resolveActor: sdkActor561,
+  });
+  // ---- steps 566-590 construction ----
+  // Membership + child-safety age band re-read per
+  // request; unknown age stays "unknown" (never proven
+  // adult). Staff grant absent = denied: reviewer,
+  // security-operator, directory-manager and super-admin
+  // roles are never minted for tenant users, and the
+  // review-queue reviewer grant port stays unbound, so
+  // directory sync, copy-hold release, queue decisions
+  // and version approval all refuse tenant users.
+  // Privileged members develop on the developer surface
+  // and own sites on the versioning installation
+  // surface (path-derived, membership-gated); directory
+  // members consume the catalogue as site_owner with no
+  // admin power. Other members carry no developer-
+  // module role and are refused there.
+  const developerActor566 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      privileged541(r) ? "developer" : "member")(ctx);
+    return { ...actor, ageBand: ageBand541(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  const directoryActor581 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      privileged541(r) ? "developer" : "site_owner")(ctx);
+    return { ...actor, ageBand: ageBand541(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  const versioningActor586 = async (ctx) => {
+    const actor = await steps341Actor((r) => r)(ctx);
+    const role = !privileged541(actor.role) ? "member"
+      : String(ctx.path ?? "").includes(
+          "/developer/versioning/installations")
+        ? "site_owner" : "developer";
+    return { ...actor, role, ageBand: ageBand541(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  // CLI submission/preview ports: host-only, unbound by
+  // default (submit/preview honest PORT_UNBOUND).
+  const cli566 = createCliWiring({
+    ...cliDeps,
+    ...(cliDeps.now ? {} : { now: () => nowMs() }),
+    resolveActor: developerActor566,
+  });
+  // Submission package port: host-only, unbound by
+  // default (attach honest PACKAGE_PORT_UNBOUND,
+  // nothing uploaded; copy-hold release staff-only).
+  const submission571 = createSubmissionWiring({
+    ...submissionDeps,
+    ...(submissionDeps.now ? {} : { now: () => nowMs() }),
+    resolveActor: developerActor566,
+  });
+  // Review-queue grant/notification ports: host-only,
+  // unbound by default (reviewer work refused,
+  // notifications recorded not_sent, never sent).
+  const reviewQueue576 = createReviewQueueWiring({
+    ...reviewQueueDeps,
+    ...(reviewQueueDeps.now ? {} : {
+      now: () => new Date(nowMs()).toISOString() }),
+    resolveActor: developerActor566,
+  });
+  // Directory entitlement/install ports: host-only,
+  // unbound by default (paid entitlement pending,
+  // ratings unavailable; sync admin-only and denied).
+  const directory581 = createDirectoryWiring({
+    ...platformDirectoryDeps,
+    ...(platformDirectoryDeps.now ? {} : { now: () => nowMs() }),
+    resolveActor: directoryActor581,
+  });
+  // Versioning signing/registry ports: host-only,
+  // unbound by default (published versions unsigned,
+  // unknown-artifact update honest PORT_UNBOUND;
+  // approval not-own and staff-only).
+  const versioning586 = createVersioningWiring({
+    ...versioningDeps,
+    ...(versioningDeps.now ? {} : { now: () => nowMs() }),
+    resolveActor: versioningActor586,
+  });
+  // ---- steps 591-615 construction ----
+  // Membership + child-safety age band re-read per
+  // request; unknown age stays "unknown" (never proven
+  // adult), and the market receives the finer child/
+  // teen/adult/unknown band so its age ratings are
+  // enforced from the child-safety store. Staff grant
+  // absent = denied: reviewer, finance-manager,
+  // security-operator, market-manager and super-admin
+  // roles are never minted for tenant users, so revenue
+  // rule/sale/refund/payout processing, mini-app review
+  // and market sync all refuse tenant users. Privileged
+  // members develop on the rollback release surface and
+  // own sites on its deployment surface (path-derived,
+  // membership-gated, so the rollback safety path stays
+  // reachable), develop on revenue share and the market,
+  // and develop mini-apps on the structure/permissions
+  // developer surfaces; every member consumes as
+  // tenant_user/user/member on the public, consent and
+  // catalogue surfaces with no staff power. Other
+  // members carry no rollback/revenue role and are
+  // refused there.
+  const marketAgeBand611 = (actor) =>
+    actor.ageBand === "adult" ? "adult"
+      : actor.ageBand === "under13" ? "child"
+      : actor.ageBand === "13-17" ? "teen" : "unknown";
+  const rollbackActor591 = async (ctx) => {
+    const actor = await steps341Actor((r) => r)(ctx);
+    const role = !privileged541(actor.role) ? "member"
+      : String(ctx.path ?? "").includes(
+          "/developer/rollback/deployments")
+        ? "site_owner" : "developer";
+    return { ...actor, role, ageBand: ageBand541(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  const revenueActor596 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      privileged541(r) ? "developer" : "member")(ctx);
+    return { ...actor, ageBand: ageBand541(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  const miniAppStructureActor601 = async (ctx) => {
+    const actor = await steps341Actor((r) => r)(ctx);
+    const path = String(ctx.path ?? "");
+    const role = path.includes("/developer/mini-apps") ||
+        path.includes("/admin/mini-apps")
+      ? (privileged541(actor.role)
+          ? "mini_app_developer" : "member")
+      : "tenant_user";
+    return { ...actor, role, ageBand: ageBand541(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  const miniAppPermissionActor606 = async (ctx) => {
+    const actor = await steps341Actor((r) => r)(ctx);
+    const path = String(ctx.path ?? "");
+    const role = path.includes(
+          "/developer/mini-app-permissions/") ||
+        path.includes("/admin/mini-app-permissions")
+      ? (privileged541(actor.role)
+          ? "mini_app_developer" : "member")
+      : "user";
+    return { ...actor, role, ageBand: ageBand541(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  const miniAppMarketActor611 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      privileged541(r) ? "developer" : "member")(ctx);
+    return { ...actor, ageBand: marketAgeBand611(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  // Rollback deployment port: host-only, unbound by
+  // default (safety path reachable, honest PORT_UNBOUND,
+  // current version untouched).
+  const rollback591 = createDeveloperRollbackWiring({
+    ...developerRollbackDeps,
+    ...(developerRollbackDeps.now ? {} : { now: () => nowMs() }),
+    resolveActor: rollbackActor591,
+  });
+  // Revenue sale/refund/payout ports: host-only, unbound
+  // by default (no entry, clawback or paid state without
+  // a verified port; finance work refused).
+  const revenueShare596 = createRevenueShareWiring({
+    ...revenueShareDeps,
+    ...(revenueShareDeps.now ? {} : { now: () => nowMs() }),
+    resolveActor: revenueActor596,
+  });
+  // Mini-app runtime port: host-only, unbound by default
+  // (launch honest RUNTIME_UNBOUND; review staff-only).
+  const miniAppStructure601 = createMiniAppStructureWiring({
+    ...miniAppStructureDeps,
+    resolveActor: miniAppStructureActor601,
+  });
+  // Permissions handlers/host API: host-only, unbound by
+  // default (granted call honest HANDLER_UNBOUND;
+  // nothing installs unreviewed).
+  const miniAppPermission606 = createMiniAppPermissionWiring({
+    ...miniAppPermissionDeps,
+    resolveActor: miniAppPermissionActor606,
+  });
+  // Market entitlement/install/verification ports:
+  // host-only, unbound by default (paid entitlement
+  // pending, install honest INSTALL_UNBOUND, ratings
+  // unavailable; sync manager-only and denied).
+  const miniAppMarket611 = createMiniAppMarketWiring({
+    ...miniAppMarketDeps,
+    ...(miniAppMarketDeps.now ? {} : { now: () => nowMs() }),
+    resolveActor: miniAppMarketActor611,
+  });
+  // ---- steps 616-640 construction ----
+  // Membership + child-safety age band/class re-read
+  // per request; unknown age stays "unknown" (never
+  // proven adult), so the AI gateway restricts the
+  // subject and model routing admits child-safe models
+  // only. Staff grant absent = denied: security-
+  // operator, safety-reviewer, cost-manager, system
+  // and super-admin roles are never minted for tenant
+  // users, so audit/stats, webhook event emission,
+  // routing model/rule writes and cost cap proposal/
+  // approval all refuse tenant users. Privileged
+  // members develop on the api-key, webhook, AI and
+  // cost surfaces; on model routing the tenant owner/
+  // admin narrow overrides as tenant_admin, staff/
+  // teacher develop, and every other member reads and
+  // routes as member under the age restriction. Other
+  // members carry no api-key/webhook/AI/cost role and
+  // are refused there.
+  const routingAgeClass631 = (actor) =>
+    actor.ageBand === "adult" ? "adult"
+      : actor.ageBand === "under13" ? "child"
+      : actor.ageBand === "13-17" ? "teen" : "unknown";
+  const developerActor616 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      privileged541(r) ? "developer" : "member")(ctx);
+    return { ...actor, ageBand: ageBand541(actor),
+      ageClass: routingAgeClass631(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  const modelRoutingActor631 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      r === "owner" || r === "admin" ? "tenant_admin"
+        : privileged541(r) ? "developer" : "member")(ctx);
+    return { ...actor, ageBand: ageBand541(actor),
+      ageClass: routingAgeClass631(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  // Live-key approval port: host-only, unbound by
+  // default (test keys work, live key honest
+  // PORT_UNBOUND, no live key minted).
+  const apiKey616 = createApiKeyWiring({
+    ...apiKeyDeps,
+    ...(apiKeyDeps.now ? {} : { now: () => nowMs() }),
+    resolveActor: developerActor616,
+  });
+  // Webhook transport/DNS/sealer ports: host-only,
+  // unbound by default (test event pending, sent
+  // false, never delivered; emission system-only).
+  const webhookDelivery621 = createWebhookDeliveryWiring({
+    ...webhookDeliveryDeps,
+    ...(webhookDeliveryDeps.now ? {} : { now: () => nowMs() }),
+    resolveActor: developerActor616,
+  });
+  // AI provider/model catalog: host-only, unbound by
+  // default (honest PROVIDER_UNBOUND or unknown model,
+  // no canned answer, no usage entry without echo).
+  const aiGateway626 = createAiGatewayWiring({
+    ...aiGatewayDeps,
+    ...(aiGatewayDeps.now ? {} : { now: () => nowMs() }),
+    resolveActor: developerActor616,
+  });
+  // Routing provider-health port: host-only, unbound
+  // by default (health unknown, never fake healthy;
+  // model/rule writes super-admin only and denied).
+  const modelRouting631 = createModelRoutingWiring({
+    ...modelRoutingDeps,
+    resolveActor: modelRoutingActor631,
+  });
+  // Cost provider-usage echo port: host-only, unbound
+  // by default (cap proposal/approval staff-only and
+  // denied, reservation fail-closed, no fake spend).
+  const costCeiling636 = createCostCeilingWiring({
+    ...costCeilingDeps,
+    resolveActor: developerActor616,
+  });
+  // ---- steps 641-665 construction ----
+  // Membership + child-safety age band/class re-read per
+  // request (developerActor616 maps privileged members
+  // to developer and everyone else to member, with
+  // adult/minor/unknown band and child/teen/adult/
+  // unknown class); unknown age stays "unknown" (never
+  // proven adult), so the prompt guard blocks contact
+  // info, adult-only assistants stay closed, the
+  // automation market shows everyone-rated templates
+  // only, and SSO client registration and email/phone/
+  // offline_access scopes stay closed. Staff grant
+  // absent = denied: safety-reviewer, market-manager,
+  // security-operator, hosting-reviewer and super-admin
+  // roles are never minted for tenant users, so policy
+  // writes, appeal decisions, automation sync/withdraw/
+  // report work and audit/stats all refuse tenant users.
+  // Members consume the assistant, automation market
+  // and SSO consent surfaces as member and carry no
+  // prompt-safety or hosting role.
+  // Classifier port: host-only, unbound by default
+  // (guard rules-only, declared on every check).
+  const promptSafety641 = createPromptSafetyWiring({
+    ...promptSafetyDeps,
+    ...(promptSafetyDeps.now ? {} : { now: () => nowMs() }),
+    resolveActor: developerActor616,
+  });
+  // AI provider/executor ports: host-only, unbound by
+  // default (ask honest PROVIDER_UNBOUND, approved
+  // actions pending execution, never executed).
+  const aiAssistant646 = createAiAssistantWiring({
+    ...aiAssistantDeps,
+    ...(aiAssistantDeps.now ? {} : { now: () => nowMs() }),
+    resolveActor: developerActor616,
+  });
+  // Automation entitlement/install/runtime/verifier
+  // ports: host-only, unbound by default (paid
+  // entitlement pending, install/run honest 503,
+  // ratings unavailable; sync manager-only and denied).
+  const automationMarket651 = createAutomationMarketWiring({
+    ...automationMarketDeps,
+    ...(automationMarketDeps.now ? {} : { now: () => nowMs() }),
+    resolveActor: developerActor616,
+  });
+  // SSO signer/profile ports: host-only, unbound by
+  // default (idToken honestly null, opaque tokens,
+  // userinfo sub only; audit/stats staff-only, denied).
+  const ssoProvider656 = createSsoProviderWiring({
+    ...ssoProviderDeps,
+    ...(ssoProviderDeps.now ? {} : { now: () => nowMs() }),
+    resolveActor: developerActor616,
+  });
+  // Hosting domain/SSL ports: host-only, unbound by
+  // default (domain pending_verification, SSL pending,
+  // live false everywhere; audit/stats staff-only).
+  const hostingStructure661 = createHostingStructureWiring({
+    ...hostingStructureDeps,
+    ...(hostingStructureDeps.now ? {} : { now: () => nowMs() }),
+    resolveActor: developerActor616,
+  });
+  // ---- steps 666-690 construction ----
+  // Membership + child-safety age band/class re-read per
+  // request (developerActor616 maps privileged members
+  // to developer and everyone else to member, with
+  // adult/minor/unknown band and child/teen/adult/
+  // unknown class); unknown age stays "unknown" (never
+  // proven adult). Staff grant absent = denied:
+  // analytics-reviewer, system, reviewer, security-
+  // reviewer/operator and super-admin roles are never
+  // minted for tenant users, so event recording,
+  // review/yank, appeal decisions, conflict work and
+  // audit/stats all refuse tenant users. On the
+  // template surfaces the privileged role is
+  // path-derived (theme/plugin developer on the
+  // template family, site_owner on sites/installations,
+  // membership-gated); members carry no role there.
+  const themeTemplateActor671 = async (ctx) => {
+    const actor = await steps341Actor((r) => r)(ctx);
+    const role = !privileged541(actor.role) ? "member"
+      : String(ctx.path ?? "").includes(
+          "/developer/theme-templates/sites")
+        ? "site_owner" : "theme_developer";
+    return { ...actor, role, ageBand: ageBand541(actor),
+      ageClass: routingAgeClass631(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  const pluginTemplateActor676 = async (ctx) => {
+    const actor = await steps341Actor((r) => r)(ctx);
+    const path = String(ctx.path ?? "");
+    const role = !privileged541(actor.role) ? "member"
+      : path.includes("/developer/plugin-templates/installations")
+          || path.endsWith("/developer/plugin-templates/screen")
+        ? "site_owner" : "plugin_developer";
+    return { ...actor, role, ageBand: ageBand541(actor),
+      ageClass: routingAgeClass631(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  // Analytics source ports: host-only, unbound by
+  // default (sources unavailable with null numbers,
+  // sync honest SOURCE_UNBOUND, k>=5 suppression).
+  const developerAnalytics666 = createDeveloperAnalyticsWiring({
+    ...developerAnalyticsDeps,
+    ...(developerAnalyticsDeps.now ? {}
+      : { now: () => nowMs() }),
+    resolveActor: developerActor616,
+  });
+  // Theme entitlement port: host-only, unbound by
+  // default (paid apply honest ENTITLEMENT_UNBOUND,
+  // assignment empty, live false; review/yank need
+  // grants not held here). This module's clock is an
+  // ISO string, unlike the numeric clocks around it.
+  const themeTemplate671 = createThemeTemplateWiring({
+    ...themeTemplateDeps,
+    ...(themeTemplateDeps.now ? {}
+      : { now: () => new Date(nowMs()).toISOString() }),
+    resolveActor: themeTemplateActor671,
+  });
+  // Plugin handlers/host API: host-only, unbound by
+  // default (invoke honest HANDLER_UNBOUND, the
+  // installation stays enabled, the call is ledgered).
+  const pluginTemplates676 = createPluginTemplatesWiring({
+    ...pluginTemplatesDeps,
+    resolveActor: pluginTemplateActor676,
+  });
+  // Scanner port: host-only, unbound by default
+  // (rules_only declared, no AV/CVE claim, critical
+  // findings block the publish gate).
+  const securityScan681 = createSecurityScanWiring({
+    ...securityScanDeps,
+    ...(securityScanDeps.now ? {} : { now: () => nowMs() }),
+    resolveActor: developerActor616,
+  });
+  // License verification port: host-only, unbound by
+  // default (declaration pending_verification, verify
+  // honest VERIFICATION_PORT_UNBOUND, gate closed).
+  const licenseVerification686 =
+    createLicenseVerificationWiring({
+      ...licenseVerificationDeps,
+      ...(licenseVerificationDeps.now ? {}
+        : { now: () => nowMs() }),
+      resolveActor: developerActor616,
+    });
+  // ---- steps 691-715 construction ----
+  // Membership + child-safety age band/class re-read per
+  // request (developerActor616 maps privileged members
+  // to developer and everyone else to member, with
+  // adult/minor/unknown band and child/teen/adult/
+  // unknown class); unknown age stays "unknown" (never
+  // proven adult), so the adult-only support forum
+  // refuses it. On the design/color surfaces the
+  // tenant owner/admin narrow to tenant_admin (tenant
+  // overrides, brand subset) and everyone else reads
+  // as member. Staff grant absent = denied: reviewer,
+  // moderator and super-admin roles are never minted
+  // for tenant users, so release approval, forum
+  // moderation/appeals, design version create/review/
+  // publish/yank, palette/profile review and
+  // audit/stats all refuse tenant users.
+  const tenantAdminActor691 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      r === "owner" || r === "admin" ? "tenant_admin"
+        : "member")(ctx);
+    return { ...actor, ageBand: ageBand541(actor),
+      ageClass: routingAgeClass631(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  // Registry port: host-only, unbound by default
+  // (unknown artifact known:false, null answers,
+  // delivery declarative with live:false).
+  const updateSystem691 = createUpdateSystemWiring({
+    ...updateSystemDeps,
+    ...(updateSystemDeps.now ? {}
+      : { now: () => nowMs() }),
+    resolveActor: developerActor616,
+  });
+  // Moderator grant checker / search index: host-only,
+  // unbound by default (moderator work honest 503 in
+  // the module, index not_connected; unknown age is
+  // refused before either is reached).
+  const supportForum696 = createSupportForumWiring({
+    ...supportForumDeps,
+    resolveActor: developerActor616,
+  });
+  // No materialization port: resolved tokens report
+  // live:false and nothing published answers honest
+  // NO_PUBLISHED_VERSION; contrast gates block submit.
+  const designSystem701 = createDesignSystemWiring({
+    ...designSystemDeps,
+    ...(designSystemDeps.now ? {}
+      : { now: () => nowMs() }),
+    resolveActor: tenantAdminActor691,
+  });
+  // No materialization port: brand assignment is a
+  // record with live:false, pending_unbound; contrast
+  // gates block create/apply. This module's clock is
+  // an ISO string, unlike the numeric clocks around it.
+  const colorControl706 = createColorControlWiring({
+    ...colorControlDeps,
+    ...(colorControlDeps.now ? {}
+      : { now: () => new Date(nowMs()).toISOString() }),
+    resolveActor: tenantAdminActor691,
+  });
+  // Sync port: host-only, unbound by default (draft
+  // sync honest 503, draft kept, deviceVerified false).
+  // This module's clock is an ISO string too.
+  const mobileRules711 = createMobileRulesWiring({
+    ...mobileRulesDeps,
+    ...(mobileRulesDeps.now ? {}
+      : { now: () => new Date(nowMs()).toISOString() }),
+    resolveActor: developerActor616,
+  });
+  // ---- steps 716-740 construction ----
+  // Membership + child-safety age band/class re-read per
+  // request (developerActor616 maps privileged members
+  // to developer and everyone else to member, with
+  // adult/minor/unknown band and child/teen/adult/
+  // unknown class; tenantAdminActor691 narrows
+  // owner/admin to tenant_admin on accessibility);
+  // unknown age stays "unknown" (never proven adult).
+  // Staff grant absent = denied: reviewer, security-
+  // reviewer, qa, qa-reviewer and super-admin roles are
+  // never minted for tenant users, so waive, mockup
+  // review, plan review/sign-off, defect verify/waive,
+  // quarantine, baseline and audit/stats all refuse
+  // tenant users.
+  // Static-only checks: no device/screen-reader/keyboard
+  // verification port exists (deviceVerified false).
+  const accessibilityChecks716 =
+    createAccessibilityChecksWiring({
+      ...accessibilityChecksDeps,
+      resolveActor: tenantAdminActor691,
+    });
+  // Image port: host-only, unbound by default
+  // (screenshot null, attach honest 503, gate closed
+  // unapproved). This module's clock is an ISO string.
+  const mockup721 = createMockupWiring({
+    ...mockupDeps,
+    ...(mockupDeps.now ? {}
+      : { now: () => new Date(nowMs()).toISOString() }),
+    resolveActor: developerActor616,
+  });
+  // Execution port: host-only, unbound by default
+  // (cases not_executed, result honest
+  // EXECUTION_UNBOUND, exit gate unmet). ISO clock.
+  const qaStrategy726 = createQaStrategyWiring({
+    ...qaStrategyDeps,
+    ...(qaStrategyDeps.now ? {}
+      : { now: () => new Date(nowMs()).toISOString() }),
+    resolveActor: developerActor616,
+  });
+  // Runner port: host-only, unbound by default (run
+  // pending, verdict/counts/coverage null, merge gate
+  // closed). This module's clock is numeric.
+  const automatedTesting731 =
+    createAutomatedTestingWiring({
+      ...automatedTestingDeps,
+      ...(automatedTestingDeps.now ? {}
+        : { now: () => nowMs() }),
+      resolveActor: developerActor616,
+    });
+  // Runner port: host-only, unbound by default (run
+  // not_run, real zero counts, release gate closed
+  // fail-closed). Numeric clock.
+  const regression736 = createRegressionWiring({
+    ...regressionDeps,
+    ...(regressionDeps.now ? {}
+      : { now: () => nowMs() }),
+    resolveActor: developerActor616,
+  });
+  // ---- steps 741-765 construction ----
+  // Membership + child-safety age band/class re-read
+  // per request; unknown age stays "unknown" (never
+  // proven adult). Everyone is member on role
+  // verification; privileged members develop on the
+  // defect/release surfaces (developerActor616),
+  // support on incidents and operate alerts; a plain
+  // member carries no role on those four surfaces.
+  // Staff grant absent = denied: super-admin, qa,
+  // architect, reviewer, security-reviewer, incident-
+  // commander, child-safety-officer and ops-manager
+  // roles are never minted for tenant users, so grant
+  // decisions, defect triage/verify/waive, release
+  // approval, commander work, child-safety clearance,
+  // postmortem approval, alert rule writes and
+  // audit/stats all refuse tenant users.
+  const memberActor741 = async (ctx) => {
+    const actor = await steps341Actor(() => "member")(ctx);
+    return { ...actor, ageBand: ageBand541(actor),
+      ageClass: routingAgeClass631(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  const incidentActor756 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      privileged541(r) ? "support" : "member")(ctx);
+    return { ...actor, ageBand: ageBand541(actor),
+      ageClass: routingAgeClass631(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  const alertingActor761 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      privileged541(r) ? "ops_operator" : "member")(ctx);
+    return { ...actor, ageBand: ageBand541(actor),
+      ageClass: routingAgeClass631(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  // Authority port: host-only, unbound by default
+  // (verify always denies authority_unbound, evidence
+  // never verified). Numeric clock.
+  const roleVerification741 = createRoleVerificationWiring({
+    ...roleVerificationDeps,
+    ...(roleVerificationDeps.now ? {}
+      : { now: () => nowMs() }),
+    resolveActor: memberActor741,
+  });
+  // Verification port: host-only, unbound by default
+  // (verify-close honest VERIFICATION_UNBOUND in the
+  // module, publish gate fail-closed). ISO clock.
+  const defectList746 = createDefectListWiring({
+    ...defectListDeps,
+    ...(defectListDeps.now ? {}
+      : { now: () => new Date(nowMs()).toISOString() }),
+    resolveActor: developerActor616,
+  });
+  // Evidence port: host-only, unbound by default
+  // (attested, never evidence-verified; delivery
+  // declarative with live false). Numeric clock.
+  const releaseProcess751 = createReleaseProcessWiring({
+    ...releaseProcessDeps,
+    ...(releaseProcessDeps.now ? {}
+      : { now: () => nowMs() }),
+    resolveActor: developerActor616,
+  });
+  // Notification port: host-only, unbound by default
+  // (not_sent/port_unbound, child-safety floor held).
+  // Numeric clock.
+  const incidentHandling756 = createIncidentHandlingWiring({
+    ...incidentHandlingDeps,
+    ...(incidentHandlingDeps.now ? {}
+      : { now: () => nowMs() }),
+    resolveActor: incidentActor756,
+  });
+  // Signal/notification ports: host-only, unbound by
+  // default (health unknown, null values, not_sent).
+  const alerting761 = createAlertingWiring({
+    ...alertingDeps,
+    resolveActor: alertingActor761,
+  });
+  // ---- steps 766-790 construction ----
+  // Membership + child-safety age band/class re-read
+  // per request; unknown age stays "unknown" (never
+  // proven adult). Privileged members operate cost
+  // control; owner/admin are tenant_admin on
+  // language/currency/legal and institution_admin on
+  // country payments; everyone else is member (buyer
+  // on country payments) with no cost role. Staff
+  // grant absent = denied: ops-manager, super-admin,
+  // translator, reviewer, finance-manager and
+  // payments-manager roles are never minted for
+  // tenant users, so budget proposal/approval,
+  // translation submit/review, locale status, quote
+  // list, country method configuration, legal
+  // version work and audit/stats all refuse tenant
+  // users.
+  const costActor766 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      privileged541(r) ? "ops_operator" : "member")(ctx);
+    return { ...actor, ageBand: ageBand541(actor),
+      ageClass: routingAgeClass631(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  const tenantAdminActor766 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      r === "owner" || r === "admin"
+        ? "tenant_admin" : "member")(ctx);
+    return { ...actor, ageBand: ageBand541(actor),
+      ageClass: routingAgeClass631(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  const countryPaymentsActor781 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      r === "owner" || r === "admin"
+        ? "institution_admin" : "buyer")(ctx);
+    return { ...actor, ageBand: ageBand541(actor),
+      ageClass: routingAgeClass631(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  // Usage/notification/enforcement ports: host-only,
+  // unbound by default (spend unknown with null
+  // amounts, not_sent, not_applied).
+  const costControl766 = createCostControlWiring({
+    ...costControlDeps,
+    resolveActor: costActor766,
+  });
+  // No translator/reviewer/super-admin grant: only
+  // bn/en live, ar/ur/fa/he planned RTL.
+  const languageRtl771 = createLanguageRtlWiring({
+    ...languageRtlDeps,
+    resolveActor: tenantAdminActor766,
+  });
+  // Exchange-rate port: host-only, unbound by default
+  // (known false, rate null, quoteOnly).
+  const currency776 = createCurrencyWiring({
+    ...currencyDeps,
+    resolveActor: tenantAdminActor766,
+  });
+  // Provider/licence/KYC/age ports: host-only,
+  // unbound by default (no method enabled, nothing
+  // paid, age honestly unknown).
+  const countryPayments781 = createCountryPaymentsWiring({
+    ...countryPaymentsDeps,
+    resolveActor: countryPaymentsActor781,
+  });
+  // No reviewer/super-admin grant: no page published,
+  // legalAdvice/lawyerReviewProven false. Numeric
+  // clock.
+  const legalPages786 = createLegalPagesWiring({
+    ...legalPagesDeps,
+    ...(legalPagesDeps.now ? {}
+      : { now: () => nowMs() }),
+    resolveActor: tenantAdminActor766,
+  });
+  // ---- steps 791-815 construction ----
+  // Membership + child-safety age band/class re-read
+  // per request; unknown age stays "unknown" (never
+  // proven adult, so pricing distribution refuses
+  // unknown-age members). Owner/admin are
+  // tenant_admin on support desk, proof gate and
+  // feedback (tenantAdminActor766) and read-only
+  // observer on pilot readiness; everyone else is
+  // member (pilot_member on pilot readiness, own
+  // invitations/consent only; buyer-member on the
+  // pricing test). Staff grant is never bound or
+  // minted from a self-claimed identity = denied:
+  // super-admin, support-lead/agent, verifier, qa,
+  // ops-staff, pricing-ops, finance-observer,
+  // triage-ops and module-owner roles are never
+  // minted for tenant users, so ticket assignment/
+  // status/escalation/internal notes, article
+  // writing, gate check/pass/block/revoke, cohort
+  // creation/invitation/checklist/open/close,
+  // experiment creation/start/decision/results,
+  // feedback triage/queue/link-duplicate and
+  // audit/stats all refuse tenant users.
+  const pilotActor801 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      r === "owner" || r === "admin"
+        ? "observer" : "pilot_member")(ctx);
+    return { ...actor, ageBand: ageBand541(actor),
+      ageClass: routingAgeClass631(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  const pricingActor806 = async (ctx) => {
+    const actor = await steps341Actor(() => "member")(ctx);
+    return { ...actor, ageBand: ageBand541(actor),
+      ageClass: routingAgeClass631(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  // Staff-grant checker / notification / attachment
+  // storage ports: host-only, unbound by default
+  // (staff denied, not_sent, not_stored/503).
+  const supportDesk791 = createSupportDeskWiring({
+    ...supportDeskDeps,
+    resolveActor: tenantAdminActor766,
+  });
+  // Evidence verifier port: host-only, unbound by
+  // default (evidence unverified/port_unbound, gate
+  // fail-closed, four-eyes cannot self-pass).
+  const proofGate796 = createProofGateWiring({
+    ...proofGateDeps,
+    resolveActor: tenantAdminActor766,
+  });
+  // Evidence port: host-only, unbound by default
+  // (checklist passed claims unknown, readiness
+  // not_ready, realPilotProven false, pilot 0).
+  // Numeric clock.
+  const pilotReadiness801 = createPilotReadinessWiring({
+    ...pilotReadinessDeps,
+    ...(pilotReadinessDeps.now ? {}
+      : { now: () => nowMs() }),
+    resolveActor: pilotActor801,
+  });
+  // Staff-grant / payment ports: host-only, unbound
+  // by default (experiment work denied, checkout
+  // pending/port_unbound, never paid).
+  const pricingTest806 = createPricingTestWiring({
+    ...pricingTestDeps,
+    resolveActor: pricingActor806,
+  });
+  // Notification port: host-only, unbound by
+  // default (not_sent/port_unbound, k=5 suppression,
+  // rating null). Numeric clock.
+  const feedbackCollection811 =
+    createFeedbackCollectionWiring({
+      ...feedbackCollectionDeps,
+      ...(feedbackCollectionDeps.now ? {}
+        : { now: () => nowMs() }),
+      resolveActor: tenantAdminActor766,
+    });
+  // ---- steps 816-840 construction ----
+  // Membership + child-safety age band/class re-read
+  // per request (tenantAdminActor766: owner/admin
+  // tenant_admin, everyone else member); unknown age
+  // stays "unknown" (never proven adult, so privacy
+  // optional consent stays blocked for child/
+  // unknown-age accounts). Staff grant is never
+  // bound or minted from a self-claimed identity =
+  // denied: super-admin, qa, verifier, auditor,
+  // privacy-ops, module-owner and ops-observer roles
+  // are never minted for tenant users, so capacity
+  // approval, audit scan/check/finding/close,
+  // purpose/notice writing and request queue/fulfil,
+  // deletion approval/execution and export audit/
+  // stats all refuse tenant users.
+  // Runner port: host-only, unbound by default
+  // (not_executed, capacity unknown).
+  const loadTest816 = createLoadTestWiring({
+    ...loadTestDeps,
+    resolveActor: tenantAdminActor766,
+  });
+  // Scanner port: host-only, unbound by default
+  // (checks unknown, secureClaim false).
+  const securityAudit821 = createSecurityAuditWiring({
+    ...securityAuditDeps,
+    resolveActor: tenantAdminActor766,
+  });
+  // Identity/fulfilment/notification ports:
+  // host-only, unbound by default (identity unknown,
+  // nothing fulfilled/sent, legalAdvice false).
+  // Numeric clock.
+  const privacy826 = createPrivacyWiring({
+    ...privacyDeps,
+    ...(privacyDeps.now ? {} : { now: () => nowMs() }),
+    resolveActor: tenantAdminActor766,
+  });
+  // Deletion executor port: host-only, unbound by
+  // default (pending, not_deleted, no certificate).
+  const dataDeletion831 = createDataDeletionWiring({
+    ...dataDeletionDeps,
+    resolveActor: tenantAdminActor766,
+  });
+  // Collector/storage/delivery ports: host-only,
+  // unbound by default (pending, download 503).
+  const dataExport836 = createDataExportWiring({
+    ...dataExportDeps,
+    resolveActor: tenantAdminActor766,
+  });
+  // ---- steps 841-865 construction ----
+  // Six modules: document-merge (846-850, extra from
+  // a misread instruction) and document-reconciliation
+  // (846-850, the chunk scope) both merge. Membership
+  // + child-safety age band/class re-read per request
+  // (tenantAdminActor766: owner/admin tenant_admin,
+  // everyone else member; taxonomy read role is
+  // viewer); unknown age stays "unknown" (never
+  // proven adult; content-type audience class is
+  // bound in the definition and adult_only/entitled
+  // reading stays behind the entitlement port).
+  // Physical content types are allowed (2026-12-21
+  // correction); a type definition enables no
+  // checkout/fulfilment. Staff grant is never bound
+  // or minted from a self-claimed identity = denied:
+  // ops-observer, super-admin, doc-keeper and qa
+  // roles are never minted for tenant users, so
+  // import/merge audit and stats, reconciliation
+  // verify/reconcile/block/revoke and audit/stats,
+  // field-builder and taxonomy audit/stats all
+  // refuse tenant users; content type refuses staff
+  // roles outright.
+  const taxonomyActor861 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      r === "owner" || r === "admin"
+        ? "tenant_admin" : "viewer")(ctx);
+    return { ...actor, ageBand: ageBand541(actor),
+      ageClass: routingAgeClass631(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  // Source/storage ports: host-only, unbound by
+  // default (pending, nothing written, commit 503).
+  const dataImport841 = createDataImportWiring({
+    ...dataImportDeps,
+    resolveActor: tenantAdminActor766,
+  });
+  // Data/render/storage ports: host-only, unbound by
+  // default (pending, download honest 503). Numeric
+  // clock.
+  const documentMerge846 = createDocumentMergeWiring({
+    ...documentMergeDeps,
+    ...(documentMergeDeps.clock ? {}
+      : { clock: () => nowMs() }),
+    resolveActor: tenantAdminActor766,
+  });
+  // Truth port: host-only, unbound by default
+  // (claims unknown/unverified, nothing reconciles).
+  const documentReconciliation846 =
+    createDocumentReconciliationWiring({
+      ...documentReconciliationDeps,
+      resolveActor: tenantAdminActor766,
+    });
+  // Publish/entitlement ports: host-only, unbound by
+  // default (publish_pending, restricted values
+  // withheld). Physical types allowed; child-safety
+  // rules unchanged.
+  const contentType851 = createContentTypeWiring({
+    ...contentTypeDeps,
+    resolveActor: tenantAdminActor766,
+  });
+  // Owner-registry/file-validation ports: host-only,
+  // unbound by default (fields draft, publish 503,
+  // file values refused).
+  const fieldBuilder856 = createFieldBuilderWiring({
+    ...fieldBuilderDeps,
+    resolveActor: tenantAdminActor766,
+  });
+  // Content/index ports: host-only, unbound by
+  // default (assignments/index unknown, never
+  // confirmed).
+  const taxonomy861 = createTaxonomyWiring({
+    ...taxonomyDeps,
+    resolveActor: taxonomyActor861,
+  });
+  // ---- steps 866-890 construction ----
+  // Membership + child-safety age band/class re-read
+  // per request (tenantAdminActor766: owner/admin
+  // tenant_admin, everyone else member; page builder
+  // read role is viewer); unknown age stays
+  // "unknown" (never proven adult; audience class is
+  // bound in the definition and adult_only/entitled
+  // reading stays behind the entitlement ports).
+  // Staff grant is never bound or minted from a
+  // self-claimed identity = denied: super-admin and
+  // ops-observer roles are never minted for tenant
+  // users, so form-builder audit/stats and template-
+  // library review/suspend/reinstate/review-queue/
+  // audit/stats all refuse tenant users; page/blog/
+  // news refuse staff roles outright.
+  const pageBuilderActor866 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      r === "owner" || r === "admin"
+        ? "tenant_admin" : "viewer")(ctx);
+    return { ...actor, ageBand: ageBand541(actor),
+      ageClass: routingAgeClass631(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  // Publish/storage/entitlement ports: host-only,
+  // unbound by default (publish_pending, withheld).
+  const pageBuilder866 = createPageBuilderWiring({
+    ...pageBuilderDeps,
+    resolveActor: pageBuilderActor866,
+  });
+  // Submission-store/notification/file-validation
+  // ports: host-only, unbound by default (pending,
+  // not_sent, file submissions refused).
+  const formBuilder871 = createFormBuilderWiring({
+    ...formBuilderDeps,
+    resolveActor: tenantAdminActor766,
+  });
+  // Entitlement/storage/asset-verify/apply ports:
+  // host-only, unbound by default
+  // (pending_entitlement/pending_storage,
+  // pending_unbound site apply).
+  const templateLibrary876 =
+    createTemplateLibraryWiring({
+      ...templateLibraryDeps,
+      resolveActor: tenantAdminActor766,
+    });
+  // Publish/moderation/entitlement ports: host-only,
+  // unbound by default (publish_pending,
+  // moderation_pending invisible, withheld).
+  const blog881 = createBlogWiring({
+    ...blogDeps,
+    resolveActor: tenantAdminActor766,
+  });
+  // Publish port: host-only, unbound by default
+  // (publish_pending, readerCount null).
+  const news886 = createNewsWiring({
+    ...newsDeps,
+    resolveActor: tenantAdminActor766,
+  });
+  // ---- steps 891-915 construction ----
+  // Membership + child-safety age band/class re-read
+  // per request (tenantAdminActor766: owner/admin
+  // tenant_admin, everyone else member; landing and
+  // company read role is viewer; CV every member is
+  // cv_owner of their own CV only); unknown age
+  // stays "unknown" (never proven adult; audience
+  // class is bound in the definition, entitled
+  // reading stays behind the entitlement ports, a
+  // CV adult declaration is never age verification).
+  // Staff grant is never bound or minted from a
+  // self-claimed identity = denied: staff,
+  // super-admin, qa, verifier and CV moderator
+  // roles are never minted for tenant users, so
+  // magazine/landing/company/gallery refuse staff
+  // roles outright and CV audit/stats/reinstate
+  // refuse everyone here.
+  const viewerActor891 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      r === "owner" || r === "admin"
+        ? "tenant_admin" : "viewer")(ctx);
+    return { ...actor, ageBand: ageBand541(actor),
+      ageClass: routingAgeClass631(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  const cvOwnerActor911 = async (ctx) => {
+    const actor = await steps341Actor(() => "cv_owner")(ctx);
+    return { ...actor, ageBand: ageBand541(actor),
+      ageClass: routingAgeClass631(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  // Publish/entitlement ports: host-only, unbound
+  // by default (publish_pending, withheld).
+  const magazine891 = createMagazineWiring({
+    ...magazineDeps,
+    resolveActor: tenantAdminActor766,
+  });
+  // Publish/lead/entitlement ports: host-only,
+  // unbound by default (publish_pending, not_sent,
+  // conversionRate null).
+  const landingPage896 = createLandingPageWiring({
+    ...landingPageDeps,
+    resolveActor: viewerActor891,
+  });
+  // Publish/domain/storage/contact ports: host-only,
+  // unbound by default (publish_pending, pending).
+  const companySite901 = createCompanySiteWiring({
+    ...companySiteDeps,
+    resolveActor: viewerActor891,
+  });
+  // Storage/scan/variant ports: host-only, unbound
+  // by default (pending_storage/pending_scan).
+  const gallery906 = createGalleryWiring({
+    ...galleryDeps,
+    resolveActor: tenantAdminActor766,
+  });
+  // Publish/export ports: host-only, unbound by
+  // default (publish_pending, export_pending,
+  // self_declared_unverified).
+  const cvSite911 = createCvSiteWiring({
+    ...cvSiteDeps,
+    resolveActor: cvOwnerActor911,
+  });
+  // ---- steps 916-940 construction ----
+  // Membership + child-safety age band/class re-read
+  // per request; unknown age stays "unknown" (never
+  // proven adult; job applications still need the
+  // adult declaration, child-directed classified/
+  // review content stays behind the modules'
+  // child-safety rules and the review entitlement
+  // port). Staff grant is never bound or minted
+  // from a self-claimed identity = denied:
+  // moderator, super-admin, qa and verifier roles
+  // are never minted for tenant users, so job-board
+  // verification/posting/report review, directory
+  // listing/claim/correction review and directory
+  // audit/stats refuse tenant users here.
+  const employerActor916 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      r === "owner" || r === "admin"
+        ? "employer" : "applicant")(ctx);
+    return { ...actor, ageBand: ageBand541(actor),
+      ageClass: routingAgeClass631(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  const directoryActor921 = async (ctx) => {
+    const actor = await steps341Actor((r) => r)(ctx);
+    const privileged = actor.role === "owner"
+      || actor.role === "admin";
+    const role = privileged
+      && String(ctx.path ?? "").includes(
+        "/platform/directory/categories")
+      ? "category_admin" : "listing_owner";
+    return { ...actor, role, ageBand: ageBand541(actor),
+      ageClass: routingAgeClass631(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  // Verification/publish/application/cv ports:
+  // host-only, unbound by default (pending,
+  // publish_pending, not_sent, cv withheld).
+  const jobBoard916 = createJobBoardWiring({
+    ...jobBoardDeps,
+    resolveActor: employerActor916,
+  });
+  // Verification port: host-only, unbound by
+  // default (unverified, link unknown). Physical
+  // businesses list alongside digital services.
+  const directory921 = createPlatformDirectoryWiring({
+    ...platformDirectoryDeps,
+    resolveActor: directoryActor921,
+  });
+  // Moderation/payment ports: host-only, unbound
+  // by default (pending_moderation,
+  // pending_payment, paid false).
+  const classified926 = createClassifiedWiring({
+    ...classifiedDeps,
+    resolveActor: tenantAdminActor766,
+  });
+  // Purchase/moderation/entitlement ports:
+  // host-only, unbound by default (unverified,
+  // moderation_pending, adult-only withheld).
+  const reviewCompare931 = createReviewCompareWiring({
+    ...reviewCompareDeps,
+    resolveActor: tenantAdminActor766,
+  });
+  // Publish port: host-only, unbound by default
+  // (publish_pending, never public).
+  const wikiDocs936 = createWikiDocsWiring({
+    ...wikiDocsDeps,
+    resolveActor: tenantAdminActor766,
+  });
+  // ---- steps 941-965 construction ----
+  // Membership + child-safety age band/class re-read
+  // per request; unknown age stays "unknown" (never
+  // proven adult; auction/nonprofit adult
+  // declarations and child-directed rules still
+  // apply). Staff grant is never bound or minted
+  // from a self-claimed identity = denied:
+  // super-admin, staff, qa and verifier roles are
+  // never minted for tenant users, so crm-light
+  // audit/stats refuse tenant users here.
+  const helpdeskActor941 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      r === "owner" || r === "admin" ? "queue_admin"
+        : r === "staff" || r === "teacher" ? "agent"
+        : "member")(ctx);
+    return { ...actor, ageBand: ageBand541(actor),
+      ageClass: routingAgeClass631(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  const crmActor946 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      r === "owner" || r === "admin" ? "team_lead"
+        : r === "staff" || r === "teacher"
+          ? "sales_member" : "observer")(ctx);
+    return { ...actor, ageBand: ageBand541(actor),
+      ageClass: routingAgeClass631(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  const saasActor961 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      r === "owner" || r === "admin"
+        ? "tenant_admin" : "viewer")(ctx);
+    return { ...actor, ageBand: ageBand541(actor),
+      ageClass: routingAgeClass631(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  // Notification/file/membership ports: host-only,
+  // unbound by default (not_sent, not_verified,
+  // assigneeMembershipProven false).
+  const helpdesk941 = createHelpdeskWiring({
+    ...helpdeskDeps,
+    resolveActor: helpdeskActor941,
+  });
+  // Notification port: host-only, unbound by
+  // default (messages/reminders not_sent).
+  const crmLight946 = createCrmLightWiring({
+    ...crmLightDeps,
+    resolveActor: crmActor946,
+  });
+  // Moderation/escrow/payment ports: host-only,
+  // unbound by default (pending_moderation,
+  // pending_escrow held false, paid false).
+  // Physical and digital items both auction.
+  const auction951 = createAuctionWiring({
+    ...auctionDeps,
+    resolveActor: tenantAdminActor766,
+  });
+  // Verification/payment ports: host-only, unbound
+  // by default (pending_verification,
+  // pending_payment paid false, fundsDelivered
+  // false).
+  const nonprofitDonation956 =
+    createNonprofitDonationWiring({
+      ...nonprofitDonationDeps,
+      resolveActor: tenantAdminActor766,
+    });
+  // Billing/publish ports: host-only, unbound by
+  // default (price pending label null,
+  // publish_pending, never public).
+  const saasProductPage961 =
+    createSaasProductPageWiring({
+      ...saasProductPageDeps,
+      resolveActor: saasActor961,
+    });
+  // ---- steps 966-990 construction ----
+  // Membership + child-safety age band/class re-read
+  // per request; unknown age stays "unknown" (never
+  // proven adult). Staff grant is never bound or
+  // minted from a self-claimed identity = denied:
+  // super-admin, staff, qa, verifier, ops-observer,
+  // moderator and policy-reviewer roles are never
+  // minted for tenant users, so template/scope admin
+  // surfaces refuse tenant users here.
+  const editorActor966 = async (ctx) => {
+    // Membership manager arrives as staff (teacher
+    // with class proof), member as student, viewer
+    // as guardian (CLASS_ROLE_BY_MEMBERSHIP).
+    const actor = await steps341Actor((r) =>
+      r === "owner" || r === "admin" ? "tenant_admin"
+        : r === "staff" || r === "teacher"
+          ? "editor" : "member")(ctx);
+    return { ...actor, ageBand: ageBand541(actor),
+      ageClass: routingAgeClass631(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  const templateActor971 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      r === "owner" || r === "admin" ? "tenant_admin"
+        : r === "guardian" ? "readonly_member"
+        : "member")(ctx);
+    return { ...actor, ageBand: ageBand541(actor),
+      ageClass: routingAgeClass631(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  // Submission port: host-only, unbound by default
+  // (not_submitted, no indexing claim).
+  const seo966 = createSeoWiring({
+    ...seoDeps,
+    resolveActor: editorActor966,
+  });
+  // Scan port: host-only, unbound by default
+  // (unverified, approval refused 503).
+  const templateVerification971 =
+    createTemplateVerificationWiring({
+      ...templateVerificationDeps,
+      resolveActor: templateActor971,
+    });
+  // Classifier port: host-only, unbound by default
+  // (unknown kinds fail-closed; listed kinds,
+  // physical commerce included, allowed).
+  const scopeGate976 = createScopeGateWiring({
+    ...scopeGateDeps,
+    resolveActor: tenantAdminActor766,
+  });
+  // Legal/payment ports: host-only, unbound by
+  // default (pending, no money-taking route).
+  const crowdfundingGate981 =
+    createCrowdfundingGateWiring({
+      ...crowdfundingGateDeps,
+      resolveActor: editorActor966,
+    });
+  // Ownership/delivery/revocation ports: host-only,
+  // unbound by default (OWNERSHIP_UNKNOWN
+  // fail-closed, delivery/revocation unknown).
+  const sitePermission986 =
+    createSitePermissionWiring({
+      ...sitePermissionDeps,
+      resolveActor: tenantAdminActor766,
+    });
+  // ---- steps 991-1000 construction ----
+  // Membership + child-safety age band/class re-read
+  // per request; unknown age stays "unknown" (never
+  // proven adult, consent refused inside the
+  // module). Staff grant is never bound or minted
+  // from a self-claimed identity = denied.
+  // Ownership/collection ports: host-only, unbound
+  // by default (OWNERSHIP_UNKNOWN fail-closed;
+  // numbers null/unavailable, no fake visitor).
+  const siteAnalytics991 = createSiteAnalyticsWiring({
+    ...siteAnalyticsDeps,
+    resolveActor: tenantAdminActor766,
+  });
+  const siteExportActor996 = async (ctx) => {
+    const actor = await steps341Actor((r) =>
+      r === "owner" || r === "admin" ? "tenant_admin"
+        : "readonly_member")(ctx);
+    return { ...actor, ageBand: ageBand541(actor),
+      ageClass: routingAgeClass631(actor),
+      guardianConsent: actor.guardianConsent === true };
+  };
+  // Site/collector/storage ports: host-only, unbound
+  // by default (SITE_DIRECTORY_UNBOUND 503; with a
+  // site bound the export stays pending, no fake
+  // download link). Physical-store sites export;
+  // dating/gambling excluded inside the module.
+  const siteExport996 = createSiteExportWiring({
+    ...siteExportDeps,
+    resolveActor: siteExportActor996,
+  });
   const app = await createApp({
     hostGuard: (ctx) => hostGuardRef ? hostGuardRef(ctx) : undefined,
     modulesDir,
@@ -5684,6 +8287,271 @@ export async function createWiredApp({
     { name: "billing", routes: membership531.routes });
   app.registry.registerModule(
     { name: "booking", routes: onlineBooking536.routes });
+  // ---- steps 541-565: podcast, online event, theme
+  // structure, plugin sandbox, SDK ----
+  app.registry.registerModule(
+    { name: "creator", routes: podcast541.routes });
+  app.registry.registerModule(
+    { name: "booking", routes: onlineEvent546.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: themeStructure551.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: pluginSandbox556.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: sdk561.routes });
+  // ---- steps 566-590: CLI, submission, review queue,
+  // directory, versioning ----
+  app.registry.registerModule(
+    { name: "developer", routes: cli566.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: submission571.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: reviewQueue576.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: directory581.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: versioning586.routes });
+  // ---- steps 591-615: rollback, revenue share,
+  // mini-app structure, mini-app permissions,
+  // mini-app market ----
+  app.registry.registerModule(
+    { name: "developer", routes: rollback591.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: revenueShare596.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: miniAppStructure601.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: miniAppPermission606.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: miniAppMarket611.routes });
+  // ---- steps 616-640: api key, webhook delivery, AI
+  // gateway, model routing, cost ceiling ----
+  app.registry.registerModule(
+    { name: "developer", routes: apiKey616.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: webhookDelivery621.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: aiGateway626.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: modelRouting631.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: costCeiling636.routes });
+  // ---- steps 641-665: prompt safety, AI assistant,
+  // automation market, SSO provider, hosting structure
+  // (real catalog names developer/identity) ----
+  app.registry.registerModule(
+    { name: "developer", routes: promptSafety641.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: aiAssistant646.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: automationMarket651.routes });
+  app.registry.registerModule(
+    { name: "identity", routes: ssoProvider656.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: hostingStructure661.routes });
+  // ---- steps 666-690: developer analytics, theme
+  // templates, plugin templates, security scan, license
+  // verification (real catalog name developer) ----
+  app.registry.registerModule(
+    { name: "developer",
+      routes: developerAnalytics666.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: themeTemplate671.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: pluginTemplates676.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: securityScan681.routes });
+  app.registry.registerModule(
+    { name: "developer",
+      routes: licenseVerification686.routes });
+  // ---- steps 691-715: update system, support forum,
+  // design system, color control, mobile rules (real
+  // catalog name developer) ----
+  app.registry.registerModule(
+    { name: "developer", routes: updateSystem691.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: supportForum696.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: designSystem701.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: colorControl706.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: mobileRules711.routes });
+  // ---- steps 716-740: accessibility checks, mockup,
+  // QA strategy, automated testing, regression (real
+  // catalog name developer) ----
+  app.registry.registerModule(
+    { name: "developer",
+      routes: accessibilityChecks716.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: mockup721.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: qaStrategy726.routes });
+  app.registry.registerModule(
+    { name: "developer",
+      routes: automatedTesting731.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: regression736.routes });
+  // ---- steps 741-765: role verification, defect
+  // list, release process (developer), incident
+  // handling, alerting (platform) ----
+  app.registry.registerModule(
+    { name: "developer",
+      routes: roleVerification741.routes });
+  app.registry.registerModule(
+    { name: "developer", routes: defectList746.routes });
+  app.registry.registerModule(
+    { name: "developer",
+      routes: releaseProcess751.routes });
+  app.registry.registerModule(
+    { name: "platform",
+      routes: incidentHandling756.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: alerting761.routes });
+  // ---- steps 766-790: cost control, language RTL,
+  // currency, country payments, legal pages (real
+  // catalog name platform) ----
+  app.registry.registerModule(
+    { name: "platform", routes: costControl766.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: languageRtl771.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: currency776.routes });
+  app.registry.registerModule(
+    { name: "platform",
+      routes: countryPayments781.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: legalPages786.routes });
+  // ---- steps 791-815: support desk, proof gate,
+  // pilot readiness, pricing test, feedback
+  // collection (real catalog name platform) ----
+  app.registry.registerModule(
+    { name: "platform", routes: supportDesk791.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: proofGate796.routes });
+  app.registry.registerModule(
+    { name: "platform",
+      routes: pilotReadiness801.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: pricingTest806.routes });
+  app.registry.registerModule(
+    { name: "platform",
+      routes: feedbackCollection811.routes });
+  // ---- steps 816-840: load test, security audit,
+  // privacy, data deletion, data export (real
+  // catalog name platform) ----
+  app.registry.registerModule(
+    { name: "platform", routes: loadTest816.routes });
+  app.registry.registerModule(
+    { name: "platform",
+      routes: securityAudit821.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: privacy826.routes });
+  app.registry.registerModule(
+    { name: "platform",
+      routes: dataDeletion831.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: dataExport836.routes });
+  // ---- steps 841-865: data import, document merge
+  // (extra), document reconciliation (chunk scope),
+  // content type, field builder, taxonomy (real
+  // catalog name platform) ----
+  app.registry.registerModule(
+    { name: "platform", routes: dataImport841.routes });
+  app.registry.registerModule(
+    { name: "platform",
+      routes: documentMerge846.routes });
+  app.registry.registerModule(
+    { name: "platform",
+      routes: documentReconciliation846.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: contentType851.routes });
+  app.registry.registerModule(
+    { name: "platform",
+      routes: fieldBuilder856.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: taxonomy861.routes });
+  // ---- steps 866-890: page builder, form builder,
+  // template library, blog, news (real catalog name
+  // platform) ----
+  app.registry.registerModule(
+    { name: "platform", routes: pageBuilder866.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: formBuilder871.routes });
+  app.registry.registerModule(
+    { name: "platform",
+      routes: templateLibrary876.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: blog881.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: news886.routes });
+  // ---- steps 891-915: magazine, landing page,
+  // company site, gallery, CV site (real catalog
+  // name platform) ----
+  app.registry.registerModule(
+    { name: "platform", routes: magazine891.routes });
+  app.registry.registerModule(
+    { name: "platform",
+      routes: landingPage896.routes });
+  app.registry.registerModule(
+    { name: "platform",
+      routes: companySite901.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: gallery906.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: cvSite911.routes });
+  // ---- steps 916-940: job board, directory,
+  // classified, review compare, wiki docs (real
+  // catalog name platform) ----
+  app.registry.registerModule(
+    { name: "platform", routes: jobBoard916.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: directory921.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: classified926.routes });
+  app.registry.registerModule(
+    { name: "platform",
+      routes: reviewCompare931.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: wikiDocs936.routes });
+  // ---- steps 941-965: helpdesk, crm-light,
+  // auction, nonprofit donation, saas product page
+  // (real catalog name platform) ----
+  app.registry.registerModule(
+    { name: "platform", routes: helpdesk941.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: crmLight946.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: auction951.routes });
+  app.registry.registerModule(
+    { name: "platform",
+      routes: nonprofitDonation956.routes });
+  app.registry.registerModule(
+    { name: "platform",
+      routes: saasProductPage961.routes });
+  // ---- steps 966-990: seo, template verification,
+  // scope gate, crowdfunding gate, site permission
+  // (real catalog name platform) ----
+  app.registry.registerModule(
+    { name: "platform", routes: seo966.routes });
+  app.registry.registerModule(
+    { name: "platform",
+      routes: templateVerification971.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: scopeGate976.routes });
+  app.registry.registerModule(
+    { name: "platform",
+      routes: crowdfundingGate981.routes });
+  app.registry.registerModule(
+    { name: "platform",
+      routes: sitePermission986.routes });
+  // ---- steps 991-1000: site analytics, site
+  // export (real catalog name platform) ----
+  app.registry.registerModule(
+    { name: "platform",
+      routes: siteAnalytics991.routes });
+  app.registry.registerModule(
+    { name: "platform", routes: siteExport996.routes });
   const aiEarning = registerAiEarningModules(app, {
     identity, rbac, now, aiDeps, earningDeps,
   });
@@ -5941,6 +8809,197 @@ export async function createWiredApp({
       membershipWiring: membership531,
       onlineBooking536: onlineBooking536.service,
       onlineBookingWiring: onlineBooking536,
+      podcast541: podcast541.service,
+      podcastWiring: podcast541,
+      onlineEvent546: onlineEvent546.service,
+      onlineEventWiring: onlineEvent546,
+      themeStructure551: themeStructure551.service,
+      themeStructureWiring: themeStructure551,
+      pluginSandbox556: pluginSandbox556.service,
+      pluginSandboxWiring: pluginSandbox556,
+      sdk561: sdk561.service,
+      sdkWiring: sdk561,
+      cli566: cli566.service,
+      cliWiring: cli566,
+      submission571: submission571.service,
+      submissionWiring: submission571,
+      reviewQueue576: reviewQueue576.service,
+      reviewQueueWiring: reviewQueue576,
+      directory581: directory581.service,
+      directoryWiring: directory581,
+      versioning586: versioning586.service,
+      versioningWiring: versioning586,
+      rollback591: rollback591.service,
+      developerRollbackWiring: rollback591,
+      revenueShare596: revenueShare596.service,
+      revenueShareWiring: revenueShare596,
+      miniAppStructure601: miniAppStructure601.service,
+      miniAppStructureWiring: miniAppStructure601,
+      miniAppPermission606: miniAppPermission606.service,
+      miniAppPermissionWiring: miniAppPermission606,
+      miniAppMarket611: miniAppMarket611.service,
+      miniAppMarketWiring: miniAppMarket611,
+      apiKey616: apiKey616.service,
+      apiKeyWiring: apiKey616,
+      webhookDelivery621: webhookDelivery621.service,
+      webhookDeliveryWiring: webhookDelivery621,
+      aiGateway626: aiGateway626.service,
+      aiGatewayWiring: aiGateway626,
+      modelRouting631: modelRouting631.service,
+      modelRoutingWiring: modelRouting631,
+      costCeiling636: costCeiling636.service,
+      costCeilingWiring: costCeiling636,
+      promptSafety641: promptSafety641.service,
+      promptSafetyWiring: promptSafety641,
+      aiAssistant646: aiAssistant646.service,
+      aiAssistantWiring: aiAssistant646,
+      automationMarket651: automationMarket651.service,
+      automationMarketWiring: automationMarket651,
+      ssoProvider656: ssoProvider656.service,
+      ssoProviderWiring: ssoProvider656,
+      hostingStructure661: hostingStructure661.service,
+      hostingStructureWiring: hostingStructure661,
+      developerAnalytics666: developerAnalytics666.service,
+      developerAnalyticsWiring: developerAnalytics666,
+      themeTemplate671: themeTemplate671.service,
+      themeTemplateWiring: themeTemplate671,
+      pluginTemplates676: pluginTemplates676.service,
+      pluginTemplatesWiring: pluginTemplates676,
+      securityScan681: securityScan681.service,
+      securityScanWiring: securityScan681,
+      licenseVerification686: licenseVerification686.service,
+      licenseVerificationWiring: licenseVerification686,
+      updateSystem691: updateSystem691.service,
+      updateSystemWiring: updateSystem691,
+      supportForum696: supportForum696.service,
+      supportForumWiring: supportForum696,
+      designSystem701: designSystem701.service,
+      designSystemWiring: designSystem701,
+      colorControl706: colorControl706.service,
+      colorControlWiring: colorControl706,
+      mobileRules711: mobileRules711.service,
+      mobileRulesWiring: mobileRules711,
+      accessibilityChecks716:
+        accessibilityChecks716.service,
+      accessibilityChecksWiring: accessibilityChecks716,
+      mockup721: mockup721.service,
+      mockupWiring: mockup721,
+      qaStrategy726: qaStrategy726.service,
+      qaStrategyWiring: qaStrategy726,
+      automatedTesting731: automatedTesting731.service,
+      automatedTestingWiring: automatedTesting731,
+      regression736: regression736.service,
+      regressionWiring: regression736,
+      roleVerification741: roleVerification741.service,
+      roleVerificationWiring: roleVerification741,
+      defectList746: defectList746.service,
+      defectListWiring: defectList746,
+      releaseProcess751: releaseProcess751.service,
+      releaseProcessWiring: releaseProcess751,
+      incidentHandling756: incidentHandling756.service,
+      incidentHandlingWiring: incidentHandling756,
+      alerting761: alerting761.service,
+      alertingWiring: alerting761,
+      costControl766: costControl766.service,
+      costControlWiring: costControl766,
+      languageRtl771: languageRtl771.service,
+      languageRtlWiring: languageRtl771,
+      currency776: currency776.service,
+      currencyWiring: currency776,
+      countryPayments781: countryPayments781.service,
+      countryPaymentsWiring: countryPayments781,
+      legalPages786: legalPages786.service,
+      legalPagesWiring: legalPages786,
+      supportDesk791: supportDesk791.service,
+      supportDeskWiring: supportDesk791,
+      proofGate796: proofGate796.service,
+      proofGateWiring: proofGate796,
+      pilotReadiness801: pilotReadiness801.service,
+      pilotReadinessWiring: pilotReadiness801,
+      pricingTest806: pricingTest806.service,
+      pricingTestWiring: pricingTest806,
+      feedbackCollection811:
+        feedbackCollection811.service,
+      feedbackCollectionWiring: feedbackCollection811,
+      loadTest816: loadTest816.service,
+      loadTestWiring: loadTest816,
+      securityAudit821: securityAudit821.service,
+      securityAuditWiring: securityAudit821,
+      privacy826: privacy826.service,
+      privacyWiring: privacy826,
+      dataDeletion831: dataDeletion831.service,
+      dataDeletionWiring: dataDeletion831,
+      dataExport836: dataExport836.service,
+      dataExportWiring: dataExport836,
+      dataImport841: dataImport841.service,
+      dataImportWiring: dataImport841,
+      documentMerge846: documentMerge846.service,
+      documentMergeWiring: documentMerge846,
+      documentReconciliation846:
+        documentReconciliation846.service,
+      documentReconciliationWiring:
+        documentReconciliation846,
+      contentType851: contentType851.service,
+      contentTypeWiring: contentType851,
+      fieldBuilder856: fieldBuilder856.service,
+      fieldBuilderWiring: fieldBuilder856,
+      taxonomy861: taxonomy861.service,
+      taxonomyWiring: taxonomy861,
+      pageBuilder866: pageBuilder866.service,
+      pageBuilderWiring: pageBuilder866,
+      formBuilder871: formBuilder871.service,
+      formBuilderWiring: formBuilder871,
+      templateLibrary876: templateLibrary876.service,
+      templateLibraryWiring: templateLibrary876,
+      blog881: blog881.service,
+      blogWiring: blog881,
+      news886: news886.service,
+      newsWiring: news886,
+      magazine891: magazine891.service,
+      magazineWiring: magazine891,
+      landingPage896: landingPage896.service,
+      landingPageWiring: landingPage896,
+      companySite901: companySite901.service,
+      companySiteWiring: companySite901,
+      gallery906: gallery906.service,
+      galleryWiring: gallery906,
+      cvSite911: cvSite911.service,
+      cvSiteWiring: cvSite911,
+      jobBoard916: jobBoard916.service,
+      jobBoardWiring: jobBoard916,
+      platformDirectory921: directory921.service,
+      platformDirectoryWiring: directory921,
+      classified926: classified926.service,
+      classifiedWiring: classified926,
+      reviewCompare931: reviewCompare931.service,
+      reviewCompareWiring: reviewCompare931,
+      wikiDocs936: wikiDocs936.service,
+      wikiDocsWiring: wikiDocs936,
+      helpdesk941: helpdesk941.service,
+      helpdeskWiring: helpdesk941,
+      crmLight946: crmLight946.service,
+      crmLightWiring: crmLight946,
+      auction951: auction951.service,
+      auctionWiring: auction951,
+      nonprofitDonation956: nonprofitDonation956.service,
+      nonprofitDonationWiring: nonprofitDonation956,
+      saasProductPage961: saasProductPage961.service,
+      saasProductPageWiring: saasProductPage961,
+      seo966: seo966.service,
+      seoWiring: seo966,
+      templateVerification971:
+        templateVerification971.service,
+      templateVerificationWiring: templateVerification971,
+      scopeGate976: scopeGate976.service,
+      scopeGateWiring: scopeGate976,
+      crowdfundingGate981: crowdfundingGate981.service,
+      crowdfundingGateWiring: crowdfundingGate981,
+      sitePermission986: sitePermission986.service,
+      sitePermissionWiring: sitePermission986,
+      siteAnalytics991: siteAnalytics991.service,
+      siteAnalyticsWiring: siteAnalytics991,
+      siteExport996: siteExport996.service,
+      siteExportWiring: siteExport996,
       ...education, ...marketplace, ...aiEarning, ...infra, ...growth,
     },
     persistence: persistent ? "injected" : pg ? "postgres-partial" : "in-memory",

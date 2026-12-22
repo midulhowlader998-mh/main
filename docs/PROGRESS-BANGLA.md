@@ -4,7 +4,9 @@
 ১০০০ ধাপ, ২০০ বিষয় × ৫ পর্যায়। প্রতিটি ধাপে Architect → Developer →
 QA Engineer → Security চক্র; সমস্যা পেলে Architect-এর কাছে ফেরত,
 সংশোধন, পুনঃপরীক্ষা — সব পাস না হলে পরের ধাপ নয়। গ্রাহক ০, আয় ০,
-পাইলট ০। সামাজিক ফিড এখন নয়; ডিজিটাল-সীমা অটল।
+পাইলট ০। সামাজিক ফিড এখন নয়। শারীরিক পণ্য: Midul নিজে
+বিক্রি করবেন না, কিন্তু platform বিক্রেতারা পারবে —
+e-commerce শারীরিক+ডিজিটাল (২০২৬-১২-২১ সংশোধন)।
 
 ## ধাপের অবস্থা
 
@@ -57,7 +59,9 @@ QA Engineer → Security চক্র; সমস্যা পেলে Architect
 | ৪৪১–৪৬৫ | এসক্রো অবস্থা/বিরোধ/সুনাম সংযোগ/পোর্টফোলিও/ব্যক্তিগত প্রজেক্ট | কোড-স্তর পাস; port আটকানো সৎ | ১৩৯/১৩৯, wiring ৯৬ route, merge QA নিচে |
 | ৪৬৬–৪৯০ | অ্যাফিলিয়েট/কুপন/বান্ডল/কমিউনিটি গ্রুপ/ফোরাম | কোড-স্তর পাস; port আটকানো সৎ | ১৩১/১৩১, wiring ৮৭ route, merge QA নিচে |
 | ৪৯১–৫১৫ | চ্যাট/মডারেশন/রিপোর্ট ব্যবস্থা/অনুসন্ধান মান/প্রতারণা প্রতিরোধ | কোড-স্তর পাস; port আটকানো সৎ | ১৪৩/১৪৩, wiring ৭৭ route, merge QA নিচে |
-| ৫১৬–১০০০ | বাকি ৯৭ বিষয় | সমান্তরাল চক্র চলমান | ধাপের দরজা দিয়ে যাচাই না হলে সম্পন্ন ধরা হয় না |
+| ৫১৬–৯১৫ | সমান্তরাল চক্রসমূহ | কোড-স্তর পাস; আটকানো অংশ চক্রভিত্তিক প্রমাণে | নিচের চক্রভিত্তিক গোনা প্রমাণ |
+| ৯১৬–৯৯০ | সমান্তরাল চক্রসমূহ | কোড-স্তর পাস; আটকানো অংশ চক্রভিত্তিক প্রমাণে | নিচের চক্রভিত্তিক গোনা প্রমাণ |
+| ৯৯১–১০০০ | সাইট বিশ্লেষণ/সাইট রপ্তানি | কোড-স্তর পাস; আটকানো অংশ নিচে | ৬০/৬০, wiring ৩২ route, merge QA নিচে |
 
 ## ধাপ ১–৫-এর গোনা প্রমাণ
 
@@ -1058,12 +1062,1477 @@ QA Engineer → Security চক্র; সমস্যা পেলে Architect
   কোনোটিই পাস বলে চালানো হয়নি। গ্রাহক ০, আয় ০,
   পাইলট ০।
 
+## ধাপ ৫৪১–৫৬৫-এর গোনা প্রমাণ
+
+- পাঁচ বিষয় সমান্তরাল চক্র, সংঘর্ষ নেই: পডকাস্ট
+  `creator/podcast` ২৩/২৩, অনলাইন ইভেন্ট
+  `booking/online-event` ২১/২১, থিম কাঠামো
+  `developer/theme-structure` ৩০/৩০, প্লাগইন স্যান্ডবক্স
+  `developer/plugin-sandbox` ২৩/২৩, SDK
+  `developer/sdk` ২৭/২৭ — মোট ১২৪/১২৪, Coordinator
+  নিজে চালিয়ে যাচাই। স্থিতিশীলতা যাচাইয়ের পর merge।
+- Coordinator ৯৭টি route জীবন্ত পথে বসিয়েছেন
+  (পডকাস্ট ২২, অনলাইন ইভেন্ট ২৫, থিম কাঠামো ১৯,
+  প্লাগইন স্যান্ডবক্স ১৫, SDK ১৬), প্রতিটি ঠিক একবার,
+  নতুন RBAC code ছাড়া; মডিউল নাম
+  creator/booking/developer (ভুয়া নাম নেই), catalog
+  ৪৯-ই থাকে। Router ২১০৬ → ২২০৩। জীবন্ত পৃষ্ঠের সঙ্গে
+  হুবহু ও parameter-pattern সংঘর্ষ দুটোই গণনা করে
+  শূন্য — spec পথই `/api/v1`-এর নিচে, কোনো জীবন্ত পৃষ্ঠ
+  ছোঁয়া হয়নি।
+- ভূমিকা tenant membership থেকে ও বয়সের শ্রেণি
+  child-safety store থেকে প্রতি অনুরোধে; অজানা বয়স
+  প্রাপ্তবয়স্ক প্রমাণ নয় (বয়স-প্রমাণ না থাকলে পডকাস্ট
+  অনুষ্ঠান ও অনলাইন ইভেন্ট তৈরি বন্ধ)। কর্মী grant না
+  থাকলে বাতিল — কোনো tenant ব্যবহারকারী পডকাস্ট
+  platform admin/content manager, ইভেন্ট platform
+  admin, থিম/প্লাগইন পর্যালোচক/security operator/super
+  admin বা SDK docs maintainer/পর্যালোচক/super admin
+  নন; জমা দেওয়া থিম/প্লাগইন নিজে প্রকাশ হয় না, সাধারণ
+  সদস্যের ডেভেলপার-মডিউলে ভূমিকা নেই। মুখের কথায়
+  টাকা/প্রাপ্তবয়স্ক/ops দাবি হয় না।
+- বাঁধা বনাম আটকানো সৎ: পাঁচ মডিউলের কোনোটিতেই audit
+  sink port নেই (অভ্যন্তরীণ append-only audit,
+  `auditChain:false` ঘোষিত); পডকাস্টের file/stream/
+  entitlement বাঁধা নয় (সৎ ৫০৩, পর্ব খসড়াতেই),
+  ইভেন্টের payment/refund বাঁধা নয় (নিশ্চিতকরণ সৎ ৫০৩
+  `PAYMENT_PORT_UNBOUND`, ফেরত অপেক্ষমাণ), থিমের
+  entitlement বাঁধা নয় (মূল্যসহ প্রয়োগ সৎ
+  `ENTITLEMENT_UNBOUND`), প্লাগইনের handler/host API
+  বাঁধা নয় (আহ্বান সৎ ৫০৩ `HANDLER_UNBOUND`), SDK-র
+  site/content/capability বাঁধা নয় (সৎ ৫০৩
+  `PORT_UNBOUND`; চাবির পরিচয় মডিউল নিজে যাচাই করে)।
+- pg-proof পুনঃগণনা: scope ১৩১ → ১৩৬ (১৩৫ মডিউল
+  scope + platform; নতুন creator-podcast,
+  booking-online-event, developer-theme-structure,
+  developer-plugin-sandbox, developer-sdk), migration
+  ২১৩ → ২১৮, প্রতিটির down আছে (আসল PostgreSQL প্রয়োগ
+  প্রমাণিত নয়)।
+- গোনা ফল: merge regression আসল HTTP-তে ২/২, syntax
+  ১৫৬৪/১৫৬৪, OpenAPI ২২০৩ operation (৬৬৯ আসল
+  schema, ১৫৩৪ envelope-only), ১৯৫২ path, ৪৯ মডিউল,
+  drift নেই; পুরো রিপো ৫১৪১/৫১৪১ পাস, ব্যর্থ ০,
+  typecheck ত্রুটি ০। বিস্তারিত
+  `docs/qa/steps-0541-0565-merge-qa.md`।
+- আটকানো: আসল PostgreSQL migration/RLS ও জীবন্ত
+  pg-proof, পডকাস্টের ফাইল/শোনা/সদস্য-অধিকার,
+  প্রাপ্তবয়স্ক বয়স-প্রমাণের উৎস, ইভেন্টের পরিশোধ/ফেরত,
+  থিমের অধিকার-যাচাই, প্লাগইন handler/host API, SDK
+  সাইট/বিষয়বস্তু/ক্ষমতা port,
+  reviewer/security/docs/platform/super-admin grant,
+  ওয়েব/মোবাইল পর্দা, স্থায়ী সংগ্রহ। কোনোটিই পাস বলে
+  চালানো হয়নি। গ্রাহক ০, আয় ০, পাইলট ০।
+
+## ধাপ ৫৬৬–৫৯০-এর গোনা প্রমাণ
+
+- পাঁচ বিষয় সমান্তরাল চক্র, নিজেদের ফাইলে সংঘর্ষ নেই:
+  CLI `developer/cli` ৩০/৩০, জমা দেওয়া
+  `developer/submission` ২৫/২৫, পর্যালোচনা সারি
+  `developer/review-queue` ২৮/২৮, ডিরেক্টরি
+  `developer/directory` ২৩/২৩, সংস্করণ
+  `developer/versioning` ৩২/৩২ — মোট ১৩৮/১৩৮,
+  Coordinator নিজে চালিয়ে যাচাই। স্থিতিশীলতা
+  যাচাইয়ের পর merge।
+- Coordinator ৯০টি route জীবন্ত পথে বসিয়েছেন (CLI ২২,
+  জমা দেওয়া ১৫, পর্যালোচনা সারি ১৯, ডিরেক্টরি ১৭,
+  সংস্করণ ১৭), প্রতিটি ঠিক একবার, নতুন RBAC code
+  ছাড়া; মডিউল নাম developer (ভুয়া নাম নেই), catalog
+  ৪৯-ই থাকে। Router ২২০৩ → ২২৯৩। জীবন্ত পৃষ্ঠের সঙ্গে
+  হুবহু ও parameter-pattern সংঘর্ষ দুটোই গণনা করে
+  শূন্য; ভিতরের সংঘর্ষ একটি — জমা ও পর্যালোচনা সারি
+  দুটোই submissions withdraw পথ দাবি করে বলে
+  পর্যালোচনা সারির feedback পরিবার (৪টি)
+  `developer/review-queue/submissions` উপসর্গে, জমার
+  মূল পৃষ্ঠ অক্ষত।
+- ভূমিকা tenant membership থেকে ও বয়সের শ্রেণি
+  child-safety store থেকে প্রতি অনুরোধে; অজানা বয়স
+  প্রাপ্তবয়স্ক প্রমাণ নয়। কর্মী grant না থাকলে বাতিল —
+  কোনো tenant ব্যবহারকারী CLI/জমা/পর্যালোচনা সারি/
+  সংস্করণের পর্যালোচক, security operator, ডিরেক্টরি
+  পরিচালক বা super admin নন; পর্যালোচনা সারির reviewer
+  grant port অযুক্তই থাকে, ডিরেক্টরি sync পরিচালক-মাত্র
+  ও বাতিল, জমার copy-hold ছাড় কর্মী-মাত্র ও বাতিল,
+  সংস্করণ অনুমোদন নিজের নয় ও কর্মী-মাত্র বলে নিজে
+  অনুমোদন হয় না। সুবিধাপ্রাপ্ত সদস্য ডেভেলপার,
+  ডিরেক্টরিতে সাধারণ সদস্য সাইট-মালিক (ভোক্তা ভূমিকা),
+  বাকি ডেভেলপার-মডিউলে সাধারণ সদস্যের ভূমিকা নেই।
+  মুখের কথায় টাকা/প্রাপ্তবয়স্ক/ops দাবি হয় না।
+- বাঁধা বনাম আটকানো সৎ: পাঁচ মডিউলের কোনোটিতেই audit
+  sink port নেই (অভ্যন্তরীণ append-only audit,
+  `auditChain:false` ঘোষিত); CLI-র submission/preview
+  বাঁধা নয় (সৎ ৫০৩ `PORT_UNBOUND`), জমার package বাঁধা
+  নয় (সৎ ৫০৩ `PACKAGE_PORT_UNBOUND`, কিছু আপলোড হয়
+  না), পর্যালোচনা সারির grant/notification বাঁধা নয়
+  (বিজ্ঞপ্তি `not_sent`), ডিরেক্টরির entitlement/install
+  বাঁধা নয় (অধিকার অপেক্ষমাণ `pending`, রেটিং
+  unavailable), সংস্করণের signing/registry বাঁধা নয়
+  (সইহীন `unsigned`, হালনাগাদ সৎ ৫০৩ `PORT_UNBOUND`)।
+- pg-proof পুনঃগণনা: scope ১৩৬ → ১৪১ (১৪০ মডিউল
+  scope + platform; নতুন developer-cli,
+  developer-submission, developer-review-queue,
+  developer-directory, developer-versioning), migration
+  ২১৮ → ২২৩, প্রতিটির down আছে (আসল PostgreSQL প্রয়োগ
+  প্রমাণিত নয়)।
+- গোনা ফল: merge regression আসল HTTP-তে ২/২, syntax
+  ১৬০৫/১৬০৫, OpenAPI ২২৯৩ operation (৬৬৯ আসল
+  schema, ১৬২৪ envelope-only), ২০৩৫ path, ৪৯ মডিউল,
+  drift নেই; পুরো রিপো ৫২৮১/৫২৮১ পাস, ব্যর্থ ০,
+  typecheck ত্রুটি ০। বিস্তারিত
+  `docs/qa/steps-0566-0590-merge-qa.md`।
+- আটকানো: আসল PostgreSQL migration/RLS ও জীবন্ত
+  pg-proof, CLI-র জমা/পূর্বরূপ port, জমার ফাইল-সংগ্রহ
+  port, পর্যালোচকের grant যাচাই ও বিজ্ঞপ্তি port,
+  ডিরেক্টরির অধিকার/বসানো-যাচাই port, সংস্করণের সই ও
+  নিবন্ধন port,
+  reviewer/security/directory-manager/super-admin grant,
+  ওয়েব/মোবাইল পর্দা, স্থায়ী সংগ্রহ। কোনোটিই পাস বলে
+  চালানো হয়নি। গ্রাহক ০, আয় ০, পাইলট ০।
+
+## ধাপ ৫৯১–৬১৫-এর গোনা প্রমাণ
+
+- পাঁচ বিষয় সমান্তরাল চক্র, নিজেদের ফাইলে সংঘর্ষ নেই:
+  রোলব্যাক `developer/rollback` ৩৪/৩৪, রাজস্ব ভাগ
+  `developer/revenue-share` ২৯/২৯, মিনি-অ্যাপ কাঠামো
+  `developer/mini-app-structure` ২৬/২৬, মিনি-অ্যাপ
+  অনুমতি `developer/mini-app-permissions` ২৬/২৬,
+  মিনি-অ্যাপ বাজার `developer/mini-app-market` ২৮/২৮
+  — মোট ১৪৩/১৪৩, Coordinator নিজে চালিয়ে যাচাই।
+  স্থিতিশীলতা যাচাইয়ের পর merge।
+- Coordinator ৮১টি route জীবন্ত পথে বসিয়েছেন
+  (রোলব্যাক ১৩, রাজস্ব ভাগ ১৭, কাঠামো ১৫, অনুমতি ১৬,
+  বাজার ২০), প্রতিটি ঠিক একবার, নতুন RBAC code ছাড়া;
+  মডিউল নাম developer (ভুয়া নাম নেই), catalog ৪৯-ই
+  থাকে। Router ২২৯৩ → ২৩৭৪। জীবন্ত পৃষ্ঠের সঙ্গে
+  হুবহু ও parameter-pattern সংঘর্ষ দুটোই গণনা করে
+  শূন্য; ভিতরের সংঘর্ষ দুটি — কাঠামো ও অনুমতি দুটোই
+  ডেভেলপার মিনি-অ্যাপ তৈরির পথ দাবি করে এবং কাঠামোর
+  slug pattern অনুমতির বসানোর তালিকা ধরে ফেলত বলে
+  অনুমতির ডেভেলপার পরিবার (৩টি)
+  `developer/mini-app-permissions/mini-apps` ও বসানোর
+  পরিবার (৫টি) `mini-apps/permissions/installations`
+  উপসর্গে, কাঠামোর মূল পৃষ্ঠ অক্ষত। একমাত্র DELETE
+  সম্মতি-অনুমতি প্রত্যাহার, অবস্থা-বদল মাত্র।
+- ভূমিকা tenant membership থেকে ও বয়সের শ্রেণি
+  child-safety store থেকে প্রতি অনুরোধে; বাজার
+  child/teen/adult/unknown পায়, বয়স-শ্রেণির সীমা
+  প্রয়োগ হয়, অজানা বয়স প্রাপ্তবয়স্ক প্রমাণ নয়।
+  কর্মী grant না থাকলে বাতিল — কোনো tenant
+  ব্যবহারকারী রোলব্যাক/মিনি-অ্যাপ পর্যালোচক, রাজস্বের
+  finance manager, security operator, বাজারের
+  পরিচালক বা super admin নন; রাজস্বের হার/বিক্রি/
+  ফেরত/পেআউট চালনা, মিনি-অ্যাপ পর্যালোচনা ও বাজারের
+  sync বাতিল, নিজে অনুমোদন/প্রকাশ/তালিকাভুক্তি হয়
+  না। সুবিধাপ্রাপ্ত সদস্য রোলব্যাকের প্রকাশ-পৃষ্ঠে
+  ডেভেলপার ও স্থাপন-পৃষ্ঠে সাইট-মালিক (নিরাপত্তা পথ
+  পৌঁছানো যায়), রাজস্ব ও বাজারে ডেভেলপার, কাঠামো/
+  অনুমতিতে মিনি-অ্যাপ ডেভেলপার; সব সদস্য প্রকাশ্য/
+  সম্মতি/বাজার পৃষ্ঠে ভোক্তা ভূমিকায়, সাধারণ সদস্যের
+  রোলব্যাক/রাজস্বে ভূমিকা নেই। মুখের কথায় টাকা/
+  প্রাপ্তবয়স্ক/ops দাবি হয় না।
+- বাঁধা বনাম আটকানো সৎ: পাঁচ মডিউলের কোনোটিতেই audit
+  sink port নেই (অভ্যন্তরীণ append-only audit,
+  `auditChain:false` ঘোষিত); রোলব্যাকের deployment
+  বাঁধা নয় (নিরাপত্তা পথ পৌঁছানো যায়, সৎ ৫০৩
+  `PORT_UNBOUND`, চলমান সংস্করণ অক্ষত), রাজস্বের
+  sale/refund/payout বাঁধা নয় (ভুয়া আয়/paid নয়,
+  বিবরণী গণনা-করা খালি), মিনি-অ্যাপ runtime বাঁধা
+  নয় (সৎ `RUNTIME_UNBOUND`; পর্যালোচনা ছাড়া প্রকাশই
+  হয় না), অনুমতির handler/host API বাঁধা নয় (সৎ
+  `HANDLER_UNBOUND`; পর্যালোচনা ছাড়া বসানোই হয় না),
+  বাজারের entitlement/install/যাচাই বাঁধা নয়
+  (অধিকার অপেক্ষমাণ `pending`, বসানো সৎ
+  `INSTALL_UNBOUND`, রেটিং unavailable)।
+- pg-proof পুনঃগণনা: scope ১৪১ → ১৪৬ (১৪৫ মডিউল
+  scope + platform; নতুন developer-rollback,
+  developer-revenue-share, developer-mini-app-structure,
+  developer-mini-app-permissions,
+  developer-mini-app-market), migration ২২৩ → ২২৮,
+  প্রতিটির down আছে (আসল PostgreSQL প্রয়োগ প্রমাণিত
+  নয়)।
+- গোনা ফল: merge regression আসল HTTP-তে ২/২, syntax
+  ১৬৪৩/১৬৪৩, OpenAPI ২৩৭৪ operation (৬৬৯ আসল
+  schema, ১৭০৫ envelope-only), ২১১২ path, ৪৯ মডিউল,
+  drift নেই; পুরো রিপো ৫৪২৬/৫৪২৬ পাস, ব্যর্থ ০,
+  typecheck ত্রুটি ০। বিস্তারিত
+  `docs/qa/steps-0591-0615-merge-qa.md`।
+- আটকানো: আসল PostgreSQL migration/RLS ও জীবন্ত
+  pg-proof, রোলব্যাকের স্থাপন port, রাজস্বের
+  যাচাইকৃত বিক্রি/ফেরত ও payout port, মিনি-অ্যাপ
+  runtime port ও স্যান্ডবক্স বিচ্ছিন্নতা, অনুমতির
+  host handler/API, বাজারের অধিকার/বসানো/যাচাই port
+  ও sync চালানো (জীবন্ত তালিকায় বয়স-ছাঁকনি দেখানো
+  যায়নি),
+  reviewer/finance/security/market-manager/super-admin
+  grant, ওয়েব/মোবাইল পর্দা, স্থায়ী সংগ্রহ। কোনোটিই
+  পাস বলে চালানো হয়নি। গ্রাহক ০, আয় ০, পাইলট ০।
+
+## ধাপ ৬১৬–৬৪০-এর গোনা প্রমাণ
+
+- পাঁচ বিষয় সমান্তরাল চক্র, নিজেদের ফাইলে সংঘর্ষ নেই:
+  API চাবি `developer/api-key` ৩৫/৩৫, ডেভেলপার ওয়েবহুক
+  `developer/webhook-delivery` ২৯/২৯, AI গেটওয়ে
+  `developer/ai-gateway` ২৩/২৩, মডেল রাউটিং
+  `developer/model-routing` ৩৭/৩৭, খরচের ছাদ
+  `developer/cost-ceiling` ৩৪/৩৪ — মোট ১৫৮/১৫৮,
+  Coordinator নিজে চালিয়ে যাচাই। স্থিতিশীলতা যাচাইয়ের
+  পর merge।
+- Coordinator ৬৯টি route জীবন্ত পথে বসিয়েছেন (API চাবি
+  ১২, ওয়েবহুক ১২, AI গেটওয়ে ১০, মডেল রাউটিং ২২,
+  খরচের ছাদ ১৩), প্রতিটি ঠিক একবার, নতুন RBAC code
+  ছাড়া; মডিউল নাম developer (ভুয়া নাম নেই), catalog
+  ৪৯-ই থাকে। Router ২৩৭৪ → ২৪৪৩। জীবন্ত পৃষ্ঠের সঙ্গে
+  হুবহু সংঘর্ষ গণনা করে তিনটি — পুরোনো developer
+  api-keys পৃষ্ঠ আগেই সংগ্রহ ও মোছার পথ দখল করে আছে
+  বলে নতুন API-চাবির ভাড়াটে পরিবার (১০টি)
+  `developer/api-key/api-keys` উপসর্গে, পুরোনো পৃষ্ঠ
+  অক্ষত; বাকি parameter-pattern সংঘর্ষ শূন্য। একমাত্র
+  DELETE API চাবি বাতিল, অবস্থা-বদল মাত্র।
+- ভূমিকা tenant membership থেকে ও বয়সের শ্রেণি
+  child-safety store থেকে প্রতি অনুরোধে; AI বিষয়
+  adult/minor/unknown ও রাউটিং child/teen/adult/unknown
+  পায়, বয়স-সীমা প্রয়োগ হয়, অজানা বয়স প্রাপ্তবয়স্ক
+  প্রমাণ নয়। কর্মী grant না থাকলে বাতিল — কোনো tenant
+  ব্যবহারকারী security operator, safety reviewer, cost
+  manager, system actor বা super admin নন; audit/stats,
+  ওয়েবহুক ঘটনা ছাড়া, রাউটিংয়ের মডেল/নিয়ম লেখা ও
+  খরচের ছাদ প্রস্তাব/অনুমোদন বাতিল, নিজে লাইভ চাবি/
+  মডেল/নিয়ম/ছাদ অনুমোদন হয় না। সুবিধাপ্রাপ্ত সদস্য API
+  চাবি/ওয়েবহুক/AI/খরচে ডেভেলপার, রাউটিংয়ে মালিক/
+  পরিচালক tenant_admin (শুধু সংকীর্ণ বদল) ও কর্মী/
+  শিক্ষক ডেভেলপার; সব সদস্য রাউটিংয়ে member ভূমিকায়
+  পড়া/অনুকরণ/রাউট পায়, সাধারণ সদস্যের API চাবি/
+  ওয়েবহুক/AI/খরচে ভূমিকা নেই। মুখের কথায় টাকা/
+  প্রাপ্তবয়স্ক/ops দাবি হয় না।
+- বাঁধা বনাম আটকানো সৎ: পাঁচ মডিউলের কোনোটিতেই audit
+  sink port নেই (অভ্যন্তরীণ append-only audit,
+  `auditChain:false` ঘোষিত); লাইভ চাবির অনুমোদন বাঁধা
+  নয় (টেস্ট চাবি চলে, লাইভ সৎ ৫০৩ `PORT_UNBOUND`),
+  ওয়েবহুকের transport/DNS/sealer বাঁধা নয় (পরীক্ষামূলক
+  ঘটনা অপেক্ষমাণ, কখনো delivered নয়), AI সরবরাহকারী/
+  মডেল-তালিকা বাঁধা নয় (সৎ ৫০৩ `PROVIDER_UNBOUND`,
+  বানানো উত্তর নয়), রাউটিংয়ের provider-health বাঁধা
+  নয় (অবস্থা unknown, ভুয়া healthy নয়, মডেল/নিয়ম
+  ছাড়া সৎ `NO_ROUTE`), খরচের provider-echo বাঁধা নয়
+  (ছাদ ছাড়া সংরক্ষণ fail-closed, ভুয়া খরচ নয়)।
+- pg-proof পুনঃগণনা: scope ১৪৬ → ১৫১ (১৫০ মডিউল
+  scope + platform; নতুন developer-api-key,
+  developer-webhook-delivery, developer-ai-gateway,
+  developer-model-routing, developer-cost-ceiling),
+  migration ২২৮ → ২৩৩, প্রতিটির down আছে (আসল
+  PostgreSQL প্রয়োগ প্রমাণিত নয়)।
+- গোনা ফল: merge regression আসল HTTP-তে ২/২, syntax
+  ১৬৮১/১৬৮১, OpenAPI ২৪৪৩ operation (৬৬৯ আসল
+  schema, ১৭৭৪ envelope-only), ২১৭২ path, ৪৯ মডিউল,
+  drift নেই; পুরো রিপো ৫৫৮৬/৫৫৮৬ পাস, ব্যর্থ ০,
+  typecheck ত্রুটি ০। বিস্তারিত
+  `docs/qa/steps-0616-0640-merge-qa.md`।
+- আটকানো: আসল PostgreSQL migration/RLS ও জীবন্ত
+  pg-proof, লাইভ চাবির অনুমোদন port, ওয়েবহুকের
+  transport/DNS/sealer port, AI সরবরাহকারী ও
+  মডেল-তালিকা, রাউটিংয়ের provider-health port ও
+  super-admin মডেল/নিয়ম বসানো, খরচের provider-echo
+  port ও cost-manager ছাদ বসানো,
+  security/safety/cost/system/super-admin grant, ওয়েব/
+  মোবাইল পর্দা, স্থায়ী সংগ্রহ। কোনোটিই পাস বলে চালানো
+  হয়নি। গ্রাহক ০, আয় ০, পাইলট ০।
+
+## ধাপ ৬৪১–৬৬৫-এর গোনা প্রমাণ
+
+- পাঁচ বিষয় সমান্তরাল চক্র, নিজেদের ফাইলে সংঘর্ষ নেই:
+  প্রম্পট নিরাপত্তা `developer/prompt-safety` ২৭/২৭, AI
+  সহকারী `developer/ai-assistant` ২৭/২৭, অটোমেশন বাজার
+  `developer/automation-market` ২৭/২৭, অন্য সাইটে লগইন
+  `identity/sso-provider` ৩৮/৩৮, হোস্টিং কাঠামো
+  `developer/hosting-structure` ৩৮/৩৮ — মোট ১৫৭/১৫৭,
+  Coordinator নিজে চালিয়ে যাচাই। স্থিতিশীলতা যাচাইয়ের
+  পর merge।
+- Coordinator ৯৩টি route জীবন্ত পথে বসিয়েছেন (প্রম্পট
+  নিরাপত্তা ১১, AI সহকারী ১৮, অটোমেশন বাজার ২৫, অন্য
+  সাইটে লগইন ১৯, হোস্টিং কাঠামো ২০), প্রতিটি ঠিক
+  একবার, নতুন RBAC code ছাড়া; মডিউল নাম
+  developer/identity (ভুয়া নাম নেই), catalog ৪৯-ই থাকে।
+  Router ২৪৪৩ → ২৫৩৬। জীবন্ত পৃষ্ঠের সঙ্গে হুবহু ও
+  parameter-pattern সংঘর্ষ দুটোই গণনা করে শূন্য, ভিতরের
+  সংঘর্ষও শূন্য — কোনো উপসর্গ লাগেনি; SSO-র oauth ও
+  well-known spec পথ `/api/v1`-এর নিচে। DELETE route
+  নেই, সব সরানো অবস্থা-বদল মাত্র।
+- ভূমিকা tenant membership থেকে ও বয়সের শ্রেণি
+  child-safety store থেকে প্রতি অনুরোধে; প্রম্পট/AI
+  সহকারী/SSO adult/minor/unknown ও বাজার
+  child/teen/adult/unknown পায়, অজানা বয়স প্রাপ্তবয়স্ক
+  প্রমাণ নয় (যোগাযোগ-তথ্য block, প্রাপ্তবয়স্ক-মাত্র
+  সহকারী ও SSO ক্লায়েন্ট নিবন্ধন ও email/offline_access
+  স্কোপ বন্ধ, বাজারে শুধু everyone ছাঁচ)। কর্মী grant
+  না থাকলে বাতিল — কোনো tenant ব্যবহারকারী safety
+  reviewer, market manager, security operator, hosting
+  reviewer বা super admin নন; নীতি লেখা, আপিলের
+  সিদ্ধান্ত, বাজারের sync/withdraw/রিপোর্ট কাজ ও
+  audit/stats বাতিল, নিজে নীতি/তালিকা/আপিল অনুমোদন হয়
+  না। সুবিধাপ্রাপ্ত সদস্য পাঁচ পৃষ্ঠেই ডেভেলপার, সাধারণ
+  সদস্য সহকারী/বাজার/SSO সম্মতিতে member, প্রম্পট
+  নিরাপত্তা ও হোস্টিংয়ে তার ভূমিকা নেই। মুখের কথায়
+  টাকা/প্রাপ্তবয়স্ক/ops দাবি হয় না।
+- বাঁধা বনাম আটকানো সৎ: পাঁচ মডিউলের কোনোটিতেই audit
+  sink port নেই (অভ্যন্তরীণ append-only audit,
+  `auditChain:false` ঘোষিত); শ্রেণিবিন্যাসকারী বাঁধা নয়
+  (রক্ষী `rules_only` ঘোষিত), AI সরবরাহকারী বাঁধা নয়
+  (সৎ ৫০৩ `PROVIDER_UNBOUND`, বানানো উত্তর নয়) ও
+  executor বাঁধা নয় (অনুমোদিত কাজ
+  `approved_pending_execution`), অটোমেশনের
+  entitlement/install/runtime/verifier বাঁধা নয় (paid
+  অধিকার অপেক্ষমাণ `pending`, ইনস্টল সৎ
+  `INSTALL_UNBOUND`, run সৎ `RUNTIME_UNBOUND`, রেটিং
+  unavailable), SSO-র signing/profile বাঁধা নয়
+  (`idToken: null`, অস্বচ্ছ টোকেন, userinfo-তে শুধু
+  `sub`), হোস্টিংয়ের ডোমেইন/SSL বাঁধা নয় (ডোমেইন
+  `pending_verification`, যাচাই সৎ
+  `DOMAIN_PORT_UNBOUND`, SSL অপেক্ষমাণ, সবখানে
+  `live:false`)।
+- pg-proof পুনঃগণনা: scope ১৫১ → ১৫৬ (১৫৫ মডিউল
+  scope + platform; নতুন developer-prompt-safety,
+  developer-ai-assistant, developer-automation-market,
+  identity-sso-provider, developer-hosting-structure),
+  migration ২৩৩ → ২৩৮, প্রতিটির down আছে (আসল
+  PostgreSQL প্রয়োগ প্রমাণিত নয়)।
+- গোনা ফল: merge regression আসল HTTP-তে ২/২, syntax
+  ১৭১৮/১৭১৮, OpenAPI ২৫৩৬ operation (৬৬৯ আসল
+  schema, ১৮৬৭ envelope-only), ২২৫৭ path, ৪৯ মডিউল,
+  drift নেই; পুরো রিপো ৫৭৪৫/৫৭৪৫ পাস, ব্যর্থ ০,
+  typecheck ত্রুটি ০। বিস্তারিত
+  `docs/qa/steps-0641-0665-merge-qa.md`।
+- আটকানো: আসল PostgreSQL migration/RLS ও জীবন্ত
+  pg-proof, শ্রেণিবিন্যাসকারী port, AI সরবরাহকারী ও
+  executor, অটোমেশনের অধিকার/ইনস্টল/run/যাচাই port,
+  SSO-র signing key ও profile সেবা (মূল well-known পথ
+  বসানো হয়নি), হোস্টিংয়ের ডোমেইন/SSL port ও আসল
+  চালুকরণ,
+  safety/market/security/reviewer/super-admin grant,
+  ওয়েব/মোবাইল পর্দা, স্থায়ী সংগ্রহ। কোনোটিই পাস বলে
+  চালানো হয়নি। গ্রাহক ০, আয় ০, পাইলট ০।
+
+## ধাপ ৬৬৬–৬৯০-এর গোনা প্রমাণ
+
+- পাঁচ বিষয় সমান্তরাল চক্র, নিজেদের ফাইলে সংঘর্ষ নেই:
+  ডেভেলপার বিশ্লেষণ `developer/developer-analytics`
+  ৩৯/৩৯, থিম ছাঁচ `developer/theme-templates` ৩২/৩২,
+  প্লাগইন ছাঁচ `developer/plugin-templates` ৩৬/৩৬,
+  নিরাপত্তা স্ক্যান `developer/security-scan` ৩১/৩১,
+  লাইসেন্স যাচাই `developer/license-verification`
+  ৩৩/৩৩ — মোট ১৭১/১৭১, Coordinator নিজে চালিয়ে
+  যাচাই। স্থিতিশীলতা যাচাইয়ের পর merge।
+- Coordinator ৭৬টি route জীবন্ত পথে বসিয়েছেন (বিশ্লেষণ
+  ৯, থিম ছাঁচ ১৯, প্লাগইন ছাঁচ ২১, নিরাপত্তা স্ক্যান
+  ১৩, লাইসেন্স যাচাই ১৪), প্রতিটি ঠিক একবার, নতুন
+  RBAC code ছাড়া; মডিউল নাম developer (ভুয়া নাম নেই),
+  catalog ৪৯-ই থাকে। Router ২৫৩৬ → ২৬১২। জীবন্ত
+  পৃষ্ঠের সঙ্গে হুবহু ও parameter-pattern সংঘর্ষ দুটোই
+  গণনা করে শূন্য, ভিতরের সংঘর্ষও শূন্য — কোনো উপসর্গ
+  লাগেনি। DELETE route নেই, সব সরানো অবস্থা-বদল মাত্র।
+- ভূমিকা tenant membership থেকে ও বয়সের শ্রেণি
+  child-safety store থেকে প্রতি অনুরোধে
+  (adult/minor/unknown ও child/teen/adult/unknown),
+  অজানা বয়স প্রাপ্তবয়স্ক প্রমাণ নয়। কর্মী grant না
+  থাকলে বাতিল — কোনো tenant ব্যবহারকারী analytics
+  reviewer, system actor, reviewer, security reviewer/
+  operator বা super admin নন; ভুক্তি লেখা, পর্যালোচনা/
+  প্রত্যাহার, আপিলের সিদ্ধান্ত, বিরোধের কাজ ও audit/
+  stats বাতিল, নিজে ছাঁচ/আপিল/লাইসেন্স অনুমোদন হয়
+  না। সুবিধাপ্রাপ্ত সদস্য বিশ্লেষণ/স্ক্যান/লাইসেন্সে
+  ডেভেলপার, থিম/প্লাগইন ছাঁচে পথ-ভিত্তিক theme/plugin
+  developer ও sites/installations-এ site_owner; সাধারণ
+  সদস্যের পাঁচ পৃষ্ঠেই ভূমিকা নেই। মুখের কথায় টাকা/
+  প্রাপ্তবয়স্ক/ops দাবি হয় না।
+- বাঁধা বনাম আটকানো সৎ: পাঁচ মডিউলের কোনোটিতেই audit
+  sink port নেই (অভ্যন্তরীণ append-only audit,
+  `auditChain:false` ঘোষিত); বিশ্লেষণের তিন উৎস বাঁধা
+  নয় (সব `unavailable`, সংখ্যা null, শূন্য সাজানো নয়,
+  সমন্বয় সৎ ৫০৩ `SOURCE_UNBOUND`, ছোট দল k=৫-এর নিচে
+  দমন ও পরিপূরক দমন), থিমের entitlement/বসানোর port
+  বাঁধা নয় (মূল্যসহ ছাঁচ অপেক্ষমাণ, প্রয়োগ সৎ ৫০৩
+  `ENTITLEMENT_UNBOUND`, বরাদ্দ খালি, সবখানে
+  `live:false`), প্লাগইনের handler/host-API বাঁধা নয়
+  (আহ্বান সৎ ৫০৩ `HANDLER_UNBOUND`, ইনস্টলেশন চালুই,
+  ব্যর্থ আহ্বান খাতায়), স্ক্যানের scanner বাঁধা নয়
+  (`rules_only` ঘোষিত, AV/ML ও CVE যাচাইয়ের দাবি নেই,
+  critical-এ প্রকাশের দরজা বন্ধ, গোপন মান ফেরে না),
+  লাইসেন্সের যাচাই port বাঁধা নয় (ঘোষণা
+  `pending_verification`, যাচাই সৎ ৫০৩
+  `VERIFICATION_PORT_UNBOUND`, প্রকাশ-দরজা বন্ধ)।
+- pg-proof পুনঃগণনা: scope ১৫৬ → ১৬১ (১৬০ মডিউল
+  scope + platform; নতুন developer-developer-analytics,
+  developer-theme-templates, developer-plugin-templates,
+  developer-security-scan, developer-license-verification),
+  migration ২৩৮ → ২৪৩, প্রতিটির down আছে (আসল
+  PostgreSQL প্রয়োগ প্রমাণিত নয়)।
+- গোনা ফল: merge regression আসল HTTP-তে ২/২, syntax
+  ১৭৫৮/১৭৫৮, OpenAPI ২৬১২ operation (৬৬৯ আসল
+  schema, ১৯৪৩ envelope-only), ২৩২৮ path, ৪৯ মডিউল,
+  drift নেই; পুরো রিপো ৫৯১৮/৫৯১৮ পাস, ব্যর্থ ০,
+  typecheck ত্রুটি ০। বিস্তারিত
+  `docs/qa/steps-0666-0690-merge-qa.md`।
+- আটকানো: আসল PostgreSQL migration/RLS ও জীবন্ত
+  pg-proof, বিশ্লেষণের তিন উৎস port, থিমের অধিকার ও
+  সাইটে বসানোর port, প্লাগইনের আসল handler/host-API,
+  আসল scanner/AV/CVE যাচাই, লাইসেন্সের যাচাই port ও
+  প্রমাণ-সংগ্রহ, প্রকাশ-দরজা আসল প্রকাশ-প্রবাহে বাঁধা,
+  analytics/system/reviewer/security/super-admin grant,
+  ওয়েব/মোবাইল পর্দা, স্থায়ী সংগ্রহ। কোনোটিই পাস বলে
+  চালানো হয়নি। গ্রাহক ০, আয় ০, পাইলট ০।
+
+## ধাপ ৬৯১–৭১৫-এর গোনা প্রমাণ
+
+- পাঁচ বিষয় সমান্তরাল চক্র, নিজেদের ফাইলে সংঘর্ষ নেই:
+  আপডেট ব্যবস্থা `developer/update-system` ৩২/৩২,
+  সাপোর্ট ফোরাম `developer/support-forum` ৩০/৩০,
+  ডিজাইন ব্যবস্থা `developer/design-system` ২৭/২৭,
+  রং নিয়ন্ত্রণ `developer/color-control` ২৮/২৮,
+  মোবাইল নিয়ম `developer/mobile-rules` ৩১/৩১ — মোট
+  ১৪৮/১৪৮, Coordinator নিজে চালিয়ে যাচাই।
+  স্থিতিশীলতা যাচাইয়ের পর merge।
+- Coordinator ১০৪টি route জীবন্ত পথে বসিয়েছেন (আপডেট
+  ১৫, সাপোর্ট ২৯, ডিজাইন ১৮, রং ২১, মোবাইল ২১),
+  প্রতিটি ঠিক একবার, নতুন RBAC code ছাড়া; মডিউল নাম
+  developer (ভুয়া নাম নেই), catalog ৪৯-ই থাকে। Router
+  ২৬১২ → ২৭১৬। জীবন্ত পৃষ্ঠের সঙ্গে হুবহু ও
+  parameter-pattern সংঘর্ষ দুটোই গণনা করে শূন্য,
+  ভিতরের সংঘর্ষও শূন্য — কোনো উপসর্গ লাগেনি।
+  সাপোর্টের দুটি DELETE নরম-সরানো মাত্র, hard delete
+  নয়।
+- ভূমিকা tenant membership থেকে ও বয়সের শ্রেণি
+  child-safety store থেকে প্রতি অনুরোধে
+  (adult/minor/unknown ও child/teen/adult/unknown),
+  অজানা বয়স প্রাপ্তবয়স্ক প্রমাণ নয় — প্রাপ্তবয়স্ক-
+  শুধু সাপোর্ট ফোরাম অজানা বয়স বাতিল করে
+  (`AGE_RESTRICTED`, দেহে বয়সের দাবিতেও নয়)। কর্মী
+  grant না থাকলে বাতিল — কোনো tenant ব্যবহারকারী
+  reviewer, moderator বা super_admin নন; রিলিজ
+  অনুমোদন, ফোরাম মডারেশন, ডিজাইন সংস্করণের কাজ,
+  প্যালেট/প্রোফাইল পর্যালোচনা ও audit/stats বাতিল,
+  নিজে অনুমোদন/প্রকাশ হয় না। সুবিধাপ্রাপ্ত সদস্য
+  আপডেট/সাপোর্ট/মোবাইলে ডেভেলপার; ডিজাইন/রঙে
+  মালিক/পরিচালক tenant_admin, বাকিরা member; সাধারণ
+  সদস্যের আপডেট/সাপোর্ট/মোবাইলে ভূমিকা নেই। মুখের
+  কথায় টাকা/প্রাপ্তবয়স্ক/ops দাবি হয় না।
+- বাঁধা বনাম আটকানো সৎ: পাঁচ মডিউলের কোনোটিতেই audit
+  sink port নেই (অভ্যন্তরীণ append-only audit,
+  `auditChain:false` ঘোষিত); আপডেটের নিবন্ধন port
+  বাঁধা নয় (অজানা পণ্যে `known:false` ও null উত্তর,
+  "আপডেট নেই" দাবি নয়, রিলিজে `live:false` ও
+  প্রয়োগের সংখ্যা অজানা), সাপোর্টের মডারেটর grant ও
+  অনুসন্ধান-সূচি বাঁধা নয় (মডারেটর কাজে মডিউলের সৎ
+  ৫০৩ `MODERATOR_GRANT_UNBOUND`, সূচি `not_connected`),
+  ডিজাইনের বসানোর port নেই (প্রকাশিত না থাকলে সৎ
+  `NO_PUBLISHED_VERSION`, টোকেনে `live:false`,
+  বৈপরীত্য গেট), রঙের বসানোর port বাঁধা নয়
+  (ব্র্যান্ড বরাদ্দ `live:false`, `pending_unbound`,
+  বৈপরীত্য গেট), মোবাইলের মেলানোর port বাঁধা নয়
+  (সৎ ৫০৩ `SYNC_UNBOUND`, খসড়া অক্ষত, সব যাচাইয়ে
+  `deviceVerified:false`)।
+- pg-proof পুনঃগণনা: scope ১৬১ → ১৬৬ (১৬৫ মডিউল
+  scope + platform; নতুন developer-update-system,
+  developer-support-forum, developer-design-system,
+  developer-color-control, developer-mobile-rules),
+  migration ২৪৩ → ২৪৮, প্রতিটির down আছে (আসল
+  PostgreSQL প্রয়োগ প্রমাণিত নয়)।
+- গোনা ফল: merge regression আসল HTTP-তে ২/২, syntax
+  ১৭৯৮/১৭৯৮, OpenAPI ২৭১৬ operation (৬৬৯ আসল
+  schema, ২০৪৭ envelope-only), ২৪২০ path, ৪৯ মডিউল,
+  drift নেই; পুরো রিপো ৬০৬৮/৬০৬৮ পাস, ব্যর্থ ০,
+  typecheck ত্রুটি ০। বিস্তারিত
+  `docs/qa/steps-0691-0715-merge-qa.md`।
+- আটকানো: আসল PostgreSQL migration/RLS ও জীবন্ত
+  pg-proof, আপডেটের নিবন্ধন port ও আসল প্যাকেজ
+  পৌঁছানো/বসানো, সাপোর্টের মডারেটর grant ও
+  অনুসন্ধান-সূচি port এবং প্রমাণিত প্রাপ্তবয়স্কের
+  জীবন্ত তালিকা, ডিজাইন/রঙের আসল পর্দায় বসানোর
+  port, মোবাইলের মেলানোর port ও আসল যন্ত্রে যাচাই,
+  reviewer/moderator/super-admin grant, ওয়েব/মোবাইল
+  পর্দা, স্থায়ী সংগ্রহ। কোনোটিই পাস বলে চালানো
+  হয়নি। গ্রাহক ০, আয় ০, পাইলট ০।
+
+## ধাপ ৭১৬–৭৪০-এর গোনা প্রমাণ
+
+- পাঁচ বিষয় সমান্তরাল চক্র, নিজেদের ফাইলে সংঘর্ষ নেই:
+  অ্যাক্সেসিবিলিটি যাচাই `developer/accessibility-checks`
+  ২৭/২৭, খসড়া ছবি `developer/mockup` ৩২/৩২,
+  QA কৌশল `developer/qa-strategy` ৩২/৩২,
+  স্বয়ংক্রিয় পরীক্ষা `developer/automated-testing`
+  ৩৭/৩৭, রিগ্রেশন `developer/regression` ৩৪/৩৪ — মোট
+  ১৬২/১৬২, Coordinator নিজে চালিয়ে যাচাই।
+  স্থিতিশীলতা যাচাইয়ের পর merge।
+- Coordinator ৯৩টি route জীবন্ত পথে বসিয়েছেন
+  (অ্যাক্সেসিবিলিটি ১৬, খসড়া ছবি ১৯, QA কৌশল ২৪,
+  স্বয়ংক্রিয় পরীক্ষা ১৯, রিগ্রেশন ১৫), প্রতিটি ঠিক
+  একবার, নতুন RBAC code ছাড়া; মডিউল নাম developer
+  (ভুয়া নাম নেই), catalog ৪৯-ই থাকে। Router
+  ২৭১৬ → ২৮০৯। জীবন্ত পৃষ্ঠের সঙ্গে হুবহু ও
+  parameter-pattern সংঘর্ষ দুটোই গণনা করে শূন্য,
+  ভিতরের সংঘর্ষও শূন্য — কোনো উপসর্গ লাগেনি। খসড়া
+  মন্তব্যের DELETE নরম-সরানো মাত্র, QA ক্ষেত্রের DELETE
+  খসড়া রেকর্ড সরায়।
+- ভূমিকা tenant membership থেকে ও বয়সের শ্রেণি
+  child-safety store থেকে প্রতি অনুরোধে
+  (adult/minor/unknown ও child/teen/adult/unknown),
+  অজানা বয়স প্রাপ্তবয়স্ক প্রমাণ নয়। অ্যাক্সেসিবিলিটিতে
+  মালিক/পরিচালক tenant_admin, বাকিরা member;
+  সুবিধাপ্রাপ্ত সদস্য খসড়া ছবি, QA, স্বয়ংক্রিয়
+  পরীক্ষা ও রিগ্রেশনে ডেভেলপার; সাধারণ সদস্য শুধু
+  অনুমোদিত খসড়া দেখেন, QA/পরীক্ষা/রিগ্রেশনে ভূমিকা
+  নেই। কর্মী grant না থাকলে বাতিল — কোনো tenant
+  ব্যবহারকারী reviewer, security reviewer, qa,
+  qa_reviewer বা super_admin নন; ছাড়, খসড়া
+  পর্যালোচনা, পরিকল্পনা পর্যালোচনা/সাইন-অফ, ত্রুটি
+  যাচাই/মওকুফ, quarantine, ভিত্তিরেখা ও audit/stats
+  বাতিল, নিজে অনুমোদন/যাচাই হয় না। মুখের কথায়
+  টাকা/প্রাপ্তবয়স্ক/ops দাবি হয় না।
+- বাঁধা বনাম আটকানো সৎ: পাঁচ মডিউলের কোনোটিতেই audit
+  sink port নেই (অভ্যন্তরীণ append-only audit,
+  `auditChain:false` ঘোষিত); অ্যাক্সেসিবিলিটি
+  স্থির-মাত্র (`staticOnly:true`,
+  `deviceVerified:false`, প্রতিবেদন না থাকলে
+  `NO_REPORT` ও গেট বন্ধ), খসড়া ছবির ছবির পোর্ট বাঁধা
+  নয় (`screenshot:null`, সৎ ৫০৩ `IMAGE_PORT_UNBOUND`,
+  অনুমোদন ছাড়া গেট বন্ধ), QA-এর চালানোর পোর্ট বাঁধা
+  নয় (ক্ষেত্র `not_executed`, প্রস্থান গেট অপূর্ণ),
+  স্বয়ংক্রিয় পরীক্ষার runner বাঁধা নয় (run `pending`,
+  রায়/গণনা/কভারেজ null, মার্জ-গেট বন্ধ), রিগ্রেশনের
+  runner বাঁধা নয় (চালনা `not_run`, শূন্য-আসল গণনা,
+  প্রকাশ-গেট fail-closed বন্ধ)।
+- pg-proof পুনঃগণনা: scope ১৬৬ → ১৭১ (১৭০ মডিউল
+  scope + platform; নতুন
+  developer-accessibility-checks, developer-mockup,
+  developer-qa-strategy, developer-automated-testing,
+  developer-regression), migration ২৪৮ → ২৫৩,
+  প্রতিটির down আছে (আসল PostgreSQL প্রয়োগ প্রমাণিত
+  নয়)।
+- গোনা ফল: merge regression আসল HTTP-তে ২/২, syntax
+  ১৮৩৮/১৮৩৮, OpenAPI ২৮০৯ operation (৬৬৯ আসল
+  schema, ২১৪০ envelope-only), ২৫০৩ path, ৪৯ মডিউল,
+  drift নেই; পুরো রিপো ৬২৩২/৬২৩২ পাস, ব্যর্থ ০,
+  typecheck ত্রুটি ০। বিস্তারিত
+  `docs/qa/steps-0716-0740-merge-qa.md`।
+- আটকানো: আসল PostgreSQL migration/RLS ও জীবন্ত
+  pg-proof, আসল যন্ত্রে স্ক্রিন রিডার/কীবোর্ড যাচাই,
+  খসড়া ছবির ছবির পোর্ট ও আসল পর্দার ছবি, QA-এর
+  চালানোর পোর্ট ও প্রমাণ, স্বয়ংক্রিয় ও রিগ্রেশন
+  runner/CI-তে জীবন্ত চালনা ও মার্জ/প্রকাশ-গেট বাঁধা,
+  reviewer/security/qa/qa-reviewer/super-admin grant,
+  ওয়েব/মোবাইল পর্দা, স্থায়ী সংগ্রহ। কোনোটিই পাস বলে
+  চালানো হয়নি। গ্রাহক ০, আয় ০, পাইলট ০।
+
+## ধাপ ৭৪১–৭৬৫-এর গোনা প্রমাণ
+
+- পাঁচ বিষয় সমান্তরাল চক্র, নিজেদের ফাইলে সংঘর্ষ নেই:
+  ভূমিকা যাচাই `developer/role-verification`
+  ৩৪/৩৪, ত্রুটি তালিকা `developer/defect-list`
+  ২৬/২৬, প্রকাশ প্রক্রিয়া
+  `developer/release-process` ৩৩/৩৩, ঘটনা মোকাবিলা
+  `platform/incident-handling` ৩৬/৩৬, সতর্কতা
+  `platform/alerting` ৩৫/৩৫ — মোট ১৬৪/১৬৪,
+  Coordinator নিজে চালিয়ে যাচাই। স্থিতিশীলতা
+  যাচাইয়ের পর merge।
+- Coordinator ৮৬টি route জীবন্ত পথে বসিয়েছেন
+  (ভূমিকা যাচাই ১১, ত্রুটি তালিকা ২১, প্রকাশ
+  প্রক্রিয়া ১৯, ঘটনা মোকাবিলা ২২, সতর্কতা ১৩),
+  প্রতিটি ঠিক একবার, নতুন RBAC code ছাড়া; মডিউল নাম
+  developer ও platform (ভুয়া নাম নেই), catalog ৪৯-ই
+  থাকে। Router ২৮০৯ → ২৮৯৫। জীবন্ত পৃষ্ঠের সঙ্গে
+  হুবহু ও parameter-pattern সংঘর্ষ দুটোই গণনা করে
+  শূন্য, ভিতরের সংঘর্ষও শূন্য — কোনো উপসর্গ লাগেনি।
+  এই চক্রে DELETE নেই।
+- ভূমিকা tenant membership থেকে ও বয়সের শ্রেণি
+  child-safety store থেকে প্রতি অনুরোধে
+  (adult/minor/unknown ও child/teen/adult/unknown),
+  অজানা বয়স প্রাপ্তবয়স্ক প্রমাণ নয়। ভূমিকা যাচাইয়ে
+  সবাই member (নিজের আবেদন ও নিজের যাচাই মাত্র);
+  সুবিধাপ্রাপ্ত সদস্য ত্রুটি ও প্রকাশে ডেভেলপার,
+  ঘটনায় support, সতর্কতায় ops_operator; সাধারণ
+  সদস্যের ওই চার পৃষ্ঠে ভূমিকা নেই। কর্মী grant না
+  থাকলে বাতিল — কোনো tenant ব্যবহারকারী
+  super_admin, qa, architect, reviewer, security
+  reviewer, incident commander, child-safety officer
+  বা ops manager নন; অনুমতির সিদ্ধান্ত, ত্রুটির
+  triage/যাচাই-বন্ধ/মওকুফ, প্রকাশ অনুমোদন, commander-এর
+  কাজ, শিশু-ছাড়পত্র, postmortem অনুমোদন, সতর্কতার
+  নিয়ম লেখা ও audit/stats বাতিল, নিজে অনুমোদন/যাচাই
+  হয় না। মুখের কথায় টাকা/প্রাপ্তবয়স্ক/ops দাবি হয় না।
+- বাঁধা বনাম আটকানো সৎ: পাঁচ মডিউলের কোনোটিতেই audit
+  sink port নেই (অভ্যন্তরীণ append-only audit,
+  `auditChain:false` ঘোষিত); ভূমিকা যাচাইয়ের কর্তৃপক্ষ
+  পোর্ট বাঁধা নয় (আবেদন অপেক্ষমাণ,
+  `evidenceVerified:false`, যাচাই সবসময়
+  `authority_unbound`-এ অনুমতি-নেই), ত্রুটির যাচাই-পোর্ট
+  বাঁধা নয় (প্রকাশ গেট fail-closed বন্ধ), প্রকাশের
+  প্রমাণ-পোর্ট বাঁধা নয় (দরজা সত্যায়িত-মাত্র, সরবরাহ
+  ঘোষণামূলক `live:false`, `appliedCount:null`, ধাপে
+  প্রকাশ শুরু হয় না), ঘটনার বিজ্ঞপ্তি পোর্ট বাঁধা নয়
+  (`not_sent/port_unbound`, শিশু ঘটনায় high মেঝে ও
+  ছাড়পত্র অপেক্ষমাণ), সতর্কতার সংকেত ও বিজ্ঞপ্তি পোর্ট
+  বাঁধা নয় (স্বাস্থ্য `unknown`, মান null, কিছুই
+  পাঠানো হয় না)।
+- pg-proof পুনঃগণনা: scope ১৭১ → ১৭৬ (১৭৫ মডিউল
+  scope + platform; নতুন developer-role-verification,
+  developer-defect-list, developer-release-process,
+  platform-incident-handling, platform-alerting),
+  migration ২৫৩ → ২৫৮, প্রতিটির down আছে (আসল
+  PostgreSQL প্রয়োগ প্রমাণিত নয়)।
+- গোনা ফল: merge regression আসল HTTP-তে ২/২, syntax
+  ১৮৭৬/১৮৭৬, OpenAPI ২৮৯৫ operation (৬৬৯ আসল
+  schema, ২২২৬ envelope-only), ২৫৮২ path, ৪৯ মডিউল,
+  drift নেই; পুরো রিপো ৬৩৯৮/৬৩৯৮ পাস, ব্যর্থ ০,
+  typecheck ত্রুটি ০। বিস্তারিত
+  `docs/qa/steps-0741-0765-merge-qa.md`।
+- আটকানো: আসল PostgreSQL migration/RLS ও জীবন্ত
+  pg-proof, আসল কর্তৃপক্ষ পোর্ট ও অন্য মডিউলের grant
+  পোর্ট বাঁধা, ত্রুটির আসল পুনঃপরীক্ষা/রিগ্রেশন প্রমাণ
+  ও সংযুক্তির সংগ্রহ/স্ক্যান, প্রকাশের প্রমাণ-যাচাই
+  পোর্ট ও আসল সার্ভারে প্রকাশ/রোলব্যাক মহড়া, ঘটনার
+  আসল বিজ্ঞপ্তি পোর্ট, সতর্কতার আসল সংকেত উৎস ও
+  বিজ্ঞপ্তি পৌঁছানো,
+  super-admin/qa/architect/reviewer/security-reviewer/
+  commander/child-safety-officer/ops-manager grant,
+  ওয়েব/মোবাইল পর্দা, স্থায়ী সংগ্রহ। কোনোটিই পাস বলে
+  চালানো হয়নি। গ্রাহক ০, আয় ০, পাইলট ০।
+
+## ধাপ ৭৬৬–৭৯০-এর গোনা প্রমাণ
+
+ধাপ ১–৭৯০ সম্পন্ন (code-level; প্রান্ত-থেকে-প্রান্ত
+প্রমাণ আটকানো অংশে সৎভাবে আলাদা)। বাকি ধাপ
+৭৯১–১০০০, বাকি ৪২ বিষয়।
+
+- পাঁচ বিষয় সমান্তরাল চক্র, নিজেদের ফাইলে সংঘর্ষ নেই:
+  খরচ নিয়ন্ত্রণ `platform/cost-control` ৩৫/৩৫,
+  ভাষা RTL `platform/language-rtl` ৩১/৩১, মুদ্রা
+  `platform/currency` ৩৬/৩৬, দেশভিত্তিক পেমেন্ট
+  `platform/country-payments` ৩৪/৩৪, আইনি পৃষ্ঠা
+  `platform/legal-pages` ৩৪/৩৪ — মোট ১৭০/১৭০,
+  Coordinator নিজে চালিয়ে যাচাই। স্থিতিশীলতা
+  যাচাইয়ের পর merge।
+- Coordinator ৬৯টি route জীবন্ত পথে বসিয়েছেন (খরচ
+  নিয়ন্ত্রণ ১৩, ভাষা RTL ১৭, মুদ্রা ১২, দেশভিত্তিক
+  পেমেন্ট ১০, আইনি পৃষ্ঠা ১৭), প্রতিটি ঠিক একবার,
+  নতুন RBAC code ছাড়া; মডিউল নাম platform (ভুয়া নাম
+  নেই), catalog ৪৯-ই থাকে। Router ২৮৯৫ → ২৯৬৪।
+  জীবন্ত পৃষ্ঠের সঙ্গে হুবহু, parameter-pattern ও
+  literal/parameter overlap সংঘর্ষ তিনটিই গণনা করে
+  শূন্য, ভিতরের সংঘর্ষও শূন্য — কোনো উপসর্গ লাগেনি।
+  এই চক্রে DELETE নেই।
+- ভূমিকা tenant membership থেকে ও বয়সের শ্রেণি
+  child-safety store থেকে প্রতি অনুরোধে
+  (adult/minor/unknown ও child/teen/adult/unknown),
+  অজানা বয়স প্রাপ্তবয়স্ক প্রমাণ নয়। সুবিধাপ্রাপ্ত
+  সদস্য খরচে ops_operator; মালিক/পরিচালক ভাষা,
+  মুদ্রা ও আইনি পৃষ্ঠায় tenant_admin এবং দেশভিত্তিক
+  পেমেন্টে institution_admin; বাকিরা member
+  (দেশভিত্তিক পেমেন্টে buyer), সাধারণ সদস্যের
+  খরচ-পৃষ্ঠে ভূমিকা নেই। কর্মী grant না থাকলে
+  বাতিল — কোনো tenant ব্যবহারকারী ops_manager,
+  super_admin, translator, reviewer, finance_manager
+  বা payments_manager নন; বাজেট প্রস্তাব/অনুমোদন,
+  অনুবাদ জমা/পর্যালোচনা, locale অবস্থা, উদ্ধৃতির
+  তালিকা, দেশভিত্তিক মাধ্যমের config, আইনি
+  সংস্করণের কাজ ও audit/stats বাতিল, নিজে অনুমোদন/
+  পর্যালোচনা/প্রকাশ হয় না। মুখের কথায় টাকা/
+  প্রাপ্তবয়স্ক/লাইসেন্স/KYC/ops দাবি হয় না।
+- বাঁধা বনাম আটকানো সৎ: পাঁচ মডিউলের কোনোটিতেই audit
+  sink port নেই (অভ্যন্তরীণ append-only audit,
+  `auditChain:false` ঘোষিত); খরচের usage/
+  notification/enforcement port বাঁধা নয় (খরচ
+  `unknown`, অঙ্ক null, `not_sent`, `not_applied`),
+  ভাষায় শুধু bn/en live ও ar/ur/fa/he planned RTL
+  (যন্ত্র-লেখা `machine_unreviewed`), মুদ্রার
+  exchange-rate port বাঁধা নয় (`known:false`, rate
+  null, `quoteOnly`), দেশভিত্তিক পেমেন্টের provider/
+  licence/KYC/age port বাঁধা নয় (কোনো মাধ্যম চালু
+  নয়, কিছুই paid নয়), আইনি পৃষ্ঠা একটিও প্রকাশিত
+  নয় (`legalAdvice:false`,
+  `lawyerReviewProven:false`)।
+- pg-proof পুনঃগণনা: scope ১৭৬ → ১৮১ (১৮০ মডিউল
+  scope + platform; নতুন platform-cost-control,
+  platform-language-rtl, platform-currency,
+  platform-country-payments, platform-legal-pages),
+  migration ২৫৮ → ২৬৩, প্রতিটির down আছে (আসল
+  PostgreSQL প্রয়োগ প্রমাণিত নয়)।
+- গোনা ফল: merge regression আসল HTTP-তে ২/২, syntax
+  ১৯১৫/১৯১৫, OpenAPI ২৯৬৪ operation (৬৬৯ আসল
+  schema, ২২৯৫ envelope-only), ২৬৪৮ path, ৪৯
+  মডিউল, drift নেই; পুরো রিপো ৬৫৭০/৬৫৭০ পাস,
+  ব্যর্থ ০, typecheck ত্রুটি ০। বিস্তারিত
+  `docs/qa/steps-0766-0790-merge-qa.md`।
+- আটকানো: আসল PostgreSQL migration/RLS ও জীবন্ত
+  pg-proof, আসল usage/notification/enforcement port,
+  ar/ur/fa/he-র আসল অনুবাদ ও মানুষের পর্যালোচনা,
+  আসল exchange-rate port, আসল licence/KYC/age/
+  provider port ও মার্চেন্ট হিসাব, আসল আইনি লেখা ও
+  আইনজীবীর পর্যালোচনা,
+  ops-manager/translator/reviewer/finance-manager/
+  payments-manager/super-admin grant, ওয়েব/মোবাইল
+  পর্দা, স্থায়ী সংগ্রহ। কোনোটিই পাস বলে চালানো
+  হয়নি। গ্রাহক ০, আয় ০, পাইলট ০।
+
+## ধাপ ৭৯১–৮১৫-এর গোনা প্রমাণ
+
+ধাপ ১–৮১৫ সম্পন্ন (code-level; প্রান্ত-থেকে-প্রান্ত
+প্রমাণ আটকানো অংশে সৎভাবে আলাদা)। বাকি ধাপ
+৮১৬–১০০০, বাকি ৩৭ বিষয়।
+
+- পাঁচ বিষয় সমান্তরাল চক্র, নিজেদের ফাইলে সংঘর্ষ নেই:
+  সাপোর্ট ডেস্ক `platform/support-desk` ২৮/২৮,
+  প্রমাণের দরজা `platform/proof-gate` ২৭/২৭,
+  পাইলট প্রস্তুতি `platform/pilot-readiness` ২৮/২৮,
+  মূল্য পরীক্ষা `platform/pricing-test` ২৫/২৫,
+  প্রতিক্রিয়া সংগ্রহ `platform/feedback-collection`
+  ১৮/১৮ — মোট ১২৬/১২৬, Coordinator নিজে চালিয়ে
+  যাচাই। স্থিতিশীলতা যাচাইয়ের পর merge।
+- Coordinator ৯৩টি route জীবন্ত পথে বসিয়েছেন
+  (সাপোর্ট ডেস্ক ২৪, প্রমাণের দরজা ১৮, পাইলট
+  প্রস্তুতি ২৩, মূল্য পরীক্ষা ১৫, প্রতিক্রিয়া
+  সংগ্রহ ১৩), প্রতিটি ঠিক একবার, নতুন RBAC code
+  ছাড়া; মডিউল নাম platform (ভুয়া নাম নেই),
+  catalog ৪৯-ই থাকে। Router ২৯৬৪ → ৩০৫৭।
+  জীবন্ত পৃষ্ঠের সঙ্গে হুবহু, parameter-pattern ও
+  literal/parameter overlap সংঘর্ষ তিনটিই গণনা করে
+  শূন্য — কোনো উপসর্গ লাগেনি, পুরোনো surface
+  অক্ষত। ভিতরে হুবহু ও pattern শূন্য;
+  literal/parameter overlap ১টি (`items/mine` বনাম
+  `items/:id`) literal-first ক্রমে মেটানো। এই
+  চক্রে DELETE নেই।
+- ভূমিকা tenant membership থেকে ও বয়সের শ্রেণি
+  child-safety store থেকে প্রতি অনুরোধে
+  (adult/minor/unknown ও child/teen/adult/unknown),
+  অজানা বয়স প্রাপ্তবয়স্ক প্রমাণ নয় — মূল্য
+  পরীক্ষায় অজানা-বয়সে বণ্টন `ADULT_ONLY` বাতিল।
+  মালিক/পরিচালক সাপোর্ট, প্রমাণ ও প্রতিক্রিয়ায়
+  tenant_admin এবং পাইলটে শুধু-পড়া observer;
+  বাকিরা member (পাইলটে pilot_member; মূল্যে সবাই
+  ক্রেতা-member)। staff grant নিজে-নিবন্ধিত/
+  নিজে-দাবি করা পরিচয় হিসাবে বাঁধা নয় = denied —
+  কোনো tenant ব্যবহারকারী super_admin,
+  support_lead, support_agent, verifier, qa,
+  ops_staff, pricing_ops, finance_observer,
+  triage_ops বা module_owner নন; টিকিট বণ্টন/
+  অবস্থা/নোট, নির্দেশিকা লেখা, দরজা যাচাই/পাস,
+  দল তৈরি/তালিকা/খোলা, পরীক্ষা তৈরি/সিদ্ধান্ত/ফল,
+  প্রতিক্রিয়া বাছাই/সারি এবং audit/stats বাতিল,
+  নিজে অনুমোদন/যাচাই হয় না (four-eyes)। মুখের
+  কথায় টাকা/প্রাপ্তবয়স্ক/কর্মী/রেটিং দাবি হয় না।
+- বাঁধা বনাম আটকানো সৎ: পাঁচ মডিউলের কোনোটিতেই audit
+  sink port নেই (অভ্যন্তরীণ append-only audit,
+  `auditChain:false` ঘোষিত); সাপোর্টের staff-grant/
+  বিজ্ঞপ্তি/সংরক্ষণ port বাঁধা নয় (`not_sent`,
+  `not_stored`, নামানো ৫০৩), প্রমাণের
+  `evidenceVerifierPort` বাঁধা নয় (প্রমাণ
+  `unverified`, দরজা fail-closed), পাইলটের প্রমাণ
+  port বাঁধা নয় (প্রস্তুতি `not_ready`,
+  `realPilotProven:false`, পাইলট ০), মূল্যের
+  staff-grant/payment port বাঁধা নয় (checkout
+  `pending`, `paid` কখনো নয়), প্রতিক্রিয়ার
+  বিজ্ঞপ্তি port বাঁধা নয় (`not_sent`, k=5
+  suppression, rating `null`)।
+- pg-proof পুনঃগণনা: scope ১৮১ → ১৮৬ (১৮৫ মডিউল
+  scope + platform; নতুন platform-support-desk,
+  platform-proof-gate, platform-pilot-readiness,
+  platform-pricing-test,
+  platform-feedback-collection), migration
+  ২৬৩ → ২৬৮, প্রতিটির down আছে (আসল PostgreSQL
+  প্রয়োগ প্রমাণিত নয়)।
+- গোনা ফল: merge regression আসল HTTP-তে ২/২, syntax
+  ১৯৫৪/১৯৫৪, OpenAPI ৩০৫৭ operation (৬৬৯ আসল
+  schema, ২৩৮৮ envelope-only), ২৭৩৪ path, ৪৯
+  মডিউল, drift নেই; পুরো রিপো ৬৬৯৮/৬৬৯৮ পাস,
+  ব্যর্থ ০, typecheck ত্রুটি ০। বিস্তারিত
+  `docs/qa/steps-0791-0815-merge-qa.md`।
+- আটকানো: আসল PostgreSQL migration/RLS ও জীবন্ত
+  pg-proof, আসল staff-grant যাচাই ও কর্মী নিয়োগ,
+  সাপোর্ট বিজ্ঞপ্তি ও সংযুক্তি-সংরক্ষণ/স্ক্যান,
+  প্রমাণ যাচাইয়ের আসল port ও স্বতন্ত্র
+  verifier/qa, পাইলটের আসল প্রমাণ port ও আসল
+  পাইলট, মূল্যের আসল staff-grant/payment port,
+  মার্চেন্ট হিসাব ও প্রাপ্তবয়স্ক প্রমাণের আসল
+  উৎস, প্রতিক্রিয়ার আসল বিজ্ঞপ্তি ও বাছাইকারী
+  কর্মী, super-admin/support-lead/agent/verifier/
+  qa/ops-staff/pricing-ops/finance-observer/
+  triage-ops/module-owner grant, ওয়েব/মোবাইল
+  পর্দা, স্থায়ী সংগ্রহ। কোনোটিই পাস বলে চালানো
+  হয়নি। গ্রাহক ০, আয় ০, পাইলট ০।
+
+## ধাপ ৮১৬–৮৪০-এর গোনা প্রমাণ
+
+ধাপ ১–৮৪০ সম্পন্ন (code-level; প্রান্ত-থেকে-প্রান্ত
+প্রমাণ আটকানো অংশে সৎভাবে আলাদা)। বাকি ধাপ
+৮৪১–১০০০, বাকি ৩২ বিষয়।
+
+- পাঁচ বিষয় সমান্তরাল চক্র, নিজেদের ফাইলে সংঘর্ষ নেই:
+  বোঝা পরীক্ষা `platform/load-test` ২১/২১,
+  নিরাপত্তা নিরীক্ষা `platform/security-audit`
+  ২০/২০, গোপনীয়তা `platform/privacy` ৩২/৩২,
+  তথ্য মোছা `platform/data-deletion` ২৭/২৭,
+  রপ্তানি `platform/data-export` ২৮/২৮ — মোট
+  ১২৮/১২৮, Coordinator নিজে চালিয়ে যাচাই।
+  স্থিতিশীলতা যাচাইয়ের পর merge।
+- Coordinator ৯৬টি route জীবন্ত পথে বসিয়েছেন
+  (বোঝা পরীক্ষা ১৭, নিরাপত্তা নিরীক্ষা ২৩,
+  গোপনীয়তা ২৯, তথ্য মোছা ১৭, রপ্তানি ১০),
+  প্রতিটি ঠিক একবার, নতুন RBAC code ছাড়া;
+  মডিউল নাম platform (ভুয়া নাম নেই), catalog
+  ৪৯-ই থাকে। Router ৩০৫৭ → ৩১৫৩। জীবন্ত
+  পৃষ্ঠের সঙ্গে হুবহু, parameter-pattern ও
+  literal/parameter overlap সংঘর্ষ তিনটিই গণনা
+  করে শূন্য — কোনো উপসর্গ লাগেনি, পুরোনো
+  surface অক্ষত। ভিতরে হুবহু ও pattern শূন্য;
+  literal/parameter overlap ১টি
+  (`requests/queue` বনাম `requests/:id`)
+  literal-first ক্রমে মেটানো। DELETE ঠিক ১টি।
+- ভূমিকা tenant membership থেকে ও বয়সের শ্রেণি
+  child-safety store থেকে প্রতি অনুরোধে
+  (adult/minor/unknown ও child/teen/adult/unknown),
+  অজানা বয়স প্রাপ্তবয়স্ক প্রমাণ নয় — গোপনীয়তায়
+  অজানা-বয়সে ঐচ্ছিক সম্মতি
+  `CHILD_CONSENT_BLOCKED`। মালিক/পরিচালক
+  পাঁচটিতেই tenant_admin, বাকিরা member। staff
+  grant নিজে-নিবন্ধিত/নিজে-দাবি করা পরিচয় হিসাবে
+  বাঁধা নয় = denied — কোনো tenant ব্যবহারকারী
+  super_admin, qa, verifier, auditor, privacy_ops,
+  module_owner বা ops_observer নন; ধারণক্ষমতা
+  অনুমোদন, নিরীক্ষা scan/check/বন্ধ, উদ্দেশ্য/
+  বিজ্ঞপ্তি লেখা ও অনুরোধের সারি/পূরণ, মোছার
+  অনুমোদন/কার্যকর এবং audit/stats বাতিল, নিজে
+  অনুমোদন/যাচাই হয় না। মুখের কথায় ধারণক্ষমতা/
+  নিরাপদ/আইনি/মোছা/রপ্তানি দাবি হয় না।
+- বাঁধা বনাম আটকানো সৎ: পাঁচ মডিউলের কোনোটিতেই
+  audit sink port নেই (অভ্যন্তরীণ append-only
+  audit, `auditChain:false` ঘোষিত); বোঝা
+  পরীক্ষার runner বাঁধা নয় (`not_executed`, মাপ
+  `null`, ধারণক্ষমতা `unknown`), নিরাপত্তা
+  নিরীক্ষার scanner বাঁধা নয় (খাত `unknown`,
+  `secureClaim:false`), গোপনীয়তার identity/
+  fulfilment/notification বাঁধা নয় (পরিচয়
+  `unknown`, `legalAdvice:false`), তথ্য মোছার
+  executor বাঁধা নয় (`pending`, `not_deleted`),
+  রপ্তানির collector/storage/delivery বাঁধা নয়
+  (`pending`, নামানো ৫০৩)।
+- pg-proof পুনঃগণনা: scope ১৮৬ → ১৯১ (১৯০
+  মডিউল scope + platform; নতুন
+  platform-load-test, platform-security-audit,
+  platform-privacy, platform-data-deletion,
+  platform-data-export), migration ২৬৮ → ২৭৩,
+  প্রতিটির down আছে (আসল PostgreSQL প্রয়োগ
+  প্রমাণিত নয়)।
+- গোনা ফল: merge regression আসল HTTP-তে ২/২,
+  syntax ১৯৯২/১৯৯২, OpenAPI ৩১৫৩ operation
+  (৬৬৯ আসল schema, ২৪৮৪ envelope-only), ২৮২০
+  path, ৪৯ মডিউল, drift নেই; পুরো রিপো
+  ৬৮২৮/৬৮২৮ পাস, ব্যর্থ ০, typecheck ত্রুটি ০।
+  বিস্তারিত `docs/qa/steps-0816-0840-merge-qa.md`।
+- আটকানো: আসল PostgreSQL migration/RLS ও জীবন্ত
+  pg-proof, আসল বোঝা-পরীক্ষা চালক ও মাপা
+  ধারণক্ষমতা, আসল scanner ও বাইরের নিরাপত্তা
+  নিরীক্ষা/সনদ, গোপনীয়তার আসল identity/
+  fulfilment/notification port ও আইনজীবীর
+  পর্যালোচনা, অভিভাবক-সম্মতির আসল প্রমাণ, তথ্য
+  মোছার আসল executor, রপ্তানির আসল collector/
+  storage/delivery, super-admin/qa/verifier/
+  auditor/privacy-ops/module-owner/ops-observer
+  grant, ওয়েব/মোবাইল পর্দা, স্থায়ী সংগ্রহ।
+  কোনোটিই পাস বলে চালানো হয়নি। গ্রাহক ০, আয়
+  ০, পাইলট ০।
+
+## ধাপ ৮৪১–৮৬৫-এর গোনা প্রমাণ
+
+ধাপ ১–৮৬৫ সম্পন্ন (code-level; প্রান্ত-থেকে-প্রান্ত
+প্রমাণ আটকানো অংশে সৎভাবে আলাদা)। বাকি ধাপ
+৮৬৬–১০০০, বাকি ২৭ বিষয়।
+
+- ছয় module merge হয়েছে, পাঁচটি নয়: নথি মিলন
+  বিষয়ে নির্দেশনা-ভুলে প্রথমে ছাঁচ+তথ্য মিলন
+  তৈরি হয়েছিল, সংশোধনীতে আসল খণ্ডের পরিধি তৈরি
+  হয়েছে — দুটোই merge। আমদানি
+  `platform/data-import` ২৯/২৯, নথি ছাঁচ-মিলন
+  (অতিরিক্ত) `platform/document-merge` ৩১/৩১,
+  নথি মিলন (খণ্ডের পরিধি)
+  `platform/document-reconciliation` ১৮/১৮,
+  কনটেন্ট টাইপ `platform/content-type` ২৭/২৭,
+  ফিল্ড নির্মাতা `platform/field-builder` ৩০/৩০,
+  ট্যাক্সোনমি `platform/taxonomy` ২৫/২৫ — মোট
+  ১৬০/১৬০, Coordinator নিজে চালিয়ে যাচাই।
+  স্থিতিশীলতা যাচাইয়ের পর merge।
+- DIGITAL_ONLY সংশোধন: কনটেন্ট টাইপে শারীরিক
+  পণ্য/গুদাম ইত্যাদি আটকানো ছিল, যা Midul-এর
+  ২০২৬-১২-২১ সংশোধনের বিরোধী (তিনি নিজে শারীরিক
+  বিক্রি করবেন না, platform বিক্রেতারা পারবে;
+  e-commerce শারীরিক+ডিজিটাল)। Merge-এর আগে বাধা
+  তোলা হয়েছে: `physical_product`, `inventory`,
+  `warehouse`, `restaurant_order`,
+  `travel_booking`, `marketplace_listing` ধরন
+  অনুমোদিত (উদ্দেশ্য ৮ → ১৪, migration CHECK-সহ),
+  সামাজিক ফিড পরিধির বাইরে
+  (`PURPOSE_NOT_IN_SCOPE`), শিশু-সুরক্ষা ও অন্য
+  নিরাপত্তা নিয়ম অক্ষত ও পরীক্ষায় প্রমাণসহ।
+  ধরন সংজ্ঞা মানেই checkout/fulfilment চালু নয়।
+- Coordinator ৯৮টি route জীবন্ত পথে বসিয়েছেন
+  (আমদানি ১৪, ছাঁচ-মিলন ১৪, নথি-মিলন ১৮,
+  কনটেন্ট টাইপ ১৯, ফিল্ড নির্মাতা ১২, ট্যাক্সোনমি
+  ২১), প্রতিটি ঠিক একবার, নতুন RBAC code ছাড়া;
+  মডিউল নাম platform (ভুয়া নাম নেই), catalog
+  ৪৯-ই থাকে। Router ৩১৫৩ → ৩২৫১। জীবন্ত
+  পৃষ্ঠের সঙ্গে ও ভিতরে হুবহু, parameter-pattern
+  ও literal/parameter overlap সংঘর্ষ তিনটিই
+  গণনা করে শূন্য — কোনো উপসর্গ লাগেনি, পুরোনো
+  surface অক্ষত। DELETE ঠিক ২টি (আমদানি ও
+  ছাঁচ-মিলনের কাজ প্রত্যাহার); নথি-মিলনে DELETE
+  নেই।
+- ভূমিকা tenant membership থেকে ও বয়সের শ্রেণি
+  child-safety store থেকে প্রতি অনুরোধে
+  (adult/minor/unknown ও child/teen/adult/unknown),
+  অজানা বয়স প্রাপ্তবয়স্ক প্রমাণ নয়। মালিক/পরিচালক
+  ছয়টিতেই tenant_admin, বাকিরা member
+  (ট্যাক্সোনমিতে viewer)। staff grant নিজে-নিবন্ধিত/
+  নিজে-দাবি করা পরিচয় হিসাবে বাঁধা নয় = denied —
+  কোনো tenant ব্যবহারকারী ops_observer,
+  super_admin, doc_keeper বা qa নন; আমদানি/
+  ছাঁচ-মিলনের audit/stats, নথি-মিলনের যাচাই/মিলন/
+  আটকানো/প্রত্যাহার ও audit/stats, ফিল্ড নির্মাতা
+  ও ট্যাক্সোনমির audit/stats বাতিল, কনটেন্ট টাইপে
+  কর্মী ভূমিকা সরাসরি বাতিল, নিজে প্রকাশ/যাচাই
+  হয় না। মুখের কথায় আমদানি/মিলন/যাচাই/প্রকাশ/
+  সূচি/কর্মী দাবি হয় না।
+- বাঁধা বনাম আটকানো সৎ: ছয় মডিউলের কোনোটিতেই
+  audit sink port নেই (অভ্যন্তরীণ append-only
+  audit, `auditChain:false` ঘোষিত); আমদানির
+  উৎস/সংরক্ষণ বাঁধা নয় (`pending`, লেখা হয়নি),
+  ছাঁচ-মিলনের তথ্য/render/সংরক্ষণ বাঁধা নয়
+  (`pending`, নামানো ৫০৩), নথি-মিলনের সত্য-পোর্ট
+  বাঁধা নয় (দাবি `unverified`, মিলন হয়নি),
+  কনটেন্ট টাইপের প্রকাশ/entitlement বাঁধা নয়
+  (`publish_pending`, মান আটকানো), ফিল্ড
+  নির্মাতার মালিক/ফাইল port বাঁধা নয় (খসড়া,
+  প্রকাশ ৫০৩), ট্যাক্সোনমির বিষয়বস্তু/সূচি port
+  বাঁধা নয় (বাঁধা ও সূচি `unknown`)।
+- pg-proof পুনঃগণনা: scope ১৯১ → ১৯৭ (১৯৬
+  মডিউল scope + platform; নতুন
+  platform-data-import, platform-document-merge,
+  platform-document-reconciliation,
+  platform-content-type, platform-field-builder,
+  platform-taxonomy), migration ২৭৩ → ২৭৯,
+  প্রতিটির down আছে (আসল PostgreSQL প্রয়োগ
+  প্রমাণিত নয়)।
+- গোনা ফল: merge regression আসল HTTP-তে ২/২,
+  syntax ২০৩৬/২০৩৬, OpenAPI ৩২৫১ operation
+  (৬৬৯ আসল schema, ২৫৮২ envelope-only), ২৯০২
+  path, ৪৯ মডিউল, drift নেই; পুরো রিপো
+  ৬৯৯০/৬৯৯০ পাস, ব্যর্থ ০, typecheck ত্রুটি ০।
+  বিস্তারিত `docs/qa/steps-0841-0865-merge-qa.md`।
+- আটকানো: আসল PostgreSQL migration/RLS ও জীবন্ত
+  pg-proof, আমদানির আসল উৎস/সংরক্ষণ, ছাঁচ-মিলনের
+  আসল তথ্য/render/সংরক্ষণ, নথি-মিলনের আসল
+  সত্য-পোর্ট ও doc-keeper/qa কর্মী, কনটেন্ট
+  টাইপের আসল প্রকাশ/entitlement ও শারীরিক
+  পণ্যের checkout/fulfilment (e-commerce
+  brand-এর কাজ), ফিল্ড নির্মাতার আসল মালিক/ফাইল
+  যাচাই, ট্যাক্সোনমির আসল বিষয়বস্তু/খোঁজ-সূচি,
+  ops-observer/super-admin/doc-keeper/qa grant,
+  ওয়েব/মোবাইল পর্দা, স্থায়ী সংগ্রহ। কোনোটিই পাস
+  বলে চালানো হয়নি। গ্রাহক ০, আয় ০, পাইলট ০।
+
+## ধাপ ৮৬৬–৮৯০-এর গোনা প্রমাণ
+
+ধাপ ১–৮৯০ সম্পন্ন (code-level; প্রান্ত-থেকে-প্রান্ত
+প্রমাণ আটকানো অংশে সৎভাবে আলাদা)। বাকি ধাপ
+৮৯১–১০০০, বাকি ২২ বিষয়।
+
+- পাঁচ module merge হয়েছে: পৃষ্ঠা নির্মাতা
+  `platform/page-builder` ২৬/২৬, ফর্ম নির্মাতা
+  `platform/form-builder` ৩২/৩২, ছাঁচ ভান্ডার
+  `platform/template-library` ৩০/৩০, ব্লগ
+  `platform/blog` ৩০/৩০, সংবাদ `platform/news`
+  ২৯/২৯ — মোট ১৪৭/১৪৭, Coordinator নিজে চালিয়ে
+  যাচাই। স্থিতিশীলতা যাচাইয়ের পর merge।
+- Merge-এর আগে পাওয়া ত্রুটি: পৃষ্ঠা নির্মাতা ও
+  সংবাদের অডিট ভাড়াটে-অ্যাডমিনকে সব ভাড়াটের সারি
+  দেখাত — দুটিতেই নিজের ভাড়াটের ছাঁকনি বসানো হয়েছে,
+  পরীক্ষা দুর্বল না করে (২৬/২৬ ও ২৯/২৯-ই)।
+- Coordinator ৯৪টি route জীবন্ত পথে বসিয়েছেন
+  (পৃষ্ঠা নির্মাতা ১৫, ফর্ম নির্মাতা ১৪, ছাঁচ ভান্ডার
+  ২১, ব্লগ ২৫, সংবাদ ১৯), প্রতিটি ঠিক একবার, নতুন
+  RBAC code ছাড়া; মডিউল নাম platform (ভুয়া নাম
+  নেই), catalog ৪৯-ই থাকে। Router ৩২৫১ → ৩৩৪৫।
+  জীবন্ত পৃষ্ঠের সঙ্গে ও ভিতরে হুবহু,
+  parameter-pattern ও literal/parameter overlap
+  সংঘর্ষ তিনটিই গণনা করে শূন্য — কোনো উপসর্গ
+  লাগেনি, পুরোনো surface অক্ষত। DELETE ঠিক ১টি
+  (ছাঁচ ভান্ডারের বসানো অনুলিপি প্রত্যাহার)।
+- ভূমিকা tenant membership থেকে ও বয়সের শ্রেণি
+  child-safety store থেকে প্রতি অনুরোধে
+  (adult/minor/unknown ও child/teen/adult/unknown),
+  অজানা বয়স প্রাপ্তবয়স্ক প্রমাণ নয়। মালিক/পরিচালক
+  পাঁচটিতেই tenant_admin, বাকিরা পৃষ্ঠা নির্মাতায়
+  viewer, অন্যগুলোয় member। staff grant
+  নিজে-নিবন্ধিত/নিজে-দাবি করা পরিচয় হিসাবে বাঁধা
+  নয় = denied — কোনো tenant ব্যবহারকারী
+  super_admin বা ops_observer নন; ফর্ম নির্মাতার
+  audit/stats, ছাঁচ ভান্ডারের review/suspend/
+  reinstate/review-queue/audit/stats বাতিল,
+  পৃষ্ঠা/ব্লগ/সংবাদে কর্মী ভূমিকা সরাসরি বাতিল,
+  নিজের পৃষ্ঠা/লেখা নিজে প্রকাশ ও নিজের খবর নিজে
+  যাচাই/অনুমোদন হয় না। মুখের কথায় প্রকাশ/মডারেশন/
+  entitled/সংরক্ষিত/পাঠানো/বসানো/কর্মী দাবি হয় না।
+- বাঁধা বনাম আটকানো সৎ: পাঁচ মডিউলের কোনোটিতেই
+  audit sink port নেই (অভ্যন্তরীণ append-only
+  audit, `auditChain:false` ঘোষিত); পৃষ্ঠা/ব্লগ/সংবাদের
+  প্রকাশ বাঁধা নয় (`publish_pending`, জনসমক্ষে নয়),
+  ফর্মের জমা `pending` ও বিজ্ঞপ্তি `not_sent`, ছাঁচ
+  বসানো `pending_entitlement`/`pending_storage`,
+  ব্লগ মন্তব্য অনুমোদনেও `moderation_pending`
+  অদৃশ্য, সংবাদের `readerCount: null`
+  (`not_measured`)।
+- pg-proof পুনঃগণনা: scope ১৯৭ → ২০২ (২০১ মডিউল
+  scope + platform; নতুন platform-page-builder,
+  platform-form-builder, platform-template-library,
+  platform-blog, platform-news), migration ২৭৯ →
+  ২৮৪, প্রতিটির down আছে (আসল PostgreSQL প্রয়োগ
+  প্রমাণিত নয়)।
+- গোনা ফল: merge regression আসল HTTP-তে ২/২,
+  syntax ২০৭৩/২০৭৩, OpenAPI ৩৩৪৫ operation (৬৬৯
+  আসল schema, ২৬৭৬ envelope-only), ২৯৮২ path, ৪৯
+  মডিউল, drift নেই; পুরো রিপো ৭১৩৯/৭১৩৯ পাস,
+  ব্যর্থ ০, typecheck ত্রুটি ০। বিস্তারিত
+  `docs/qa/steps-0866-0890-merge-qa.md`।
+- আটকানো: আসল PostgreSQL migration/RLS ও জীবন্ত
+  pg-proof, পৃষ্ঠার আসল প্রকাশ/storage/entitlement,
+  ফর্মের আসল জমা-সংরক্ষণ/বিজ্ঞপ্তি/ফাইল যাচাই,
+  ছাঁচের আসল entitlement/storage/সম্পদ-যাচাই/সাইটে
+  বসানো, ব্লগের আসল প্রকাশ/মডারেশন/entitlement ও
+  সাবস্ক্রিপশন বিজ্ঞপ্তি, সংবাদের আসল প্রকাশ ও
+  বয়স-যাচাই, super-admin/ops-observer grant,
+  ওয়েব/মোবাইল পর্দা, স্থায়ী সংগ্রহ। কোনোটিই পাস
+  বলে চালানো হয়নি। গ্রাহক ০, আয় ০, পাইলট ০।
+
+## ধাপ ৮৯১–৯১৫-এর গোনা প্রমাণ
+
+ধাপ ১–৯১৫ সম্পন্ন (code-level; প্রান্ত-থেকে-প্রান্ত
+প্রমাণ আটকানো অংশে সৎভাবে আলাদা)। বাকি ধাপ
+৯১৬–১০০০, বাকি ১৭ বিষয়।
+
+- পাঁচ module merge হয়েছে: ম্যাগাজিন
+  `platform/magazine` ৩২/৩২, ল্যান্ডিং পৃষ্ঠা
+  `platform/landing-page` ২৫/২৫, কোম্পানি সাইট
+  `platform/company-site` ৩১/৩১, গ্যালারি
+  `platform/gallery` ৩১/৩১, সিভি সাইট
+  `platform/cv-site` ৩০/৩০ — মোট ১৪৯/১৪৯,
+  Coordinator নিজে চালিয়ে যাচাই। স্থিতিশীলতা
+  যাচাইয়ের পর merge।
+- অডিট-ফাঁস যাচাই: পাঁচ মডিউলেরই audit/stats নিজের
+  ভাড়াটের সারিতে ছাঁকা — সংশোধন লাগেনি, পরীক্ষা
+  দুর্বল করা হয়নি।
+- Coordinator ১০৬টি route জীবন্ত পথে বসিয়েছেন
+  (ম্যাগাজিন ২৩, ল্যান্ডিং ১৮, কোম্পানি সাইট ২১,
+  গ্যালারি ২৩, সিভি সাইট ২১), প্রতিটি ঠিক একবার,
+  নতুন RBAC code ছাড়া; মডিউল নাম platform (ভুয়া নাম
+  নেই), catalog ৪৯-ই থাকে। Router ৩৩৪৫ → ৩৪৫১।
+  জীবন্ত পৃষ্ঠের সঙ্গে ও ভিতরে হুবহু,
+  parameter-pattern ও literal/parameter overlap
+  সংঘর্ষ তিনটিই গণনা করে শূন্য — কোনো উপসর্গ
+  লাগেনি, পুরোনো surface অক্ষত। DELETE ঠিক ৩টি
+  (গ্যালারির ছবি প্রত্যাহার, সিভির আইটেম ও দক্ষতা
+  সরানো)।
+- ভূমিকা tenant membership থেকে ও বয়সের শ্রেণি
+  child-safety store থেকে প্রতি অনুরোধে
+  (adult/minor/unknown ও child/teen/adult/unknown),
+  অজানা বয়স প্রাপ্তবয়স্ক প্রমাণ নয়। মালিক/পরিচালক
+  ম্যাগাজিন, ল্যান্ডিং, কোম্পানি সাইট ও গ্যালারিতে
+  tenant_admin, বাকিরা ম্যাগাজিন/গ্যালারিতে member,
+  ল্যান্ডিং/কোম্পানিতে viewer; সিভিতে প্রতিটি সদস্য
+  শুধু নিজের সিভির cv_owner। staff grant
+  নিজে-নিবন্ধিত/নিজে-দাবি করা পরিচয় হিসাবে বাঁধা
+  নয় = denied — কোনো tenant ব্যবহারকারী staff,
+  super_admin, qa, verifier বা সিভি moderator নন;
+  ম্যাগাজিন/ল্যান্ডিং/কোম্পানি/গ্যালারিতে কর্মী ভূমিকা
+  সরাসরি বাতিল, সিভির audit/stats/reinstate সবার
+  কাছে বাতিল, নিজের সংখ্যা নিজে অনুমোদন ও নিজের
+  পৃষ্ঠা নিজে প্রকাশ হয় না। মুখের কথায় প্রকাশ/
+  entitled/সংরক্ষিত/scan-শেষ/পাঠানো/যাচাইকৃত/কর্মী
+  দাবি হয় না।
+- বাঁধা বনাম আটকানো সৎ: পাঁচ মডিউলের কোনোটিতেই
+  audit sink port নেই (অভ্যন্তরীণ append-only
+  audit, `auditChain:false` ঘোষিত); ম্যাগাজিন/ল্যান্ডিং/
+  কোম্পানি/সিভির প্রকাশ বাঁধা নয় (`publish_pending`,
+  জনসমক্ষে নয়), ল্যান্ডিং lead `not_sent` ও
+  `conversionRate: null`, গ্যালারির ছবি
+  `pending_storage`/`pending_scan` (`mediaRef: null`),
+  সিভির রপ্তানি `export_pending`, দাবি
+  `self_declared_unverified`, `ageVerified: false`।
+- pg-proof পুনঃগণনা: scope ২০২ → ২০৭ (২০৬ মডিউল
+  scope + platform; নতুন platform-magazine,
+  platform-landing-page, platform-company-site,
+  platform-gallery, platform-cv-site), migration
+  ২৮৪ → ২৮৯, প্রতিটির down আছে (আসল PostgreSQL
+  প্রয়োগ প্রমাণিত নয়)।
+- গোনা ফল: merge regression আসল HTTP-তে ২/২,
+  syntax ২১১০/২১১০, OpenAPI ৩৪৫১ operation (৬৬৯
+  আসল schema, ২৭৮২ envelope-only), ৩০৭২ path, ৪৯
+  মডিউল, drift নেই; পুরো রিপো ৭২৯০/৭২৯০ পাস,
+  ব্যর্থ ০, typecheck ত্রুটি ০। বিস্তারিত
+  `docs/qa/steps-0891-0915-merge-qa.md`।
+- আটকানো: আসল PostgreSQL migration/RLS ও জীবন্ত
+  pg-proof, ম্যাগাজিনের আসল প্রকাশ/entitlement,
+  ল্যান্ডিংয়ের আসল প্রকাশ/lead/entitlement,
+  কোম্পানি সাইটের আসল প্রকাশ/domain/storage/যোগাযোগ,
+  গ্যালারির আসল storage/scan/variant, সিভির আসল
+  প্রকাশ/PDF ও বয়স/যোগ্যতা যাচাই,
+  staff/super-admin/moderator grant, ওয়েব/মোবাইল
+  পর্দা, স্থায়ী সংগ্রহ। কোনোটিই পাস বলে চালানো
+  হয়নি। গ্রাহক ০, আয় ০, পাইলট ০।
+
+## ধাপ ৯১৬–৯৪০-এর গোনা প্রমাণ
+
+ধাপ ১–৯৪০ সম্পন্ন (code-level; প্রান্ত-থেকে-প্রান্ত
+প্রমাণ আটকানো অংশে সৎভাবে আলাদা)। বাকি ধাপ
+৯৪১–১০০০, বাকি ১২ বিষয়।
+
+- পাঁচ module merge হয়েছে: চাকরির বোর্ড
+  `platform/job-board` ২৯/২৯, ডিরেক্টরি
+  `platform/directory` ২৯/২৯, ক্লাসিফাইড
+  `platform/classified` ৩২/৩২, রিভিউ তুলনা
+  `platform/review-compare` ২৫/২৫, উইকি ডকস
+  `platform/wiki-docs` ২৫/২৫ — মোট ১৪০/১৪০,
+  Coordinator নিজে চালিয়ে যাচাই। স্থিতিশীলতা
+  যাচাইয়ের পর merge।
+- সংশোধন (Midul): ডিরেক্টরির "শুধু ডিজিটাল সেবা"
+  পরিধি বাতিল — শারীরিক ব্যবসা/দোকানও তালিকাভুক্ত
+  হতে পারে (`physical_business`, ওয়েবসাইট ঐচ্ছিক,
+  যাচাই সৎ `unverified`, সম্মতি/দ্বৈত নিয়ম অক্ষত;
+  প্রমাণ নতুন পরীক্ষা ও merge regression-এ আসল
+  HTTP)। এই চক্রের বাকি digital-only দাবি খুঁজে
+  দেখা হয়েছে: ক্লাসিফাইড শারীরিক+ডিজিটাল, চাকরির
+  বোর্ডে onsite/hybrid/remote, রিভিউতে শারীরিক
+  পণ্য চলে — শুধু ভাষা ঠিক, বাধা আর কোথাও ছিল না।
+- অডিট-ফাঁস সংশোধন: চাকরির বোর্ডের মডারেটর সব
+  ভাড়াটের অডিট/পরিসংখ্যান দেখতেন — এখন পাঁচ
+  মডিউলেই audit/stats নিজের ভাড়াটের সারিতে ছাঁকা,
+  পরীক্ষা শক্ত করা হয়েছে, দুর্বল করা হয়নি।
+- Coordinator ১২০টি route জীবন্ত পথে বসিয়েছেন
+  (চাকরির বোর্ড ২৮, ডিরেক্টরি ২১, ক্লাসিফাইড ২০,
+  রিভিউ তুলনা ২৬, উইকি ২৫), প্রতিটি ঠিক একবার,
+  নতুন RBAC code ছাড়া; মডিউল নাম platform (ভুয়া নাম
+  নেই), catalog ৪৯-ই থাকে। Router ৩৪৫১ → ৩৫৭১।
+  জীবন্ত পৃষ্ঠের সঙ্গে হুবহু, parameter-pattern ও
+  literal/parameter overlap সংঘর্ষ তিনটিই গণনা করে
+  শূন্য — কোনো উপসর্গ লাগেনি, পুরোনো surface অক্ষত।
+  ভিতরে হুবহু/pattern শূন্য, literal/parameter ঠিক
+  ২টি (চাকরির বোর্ডের mine পথ), literal-first ক্রমে
+  সামলানো। DELETE ০টি।
+- ভূমিকা tenant membership থেকে ও বয়সের শ্রেণি
+  child-safety store থেকে প্রতি অনুরোধে
+  (adult/minor/unknown ও child/teen/adult/unknown),
+  অজানা বয়স প্রাপ্তবয়স্ক প্রমাণ নয়। মালিক/পরিচালক
+  চাকরির বোর্ডে employer (বাকিরা applicant),
+  ডিরেক্টরিতে শ্রেণির পথে category_admin অন্যত্র
+  listing_owner (বাকিরা listing_owner),
+  ক্লাসিফাইড/রিভিউ/উইকিতে tenant_admin (বাকিরা
+  member)। staff grant নিজে-নিবন্ধিত/নিজে-দাবি করা
+  পরিচয় হিসাবে বাঁধা নয় = denied — কোনো tenant
+  ব্যবহারকারী moderator, super_admin, qa বা verifier
+  নন; চাকরির বোর্ড ও ডিরেক্টরির পর্যালোচনা-সারি এবং
+  ডিরেক্টরির audit/stats সবার কাছে বাতিল, নিজের
+  পণ্যের রিভিউ নিজে অনুমোদন হয় না। মুখের কথায়
+  প্রকাশ/যাচাইকৃত/paid/featured/মডারেশন/পাঠানো/কর্মী
+  দাবি হয় না।
+- বাঁধা বনাম আটকানো সৎ: পাঁচ মডিউলের কোনোটিতেই
+  audit sink port নেই (অভ্যন্তরীণ append-only
+  audit, `auditChain:false` ঘোষিত); চাকরির বোর্ডের
+  যাচাই/প্রকাশ/আবেদন/সিভি বাঁধা নয় (pending,
+  `publish_pending`, আবেদন `not_sent`), ডিরেক্টরির
+  যাচাই বাঁধা নয় (`unverified`), ক্লাসিফাইডের
+  moderation/payment বাঁধা নয়
+  (`pending_moderation`, featured `pending_payment`,
+  `paid: false`), রিভিউয়ের ক্রয়/মডারেশন/entitlement
+  বাঁধা নয় (প্রমাণ `unverified`, অনুমোদিত রিভিউ
+  `moderation_pending`), উইকির প্রকাশ বাঁধা নয়
+  (`publish_pending`, জনসমক্ষে নয়)।
+- pg-proof পুনঃগণনা: scope ২০৭ → ২১২ (২১১ মডিউল
+  scope + platform; নতুন platform-job-board,
+  platform-directory, platform-classified,
+  platform-review-compare, platform-wiki-docs),
+  migration ২৮৯ → ২৯৪, প্রতিটির down আছে (আসল
+  PostgreSQL প্রয়োগ প্রমাণিত নয়)।
+- গোনা ফল: merge regression আসল HTTP-তে ২/২,
+  syntax ২১৪৭/২১৪৭, OpenAPI ৩৫৭১ operation (৬৬৯
+  আসল schema, ২৯০২ envelope-only), ৩১৭৪ path, ৪৯
+  মডিউল, drift নেই; পুরো রিপো ৭৪৩২/৭৪৩২ পাস,
+  ব্যর্থ ০, typecheck ত্রুটি ০। বিস্তারিত
+  `docs/qa/steps-0916-0940-merge-qa.md`।
+- আটকানো: আসল PostgreSQL migration/RLS ও জীবন্ত
+  pg-proof, চাকরির বোর্ডের আসল নথি-যাচাই/প্রকাশ/
+  আবেদন-বিজ্ঞপ্তি/সিভি, ডিরেক্টরির আসল যাচাই ও
+  মডারেশন, ক্লাসিফাইডের আসল moderation/payment,
+  রিভিউয়ের আসল ক্রয়-যাচাই/মডারেশন/entitlement,
+  উইকির আসল প্রকাশ/খোঁজ-সূচি, moderator/super-admin
+  grant, ওয়েব/মোবাইল পর্দা, স্থায়ী সংগ্রহ। কোনোটিই
+  পাস বলে চালানো হয়নি। গ্রাহক ০, আয় ০, পাইলট ০।
+
+## ধাপ ৯৪১–৯৬৫-এর গোনা প্রমাণ
+
+ধাপ ১–৯৬৫ সম্পন্ন (code-level; প্রান্ত-থেকে-প্রান্ত
+প্রমাণ আটকানো অংশে সৎভাবে আলাদা)। বাকি ধাপ
+৯৬৬–১০০০, বাকি ৭ বিষয়।
+
+- পাঁচ module merge হয়েছে: হেল্পডেস্ক
+  `platform/helpdesk` ২৬/২৬, হালকা CRM
+  `platform/crm-light` ২৬/২৬, নিলাম
+  `platform/auction` ৩৩/৩৩, অলাভজনক অনুদান
+  `platform/nonprofit-donation` ৩১/৩১, SaaS পণ্য
+  পৃষ্ঠা `platform/saas-product-page` ২৩/২৩ — মোট
+  ১৩৯/১৩৯, Coordinator নিজে চালিয়ে যাচাই।
+  স্থিতিশীলতা যাচাইয়ের পর merge (৯৪১–৯৬৫-এর
+  wiring আগে থেকে ছিল না, PROGRESS-এ ৯৪০
+  পর্যন্তই ছিল)।
+- অডিট-ফাঁস যাচাই: পাঁচ মডিউলেরই audit/stats
+  নিজের ভাড়াটের সারিতে ছাঁকা — সংশোধন লাগেনি,
+  পরীক্ষা দুর্বল করা হয়নি।
+- Coordinator ১১৫টি route জীবন্ত পথে বসিয়েছেন
+  (হেল্পডেস্ক ২১, CRM ২৭, নিলাম ২২, অনুদান ২৭,
+  SaaS পৃষ্ঠা ১৮), প্রতিটি ঠিক একবার, নতুন RBAC
+  code ছাড়া (সবই `tenant.resource.read`); মডিউল
+  নাম platform (ভুয়া নাম নেই), catalog ৪৯-ই
+  থাকে। Router ৩৫৭১ → ৩৬৮৬। জীবন্ত পৃষ্ঠের
+  সঙ্গে ও ভিতরে হুবহু, parameter-pattern ও
+  literal/parameter overlap সংঘর্ষ তিনটিই গণনা
+  করে শূন্য — কোনো উপসর্গ লাগেনি, পুরোনো surface
+  অক্ষত। DELETE ০টি।
+- ভূমিকা tenant membership থেকে ও বয়সের শ্রেণি
+  child-safety store থেকে প্রতি অনুরোধে
+  (adult/minor/unknown ও child/teen/adult/unknown),
+  অজানা বয়স প্রাপ্তবয়স্ক প্রমাণ নয়।
+  মালিক/পরিচালক হেল্পডেস্কে queue_admin
+  (manager/teacher agent, বাকিরা member), CRM-এ
+  team_lead (manager/teacher sales_member, বাকিরা
+  observer), নিলাম/অনুদানে tenant_admin (বাকিরা
+  member), SaaS পৃষ্ঠায় tenant_admin (বাকিরা
+  viewer)। staff grant নিজে-নিবন্ধিত/নিজে-দাবি
+  করা পরিচয় হিসাবে বাঁধা নয় = denied — কোনো
+  tenant ব্যবহারকারী super_admin, staff, qa বা
+  verifier নন; CRM-এর audit/stats সবার কাছে
+  বাতিল, নিজের পৃষ্ঠা নিজে প্রকাশ হয় না। মুখের
+  কথায় sent/verified/paid/held/প্রকাশিত/মূল্য/
+  কর্মী দাবি হয় না।
+- বাঁধা বনাম আটকানো সৎ: পাঁচ মডিউলের কোনোটিতেই
+  audit sink port নেই (অভ্যন্তরীণ append-only
+  audit, `auditChain:false` ঘোষিত); হেল্পডেস্কের
+  বিজ্ঞপ্তি/ফাইল/সদস্যপদ port বাঁধা নয়
+  (`not_sent`, সংযুক্তি `not_verified`), CRM-এর
+  বিজ্ঞপ্তি বাঁধা নয় (বার্তা `not_sent`), নিলামের
+  moderation/escrow/payment বাঁধা নয়
+  (`pending_moderation`, দর `pending_escrow`,
+  `held: false`, পরিশোধ `paid: false`; শারীরিক+
+  ডিজিটাল দুটোই চলে), অনুদানের যাচাই/payment
+  বাঁধা নয় (`pending_verification`, অনুদান
+  `pending_payment`, `paid: false`, রসিদ নেই,
+  `fundsDelivered: false`), SaaS-এর
+  billing/publish বাঁধা নয় (মূল্য pending, লেবেল
+  `null`, প্রকাশ `publish_pending`, জনসমক্ষে নয়;
+  মূল্য শুধু বিলিং-যাচাইয়ে)।
+- pg-proof পুনঃগণনা: scope ২১২ → ২১৭ (২১৬
+  মডিউল scope + platform; নতুন
+  platform-helpdesk, platform-crm-light,
+  platform-auction, platform-nonprofit-donation,
+  platform-saas-product-page), migration ২৯৪ →
+  ২৯৯, প্রতিটির down আছে (disk থেকে গণনা; আসল
+  PostgreSQL প্রয়োগ প্রমাণিত নয়)।
+- গোনা ফল: merge regression আসল HTTP-তে ২/২,
+  syntax ২১৮৪/২১৮৪, OpenAPI ৩৬৮৬ operation (৬৬৯
+  আসল schema, ৩০১৭ envelope-only), ৩২৬৯ path, ৪৯
+  মডিউল, drift নেই; পুরো রিপো ৭৫৭৩/৭৫৭৩ পাস,
+  ব্যর্থ ০, typecheck ত্রুটি ০। বিস্তারিত
+  `docs/qa/steps-0941-0965-merge-qa.md`।
+- আটকানো: আসল PostgreSQL migration/RLS ও জীবন্ত
+  pg-proof, হেল্পডেস্কের আসল বিজ্ঞপ্তি/ফাইল
+  যাচাই/সদস্যপদ যাচাই, CRM-এর আসল বার্তা পাঠানো,
+  নিলামের আসল moderation/escrow/payment ও
+  হস্তান্তর যাচাই, অনুদানের আসল যাচাই/payment ও
+  settlement, SaaS-এর আসল বিলিং মূল্য/প্রকাশ ও
+  checkout, super-admin/staff grant, ওয়েব/মোবাইল
+  পর্দা, স্থায়ী সংগ্রহ। কোনোটিই পাস বলে চালানো
+  হয়নি। গ্রাহক ০, আয় ০, পাইলট ০।
+
+## ধাপ ৯৬৬–৯৯০-এর গোনা প্রমাণ
+
+- পাঁচ বিষয় সমান্তরাল চক্র: SEO, ছাঁচ যাচাই,
+  সীমা-দরজা, ক্রাউডফান্ডিং আইনি দরজা, সাইট
+  অনুমতি — মডিউল পরীক্ষা যথাক্রমে ২১/২১, ৩১/৩১,
+  ২৭/২৭, ২২/২২, ২৮/২৮ (মোট ১২৯/১২৯, Coordinator
+  নিজে চালিয়ে যাচাই; ছাঁচ যাচাইয়ে merge-এ যোগ
+  করা অডিট-ছাঁকনি পরীক্ষা ১টি ধরে)। Coordinator
+  ৮৬টি route জীবন্ত পথে বসিয়েছেন (SEO ১৬, ছাঁচ
+  যাচাই ১১, সীমা-দরজা ১৯, ক্রাউডফান্ডিং ১৮, সাইট
+  অনুমতি ২২), প্রতিটি ঠিক একবার, নতুন RBAC code
+  ছাড়া (সবই `tenant.resource.read`); মডিউল নাম
+  platform (ভুয়া নাম নেই), catalog ৪৯-ই থাকে।
+  Router ৩৬৮৬ → ৩৭৭২। জীবন্ত পৃষ্ঠের সঙ্গে ও
+  ভিতরে হুবহু, parameter-pattern ও
+  literal/parameter overlap সংঘর্ষ তিনটিই গণনা
+  করে শূন্য — কোনো উপসর্গ লাগেনি, পুরোনো surface
+  অক্ষত। DELETE ১টি (সাইট সদস্য সরানো)।
+- সীমা-দরজা Midul-এর সংশোধিত পরিধিতে: খণ্ডে
+  "ডিজিটাল সীমা" থাকলেও শারীরিক বাণিজ্য অনুমোদিত
+  — শারীরিক/মিশ্র/ডিজিটাল দোকান, হোটেল, ভ্রমণ,
+  রেস্তোরাঁ, রিয়েল-এস্টেটসহ অনুমোদিত ২৩ ধরন,
+  বাদ শুধু ডেটিং, জুয়া/বাজি, নিষিদ্ধ পণ্য/সেবা ও
+  শিশু-ক্ষতিকর। পাঁচ মডিউলের কোথাও digital-only
+  বাধা নেই বলে খুঁজে যাচাই; শারীরিক দোকান আসল
+  HTTP-তে port ছাড়াই `allowed` প্রমাণিত, ডেটিং
+  blocked, অজানা ধরন `unknown` fail-closed।
+- অডিট-ফাঁস যাচাই: SEO/সীমা-দরজা/ক্রাউডফান্ডিংয়ের
+  audit/stats নিজের ভাড়াটের সারিতে ছাঁকা, সাইট
+  অনুমতির history/stats সাইট-ভিত্তিক; ছাঁচ যাচাইয়ের
+  audit/stats সব ভাড়াটের সারি ফেরত দিত — merge-এ
+  নিজের ভাড়াটের সারিতে ছেঁকে নতুন পরীক্ষায়
+  প্রমাণিত, কোনো পরীক্ষা দুর্বল করা হয়নি।
+- ভূমিকা tenant membership থেকে ও বয়সের শ্রেণি
+  child-safety store থেকে প্রতি অনুরোধে
+  (adult/minor/unknown ও child/teen/adult/unknown),
+  অজানা বয়স প্রাপ্তবয়স্ক প্রমাণ নয়। মালিক/পরিচালক
+  SEO ও ক্রাউডফান্ডিংয়ে tenant_admin (manager
+  editor, বাকিরা member), ছাঁচ যাচাইয়ে tenant_admin
+  (viewer readonly_member, বাকিরা member),
+  সীমা-দরজা ও সাইট অনুমতিতে tenant_admin (বাকিরা
+  member; সাইটের ভূমিকা শুধু সাইটের সদস্যপদ থেকে)।
+  staff grant নিজে-নিবন্ধিত/নিজে-দাবি করা পরিচয়
+  হিসাবে বাঁধা নয় = denied — কোনো tenant
+  ব্যবহারকারী super_admin, staff, qa, verifier,
+  ops_observer, moderator বা policy_reviewer নন;
+  ছাঁচ ও সীমা-দরজার admin পৃষ্ঠ (সারি/সিদ্ধান্ত/
+  audit/stats) সবার কাছে বাতিল। মুখের কথায়
+  submitted/indexed/eligible/allowed/lawful/
+  collected/moved/verified/delivered/কর্মী দাবি হয়
+  না।
+- বাঁধা বনাম আটকানো সৎ: পাঁচ মডিউলের কোনোটিতেই
+  audit sink port নেই (অভ্যন্তরীণ append-only
+  audit, `auditChain: false` ঘোষিত); SEO জমা port
+  বাঁধা নয় (সাইটম্যাপ `not_submitted`, সূচিভুক্তির
+  দাবি নয়), ছাঁচ scan port বাঁধা নয় (`unverified`,
+  অনুমোদন 503, অন্যের নকশা কপি আটকায়, জমাদাতা
+  নিজে সিদ্ধান্ত নয়), সীমা classifier port বাঁধা নয়
+  (অজানা `unknown` fail-closed, শারীরিক দোকান
+  allowed), ক্রাউডফান্ডিং আইনি/payment port বাঁধা
+  নয় (pending, `legalAdvice: false`,
+  `lawfulnessClaimed: false`, অর্থ নেওয়ার পথই নেই,
+  `fundsCollected`/`fundsMoved` সবসময় false), সাইট
+  মালিকানা/পাঠানো/প্রত্যাহার port বাঁধা নয়
+  (`OWNERSHIP_UNKNOWN` fail-closed, delivery ও
+  revocation unknown, four-eyes ও শেষ মালিক
+  সুরক্ষা)।
+- pg-proof পুনঃগণনা: scope ২১৭ → ২২২ (২২১ মডিউল
+  scope + platform; নতুন platform-seo,
+  platform-template-verification,
+  platform-scope-gate, platform-crowdfunding-gate,
+  platform-site-permission), migration ২৯৯ → ৩০৪,
+  প্রতিটির down আছে (disk থেকে গণনা; আসল
+  PostgreSQL প্রয়োগ প্রমাণিত নয়)। আগের ৩৩টি merge
+  test-এর router গণনা ও pg-proof পরীক্ষার scope
+  গণনা নতুন গোনা মানে হালনাগাদ — কোনো পরীক্ষা
+  দুর্বল করা হয়নি।
+- গোনা ফল: merge regression আসল HTTP-তে ২/২,
+  syntax ২২২১/২২২১, OpenAPI ৩৭৭২ operation (৬৬৯
+  আসল schema, ৩১০৩ envelope-only), ৩৩৪৩ path, ৪৯
+  মডিউল, drift নেই; পুরো রিপো ৭৭০৪/৭৭০৪ পাস,
+  ব্যর্থ ০, typecheck ত্রুটি ০। ধাপ ১–৯৯০
+  code-level gated। বিস্তারিত
+  `docs/qa/steps-0966-0990-merge-qa.md`।
+- আটকানো: আসল PostgreSQL migration/RLS ও জীবন্ত
+  pg-proof, SEO-র আসল জমা/সূচিভুক্তি, ছাঁচের আসল
+  scanner ও মানব পর্যালোচক, সীমা-দরজার আসল
+  classifier ও সাইট-তৈরির পথে প্রয়োগ,
+  ক্রাউডফান্ডিংয়ের আসল আইনি যাচাই ও payment
+  প্রস্তুতি, সাইট মালিকানা/পাঠানো/প্রত্যাহার port,
+  super-admin/staff grant, ওয়েব/মোবাইল পর্দা,
+  স্থায়ী সংগ্রহ। কোনোটিই পাস বলে চালানো হয়নি।
+  গ্রাহক ০, আয় ০, পাইলট ০।
+
+## ধাপ ৯৯১–১০০০-এর গোনা প্রমাণ
+
+- দুই বিষয় সমান্তরাল চক্র: সাইট বিশ্লেষণ, সাইট
+  রপ্তানি — মডিউল পরীক্ষা যথাক্রমে ২৬/২৬, ৩৪/৩৪
+  (মোট ৬০/৬০, Coordinator নিজে চালিয়ে যাচাই; রপ্তানিতে
+  অডিট-সংশোধন পরীক্ষা ফাইল ধরে)। Coordinator ৩২টি
+  route জীবন্ত পথে বসিয়েছেন (বিশ্লেষণ ২০, রপ্তানি
+  ১২), প্রতিটি ঠিক একবার, নতুন RBAC code ছাড়া (সবই
+  `tenant.resource.read`); মডিউল নাম platform (ভুয়া
+  নাম নেই), catalog ৪৯-ই থাকে। Router ৩৭৭২ → ৩৮০৪।
+  জীবন্ত পৃষ্ঠের সঙ্গে ও ভিতরে হুবহু,
+  parameter-pattern ও literal/parameter overlap
+  সংঘর্ষ তিনটিই গণনা করে শূন্য — কোনো উপসর্গ লাগেনি,
+  পুরোনো surface অক্ষত। DELETE ৪টি।
+- Midul-এর সংশোধিত পরিধি: শারীরিক দোকান, হোটেল,
+  ভ্রমণ, রেস্তোরাঁ ও রিয়েল-এস্টেট সাইট রপ্তানি হয়,
+  বাদ শুধু ডেটিং, জুয়া/বাজি, নিষিদ্ধ পণ্য/সেবা ও
+  শিশু-ক্ষতিকর (`SITE_KIND_EXCLUDED`)। দুই মডিউলের
+  কোথাও digital-only বাধা নেই বলে খুঁজে যাচাই;
+  শারীরিক দোকানের সাইট রপ্তানির অনুরোধ আসল HTTP-তে
+  ২০২ গৃহীত ও সৎ pending প্রমাণিত, ডেটিং বাতিল।
+- অডিট-ফাঁস যাচাই: বিশ্লেষণের audit/stats নিজের
+  ভাড়াটে+সাইটের সারিতে ছাঁকা ও `privacy.review`
+  অনুমতিতে আটকানো, রপ্তানির audit/stats নিজের
+  ভাড়াটের সারিতে ছাঁকা — Coordinator নিজে পড়ে
+  যাচাই, cross-tenant leak নেই, সংশোধন লাগেনি।
+  গোপন তথ্য, পাসওয়ার্ড হ্যাশ, টোকেন ও অন্যের
+  ব্যক্তিগত তথ্য রপ্তানি প্যাকেজে যায় না।
+- ভূমিকা tenant membership থেকে ও বয়সের শ্রেণি
+  child-safety store থেকে প্রতি অনুরোধে
+  (adult/minor/unknown ও child/teen/adult/unknown),
+  অজানা বয়স প্রাপ্তবয়স্ক প্রমাণ নয় ও সম্মতি মেলে
+  না। মালিক/পরিচালক দুই মডিউলেই tenant_admin;
+  বিশ্লেষণে বাকিরা member (সাইটের ভূমিকা শুধু সাইটের
+  সদস্যপদ থেকে), রপ্তানিতে বাকিরা readonly_member।
+  staff grant নিজে-নিবন্ধিত/নিজে-দাবি করা পরিচয়
+  হিসাবে বাঁধা নয় = denied — কোনো tenant ব্যবহারকারী
+  staff, super_admin, qa, verifier, support,
+  ops_observer বা security_reviewer নন। মুখের কথায়
+  visitor/view/conversion/consent/verified/ready/
+  download/কর্মী দাবি হয় না।
+- বাঁধা বনাম আটকানো সৎ: দুই মডিউলের কোনোটিতেই audit
+  sink port নেই (অভ্যন্তরীণ append-only audit,
+  `auditChain: false` ঘোষিত); বিশ্লেষণের মালিকানা ও
+  সংগ্রহ port বাঁধা নয় (`OWNERSHIP_UNKNOWN`
+  fail-closed, সংখ্যা `null` ও
+  `dataStatus: "unavailable"`, ভুয়া visitor নয়, k=৫
+  suppression), রপ্তানির সাইট-যাচাই/সংগ্রাহক/সংরক্ষণ
+  port বাঁধা নয় (`SITE_DIRECTORY_UNBOUND` ৫০৩; সাইট
+  বাঁধা থাকলেও রপ্তানি pending, ভুয়া download link
+  নয়)।
+- pg-proof পুনঃগণনা: scope ২২২ → ২২৪ (২২৩ মডিউল
+  scope + platform; নতুন platform-site-analytics,
+  platform-site-export), migration ৩০৪ → ৩০৬,
+  প্রতিটির down আছে (disk থেকে গণনা; আসল PostgreSQL
+  প্রয়োগ প্রমাণিত নয়)। আগের ৩৪টি merge test-এর
+  router গণনা ও pg-proof পরীক্ষার scope গণনা নতুন
+  গোনা মানে হালনাগাদ — কোনো পরীক্ষা দুর্বল করা হয়নি।
+- গোনা ফল: merge regression আসল HTTP-তে ২/২,
+  syntax ২২৩৮/২২৩৮, OpenAPI ৩৮০৪ operation (৬৬৯
+  আসল schema, ৩১৩৫ envelope-only), ৩৩৭০ path, ৪৯
+  মডিউল, drift নেই; পুরো রিপো ৭৭৬৬/৭৭৬৬ পাস,
+  ব্যর্থ ০, typecheck ত্রুটি ০। **ধাপ ১–১০০০
+  code-level gated সম্পূর্ণ (১০০০/১০০০)।** বিস্তারিত
+  `docs/qa/steps-0991-1000-merge-qa.md`।
+- আটকানো (code-level pass মানেই end-to-end প্রমাণ
+  নয়): আসল PostgreSQL migration/RLS ও জীবন্ত
+  pg-proof, মেইল/SMS/push সরবরাহকারী, লাইসেন্সধারী
+  merchant/payment/payout/escrow, KYC ও বয়স যাচাই,
+  object storage ও ফাইল scanner, DNS/TLS ও আসল
+  যন্ত্রে WebAuthn, super-admin/staff grant,
+  বিশ্লেষণের আসল সংগ্রহ-উৎস ও মালিকানা যাচাই,
+  রপ্তানির আসল সাইট তালিকা/সংগ্রাহক/সংরক্ষণ,
+  ওয়েব/মোবাইল পর্দা আসল যন্ত্রে, স্থায়ী সংগ্রহ।
+  কোনোটিই পাস বলে চালানো হয়নি। গ্রাহক ০, আয় ০,
+  পাইলট ০।
+
 ## পরের ধাপ
 
-ধাপ ৫৪১ থেকে সমান্তরাল ৫ বিষয় (২৫ ধাপ): পডকাস্ট
-(৫৪১–৫৪৫), অনলাইন ইভেন্ট (৫৪৬–৫৫০), থিম কাঠামো
-(৫৫১–৫৫৫), প্লাগইন স্যান্ডবক্স (৫৫৬–৫৬০), SDK
-(৫৬১–৫৬৫) — পরস্পর-ছোঁয়াহীন ফাইল, যৌথ ফাইল
-Coordinator-এর, প্রতি বিষয়ে Architect → Developer →
-QA → Security, সংঘর্ষে থামা, মান আগে।
-বাকি ধাপ ৫৪১–১০০০, বাকি ৯২ বিষয়।
+১০০০ ধাপের ভিত্তি code-level gated সম্পূর্ণ। এরপর
+Midul-এর সিদ্ধান্ত অনুযায়ী brand পর্যায়: এক brand
+করে সম্পূর্ণ (backend+frontend একসঙ্গে), UKEEA নতুন
+করে সবার আগে, তারপর ebook, course, language
+learning, payment gateway ও বাকি brand — প্রতিটির
+নিজের developer docs, architecture, plan ও নতুন
+নকশা যাচাইয়ের পর। আটকানো তালিকার আসল সরবরাহকারী/
+যন্ত্র/ডেটাবেস প্রমাণ ছাড়া কোনো brand-ই end-to-end
+প্রমাণিত ধরা হবে না। গ্রাহক ০, আয় ০, পাইলট ০।
