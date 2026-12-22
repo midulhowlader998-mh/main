@@ -192,7 +192,7 @@ test("191-215 routes mounted once with exact gates; anonymous refused except pub
     assert.equal(summary.discovered, 49); // +certificate, +safety (266-290)
     // 1119 + 39 new operations - 1 retired verification stub
     // + 88 steps 216-240 operations.
-    assert.equal(app.router.size, 2106); // +89 steps 516-540, +77 steps 491-515, +87 steps 466-490, +96 steps 441-465, +100 steps 416-440, +88 steps 391-415, +49 steps 366-390, +22 steps 341-365, +34 steps 316-340 // +87 steps 291-315 // +84 steps 266-290
+    assert.equal(app.router.size, 3804); // +32 steps 991-1000, +86 steps 966-990, +115 steps 941-965, +120 steps 916-940, +106 steps 891-915, +94 steps 866-890, +98 steps 841-865, +96 steps 816-840, +93 steps 791-815, +69 steps 766-790, +86 steps 741-765, +93 steps 716-740, +104 steps 691-715, +76 steps 666-690, +93 steps 641-665, +69 steps 616-640, +81 steps 591-615, +90 steps 566-590, +97 steps 541-565, +89 steps 516-540, +77 steps 491-515, +87 steps 466-490, +96 steps 441-465, +100 steps 416-440, +88 steps 391-415, +49 steps 366-390, +22 steps 341-365, +34 steps 316-340 // +87 steps 291-315 // +84 steps 266-290
     // No hard-delete for classes (the only academic DELETE is the
     // steps 236-240 routine draft-slot removal), no flag/secret
     // creation route.
